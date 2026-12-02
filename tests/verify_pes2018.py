@@ -1,0 +1,141 @@
+import json
+import os
+import socket
+import struct
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+from config.config import GAME_CONFIG
+from core.server import create_server
+from game.lobby_manager import LobbyManager
+from game.match_manager import MatchManager
+from game.profile_store import PlayerProfileStore
+from network.dns_server import LocalDNS, parse_dns_question
+from network.packet_decoder import PESPacketDecoder
+from pes_analyzer import PES2018Stage1Analyzer
+
+
+def build_dns_query(domain: str, qtype: int = 1, tx_id: int = 0x1234) -> bytes:
+    header = struct.pack('!HHHHHH', tx_id, 0x0100, 1, 0, 0, 0)
+    qname = b''.join(bytes([len(part)]) + part.encode('ascii') for part in domain.split('.')) + b'\x00'
+    return header + qname + struct.pack('!HH', qtype, 1)
+
+
+class TestPES2018Server(unittest.TestCase):
+    def test_config_is_pes2018_ps3(self):
+        self.assertEqual(GAME_CONFIG['version'], '2018')
+        self.assertEqual(GAME_CONFIG['platform'], 'PS3')
+        self.assertTrue(GAME_CONFIG['modes_enabled']['friendly_match'])
+
+    def test_dns_intercepts_pes2018_domains(self):
+        dns = LocalDNS(target_ip='192.168.1.50', research_mode=False)
+        for domain in ('pes18-ps3.konamionline.com', 'ntleu.service.konami.net', 'pes18-ps3-gate.cs.konami.net'):
+            query = build_dns_query(domain, qtype=1)
+            resp = dns.handle_packet(query, '192.168.1.101')
+            self.assertGreater(len(resp), len(query))
+            # Last 4 bytes of A-record response are the IPv4 address
+            self.assertEqual(socket.inet_ntoa(resp[-4:]), '192.168.1.50')
+
+    def test_packet_decoder_tls_and_stun(self):
+        dec = PESPacketDecoder()
+        tls_hello = bytes.fromhex('16030100220100001e0303') + b'\x00' * 24
+        res = dec.analyze_bytes(tls_hello)
+        self.assertEqual(res['tls_version'], 'TLS 1.0')
+        self.assertIn('TLS ClientHello', res['type'])
+
+        stun_req = b'\x00\x01\x00\x00\x21\x12\xa4\x42' + b'\x00' * 12
+        self.assertEqual(dec.analyze_bytes(stun_req)['type'], 'STUN')
+
+    def test_friendly_match_and_lobby(self):
+        lm = LobbyManager()
+        lobby = lm.create_lobby('room1', 'G442 Friendly', mode='friendly', max_players=2)
+        self.assertTrue(lobby.add_player('ps3_unit_1'))
+        self.assertTrue(lobby.add_player('ps3_unit_2'))
+        self.assertFalse(lobby.add_player('ps3_unit_3'))
+
+        mm = MatchManager()
+        mid = mm.create_match([{'player_id': 'ps3_unit_1'}, {'player_id': 'ps3_unit_2'}], mode='friendly')
+        self.assertTrue(mm.start_match(mid))
+
+    def test_sqlite_profile_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, 'rental.db')
+            store = PlayerProfileStore(db_path=db_path)
+            saved = store.upsert_profile('andi_g442', preferred_team='Real Madrid', formation='4-3-3', lineup={'GK': 'Navas'})
+            self.assertEqual(saved['preferred_team'], 'Real Madrid')
+            self.assertEqual(store.count_profiles(), 1)
+            backup_file = store.backup_profiles(os.path.join(tmp, 'backup.json'))
+            self.assertTrue(os.path.exists(backup_file))
+
+    def test_http_server_endpoints(self):
+        from core.server import PES2018ServerState, make_handler
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, 'http_test.db')
+            state = PES2018ServerState(db_path=db_path)
+            handler_cls = make_handler(state)
+
+            def call_handler(method: str, path: str, body_dict=None):
+                body_bytes = json.dumps(body_dict).encode('utf-8') if body_dict is not None else b''
+                raw_req = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: localhost\r\n"
+                    f"Content-Type: application/json\r\n"
+                    f"Content-Length: {len(body_bytes)}\r\n\r\n"
+                ).encode('utf-8') + body_bytes
+
+                class FakeSocket:
+                    def __init__(self, data):
+                        self._rfile = io.BytesIO(data)
+                        self._wfile = io.BytesIO()
+                    def makefile(self, mode, *args, **kwargs):
+                        return self._rfile if 'r' in mode else self._wfile
+                    def sendall(self, data):
+                        self._wfile.write(data)
+                    def close(self):
+                        pass
+
+                fsock = FakeSocket(raw_req)
+                handler_cls(fsock, ('192.168.1.101', 50000), None)
+                raw_resp = fsock._wfile.getvalue().decode('utf-8')
+                head, resp_body = raw_resp.split('\r\n\r\n', 1)
+                status_code = int(head.splitlines()[0].split()[1])
+                return status_code, json.loads(resp_body)
+
+            code, status = call_handler('GET', '/api/admin/status')
+            self.assertEqual(code, 200)
+            self.assertEqual(status['version'], '2018')
+            self.assertEqual(status['platform'], 'PS3')
+
+            code, err = call_handler('POST', '/api/game/connect', {'version': '2021', 'player_id': 'p1'})
+            self.assertEqual(code, 400)
+            self.assertIn('Unsupported', err['error'])
+
+            code, conn_resp = call_handler('POST', '/api/game/connect', {'version': '2018', 'player_id': 'ps3_1', 'platform': 'PS3'})
+            self.assertEqual(code, 200)
+            self.assertEqual(conn_resp['status'], 'connected')
+            self.assertEqual(conn_resp['game'], 'PES2018')
+
+            code, lobby_resp = call_handler('POST', '/api/lobbies', {'name': 'G442 Friendly', 'mode': 'friendly', 'player_id': 'ps3_1'})
+            self.assertEqual(code, 201)
+            lid = lobby_resp['lobby']['lobby_id']
+
+            code, join_resp = call_handler('POST', '/api/lobbies/join', {'lobby_id': lid, 'player_id': 'ps3_2'})
+            self.assertEqual(code, 200)
+            self.assertEqual(join_resp['lobby']['player_count'], 2)
+
+    def test_analyzer_report_generation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            analyzer = PES2018Stage1Analyzer(log_dir=tmp)
+            out = os.path.join(tmp, 'report.txt')
+            report = analyzer.generate_report(output_file=out)
+            self.assertIn('PES 2018 (PS3)', report)
+            self.assertTrue(os.path.exists(out))
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

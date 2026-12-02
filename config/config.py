@@ -1,0 +1,108 @@
+import socket
+
+
+def get_local_lan_ip() -> str:
+    """Detect the PC's local LAN IP address for PS3 DNS redirection."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+
+
+# Proposal: PES 2018 (PS3) Local Rental Server - G442 Playstation
+GAME_CONFIG = {
+    'title': 'Pro Evolution Soccer 2018',
+    'version': '2018',
+    'platform': 'PS3',
+    'rental_name': 'G442 Playstation',
+    'supported_versions': ['2018'],
+    # Phased rollout per Proposal Section 5
+    'modes_enabled': {
+        'friendly_match': True,   # Tahap 2 target utama (PvP custom 1v1 antar-PS3)
+        'quick_match': True,      # Tahap berikutnya
+        'saved_lineup': True,     # Profil & lineup per akun rental (bukan kredensial PSN)
+        'coop_11v_com': False,    # Tahap lanjutan (setelah Friendly Match stabil)
+        'custom_11v11': False,    # Target jangka panjang
+    },
+}
+
+# Known and candidate PES 2018 (PS3) / Konami domains to intercept & log
+PES2018_DOMAINS = [
+    'pes18-ps3.konamionline.com',
+    'pes18-ps3-gate.cs.konami.net',
+    'pes18-ps3-stun.cs.konami.net',
+    'pes18-ps3-lobby.cs.konami.net',
+    'ntleu.service.konami.net',
+    'ntl.service.konami.net',
+    'ntlus.service.konami.net',
+    'ntljp.service.konami.net',
+    'cs.konami.net',
+    'konamionline.com',
+    'konami.net',
+    'konami-server.com',
+    'pes-teamplay.com',
+]
+
+DNS_CONFIG = {
+    'listen_host': '0.0.0.0',
+    'listen_port': 53,
+    # IP Ubuntu Server G442 Playstation di jaringan LAN (ubah ke None untuk auto-detect)
+    'target_ip': '192.168.1.10',
+    'upstream_dns': '8.8.8.8',
+    'research_mode': True,  # Stage 1: log all DNS queries from PS3
+}
+
+# Server Configuration
+SERVER_CONFIG = {
+    'host': '0.0.0.0',
+    'port': 5739,               # Main Gate / HTTP API / Lobby TCP port
+    'auth_port': 50137,         # PS3-compatible TLS/Auth port
+    'http_port': 80,            # Stage 1 HTTP probe/mock
+    'https_port': 443,          # Stage 1 HTTPS probe/mock
+    'stun_port': 3478,          # Standard STUN port
+    'pes_stun_port': 5740,      # Konami STUN/Gate port
+    'game_port': 5743,          # Match coordination port
+    'udp_port1': 5730,          # PES PS3 default UDP port
+    'udp_port2': 5731,          # PES PS3 secondary UDP port
+    'p2p_udp_port': 3658,       # PS3 P2P / PSN UDP port
+    'max_players': 2,           # Friendly Match 1v1 default (up to 22 for 11v11)
+    'max_players_per_team': 11,
+    'secret_key': 'g442-pes2018-ps3-local-server',
+    'positions': [
+        'GK', 'LB', 'CB1', 'CB2', 'RB',
+        'LM', 'CM1', 'CM2', 'RM',
+        'CF1', 'CF2'
+    ],
+}
+
+# Network Configuration (PS3 uses TLS 1.0 - 1.2, not TLS 1.3)
+NETWORK_CONFIG = {
+    'buffer_size': 4096,
+    'ssl': {
+        'enabled': True,
+        'certfile': 'certs/server.crt',
+        'keyfile': 'certs/server.key',
+        'min_tls': 'TLSv1',
+        'max_tls': 'TLSv1_2',
+    },
+    'stun_servers': [
+        {'host': '0.0.0.0', 'port': 3478},
+        {'host': '0.0.0.0', 'port': 5740},
+    ],
+    'dns_servers': ['8.8.8.8', '8.8.4.4'],
+}
+
+# Local SQLite Database Configuration (no WordPress/MySQL or PSN credentials)
+DATABASE_CONFIG = {
+    'engine': 'sqlite',
+    'sqlite_path': 'data/pes2018_rental.db',
+    'store_psn_credentials': False,
+}
+
+# Stage 1 Traffic Probe Ports (for PES 2018 PS3 protocol discovery)
+RESEARCH_PROBE_PORTS = {
+    'tcp': [80, 443, 5739, 5740, 5743, 50137],
+    'udp': [3478, 3658, 5730, 5731, 5739, 5740],
+}
