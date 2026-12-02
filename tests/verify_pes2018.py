@@ -14,6 +14,7 @@ from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
 from network.dns_server import LocalDNS, parse_dns_question
+from network.ncl_codec import BlowfishCipher, NCLCodec, msgpack_decode_one, msgpack_encode
 from network.packet_decoder import PESPacketDecoder
 from network.stun_server import STUNServer
 from pes_analyzer import PES2018Stage1Analyzer
@@ -173,6 +174,50 @@ class TestPES2018Server(unittest.TestCase):
             report = analyzer.generate_report(output_file=out)
             self.assertIn('PES 2018 (PS3)', report)
             self.assertTrue(os.path.exists(out))
+
+    def test_blowfish_schneier_vectors(self):
+        bf0 = BlowfishCipher(bytes.fromhex('0000000000000000'))
+        ct0 = bf0.encrypt_ecb(bytes.fromhex('0000000000000000'))
+        self.assertEqual(ct0.hex(), '4ef997456198dd78')
+        self.assertEqual(bf0.decrypt_ecb(ct0), bytes.fromhex('0000000000000000'))
+
+        bf1 = BlowfishCipher(bytes.fromhex('ffffffffffffffff'))
+        ct1 = bf1.encrypt_ecb(bytes.fromhex('ffffffffffffffff'))
+        self.assertEqual(ct1.hex(), '51866fd5b85ecb8a')
+        self.assertEqual(bf1.decrypt_ecb(ct1), bytes.fromhex('ffffffffffffffff'))
+
+    def test_ncl_codec_and_real_ps3_gate_packet(self):
+        real_ps3_hex = (
+            "5bff2ee45b9f2e65862a258c2e572323f5b24fdfac427303"
+            "214b2ac45d8523c3adef0d0e3eb0f485118e8f13a3b9d1d5"
+            "aad9728708edf459dca1fd34cab1c21b5903ef05799fb23d"
+            "6c13a6fdc66f3f80b3e9c8a7d18b5cabb5b1b9f90194a3ea"
+            "6da22245786a95c3f9e13fc970f38c18c95e37d7da174b92"
+            "cff73d50677a97f1ed2a41d42d748e6ca18bf3b867cb871a"
+            "d7e11763ee1e4042"
+        )
+        wire = bytes.fromhex(real_ps3_hex)
+        self.assertTrue(NCLCodec.is_ncl_wire_frame(wire))
+
+        codec = NCLCodec()
+        parsed = codec.decode_frame(wire)
+        self.assertEqual(parsed['flags_hex'], '0x0060')
+        self.assertEqual(parsed['payload_len'], 128)
+        self.assertEqual(parsed['seq'], 1)
+        self.assertEqual(len(parsed['blocks_8b']), 16)
+
+        # Round-trip test with Blowfish key + MessagePack RPC
+        keyed = NCLCodec(blowfish_key=b'G442_TEST_BF_KEY')
+        rpc_obj = {'msgid': 'CMD_GET_SVRLIST', 'rqid': 1, 'err': 0}
+        mp_raw = msgpack_encode(rpc_obj)
+        decoded_mp, _ = msgpack_decode_one(mp_raw, 0)
+        self.assertEqual(decoded_mp, rpc_obj)
+
+        inner = b'\x00\x00\x00\x01\x00\x00\x00\x00' + mp_raw  # 8-byte inner header + MessagePack
+        encoded_wire = keyed.encode_frame(inner, seq=1)
+        roundtrip = keyed.decode_frame(encoded_wire)
+        self.assertTrue(roundtrip['md5_valid'])
+        self.assertEqual(roundtrip['msgpack']['msgid'], 'CMD_GET_SVRLIST')
 
 
 if __name__ == '__main__':

@@ -7,6 +7,7 @@ from config.config import (
     NETWORK_CONFIG,
     DATABASE_CONFIG,
     RESEARCH_PROBE_PORTS,
+    NCL_CONFIG,
     get_local_lan_ip,
 )
 
@@ -18,5 +19,6 @@ __all__ = [
     'NETWORK_CONFIG',
     'DATABASE_CONFIG',
     'RESEARCH_PROBE_PORTS',
+    'NCL_CONFIG',
     'get_local_lan_ip',
 ]

@@ -112,3 +112,12 @@ RESEARCH_PROBE_PORTS = {
     'tcp': [443, 5740, 5743, 10000, 12000, 15010, 50137],
     'udp': [3658, 5730, 5731, 5739, 5740],
 }
+
+# Konami NCL (Gate TCP Port 12000) Framing & Blowfish Configuration
+NCL_CONFIG = {
+    'xor_mask_hex': '5b9f2e64',
+    # Set blowfish_key_hex once the PES 2018 static Blowfish key is obtained
+    'blowfish_key_hex': None,
+    'blowfish_endian': 'big',   # 'big' or 'little'
+    'md5_mode': 'header8_plus_cipher',
+}

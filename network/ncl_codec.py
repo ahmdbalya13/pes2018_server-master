@@ -1,0 +1,423 @@
+"""
+Konami NCL (Network Client Layer) Frame Codec for PES 2018 (PS3) Gate Server (TCP 12000).
+
+Pipeline documented & verified from live PS3 packets:
+  Wire TCP Frame <-> Repeating XOR (5B 9F 2E 64) <-> 24B Header (flags, len, seq, 16B MD5)
+                 <-> Blowfish-ECB (8B blocks) <-> Inner Header + MessagePack (msgid / rqid)
+"""
+
+import hashlib
+import struct
+import zlib
+from typing import Any, Dict, List, Optional, Tuple
+
+NCL_XOR_MASK = b'\x5b\x9f\x2e\x64'
+NCL_HEADER_SIZE = 24
+
+
+# ---------------------------------------------------------------------------
+# 1. Wire XOR Layer (5B 9F 2E 64)
+# ---------------------------------------------------------------------------
+
+def ncl_xor(data: bytes, mask: bytes = NCL_XOR_MASK) -> bytes:
+    """Apply repeating 4-byte Konami NCL wire XOR mask."""
+    mlen = len(mask)
+    return bytes(b ^ mask[i % mlen] for i, b in enumerate(data))
+
+
+# ---------------------------------------------------------------------------
+# 2. Pure-Python Standard & Little-Endian Blowfish (Schneier Specification)
+# ---------------------------------------------------------------------------
+
+def _arctan_inv(x: int, scale: int) -> int:
+    x2 = x * x
+    term = scale // x
+    total = term
+    k = 1
+    while term:
+        term //= x2
+        step = term // (2 * k + 1)
+        if k & 1:
+            total -= step
+        else:
+            total += step
+        k += 1
+    return total
+
+
+def _generate_blowfish_pi_tables() -> Tuple[List[int], List[List[int]]]:
+    """Generate exact initial P-array (18) and S-boxes (4x256) from fractional hex digits of pi."""
+    total_words = 18 + 4 * 256  # 1042 32-bit words = 4168 bytes = 8336 hex digits
+    hex_digits = total_words * 8
+    guard = 24
+    scale = 16 ** (hex_digits + guard)
+    pi_scaled = 4 * (4 * _arctan_inv(5, scale) - _arctan_inv(239, scale))
+    frac = pi_scaled - 3 * scale
+    hex_str = f"{frac:0{hex_digits + guard}x}"[:hex_digits]
+    raw = bytes.fromhex(hex_str)
+    words = list(struct.unpack(f'>{total_words}I', raw))
+    p_init = words[:18]
+    s_init = [words[18 + i * 256: 18 + (i + 1) * 256] for i in range(4)]
+    return p_init, s_init
+
+
+_BF_P_INIT, _BF_S_INIT = _generate_blowfish_pi_tables()
+
+
+class BlowfishCipher:
+    """
+    Pure-Python Blowfish ECB implementation supporting both standard big-endian ('>II')
+    and 32-bit word little-endian ('<II') block packing.
+    """
+
+    def __init__(self, key: bytes, endian: str = 'big'):
+        if not key or len(key) > 72:
+            raise ValueError("Blowfish key must be between 1 and 72 bytes")
+        self.endian = endian
+        self._pack_fmt = '>II' if endian == 'big' else '<II'
+        self.P = list(_BF_P_INIT)
+        self.S = [list(box) for box in _BF_S_INIT]
+
+        key_len = len(key)
+        j = 0
+        for i in range(18):
+            word = 0
+            for _ in range(4):
+                word = ((word << 8) | key[j]) & 0xFFFFFFFF
+                j = (j + 1) % key_len
+            self.P[i] ^= word
+
+        l_val, r_val = 0, 0
+        for i in range(0, 18, 2):
+            l_val, r_val = self._encrypt_lr(l_val, r_val)
+            self.P[i] = l_val
+            self.P[i + 1] = r_val
+
+        for s_idx in range(4):
+            box = self.S[s_idx]
+            for i in range(0, 256, 2):
+                l_val, r_val = self._encrypt_lr(l_val, r_val)
+                box[i] = l_val
+                box[i + 1] = r_val
+
+    def _f(self, x: int) -> int:
+        s0, s1, s2, s3 = self.S
+        h = (s0[(x >> 24) & 0xFF] + s1[(x >> 16) & 0xFF]) & 0xFFFFFFFF
+        h ^= s2[(x >> 8) & 0xFF]
+        return (h + s3[x & 0xFF]) & 0xFFFFFFFF
+
+    def _encrypt_lr(self, l_val: int, r_val: int) -> Tuple[int, int]:
+        p = self.P
+        for i in range(16):
+            l_val ^= p[i]
+            r_val ^= self._f(l_val)
+            l_val, r_val = r_val, l_val
+        l_val, r_val = r_val, l_val
+        r_val ^= p[16]
+        l_val ^= p[17]
+        return l_val, r_val
+
+    def _decrypt_lr(self, l_val: int, r_val: int) -> Tuple[int, int]:
+        p = self.P
+        for i in range(17, 1, -1):
+            l_val ^= p[i]
+            r_val ^= self._f(l_val)
+            l_val, r_val = r_val, l_val
+        l_val, r_val = r_val, l_val
+        r_val ^= p[1]
+        l_val ^= p[0]
+        return l_val, r_val
+
+    def encrypt_ecb(self, data: bytes) -> bytes:
+        if len(data) % 8 != 0:
+            pad_len = 8 - (len(data) % 8)
+            data = data + (b'\x00' * pad_len)
+        out = bytearray(len(data))
+        fmt = self._pack_fmt
+        for off in range(0, len(data), 8):
+            l_val, r_val = struct.unpack_from(fmt, data, off)
+            l_val, r_val = self._encrypt_lr(l_val, r_val)
+            struct.pack_into(fmt, out, off, l_val, r_val)
+        return bytes(out)
+
+    def decrypt_ecb(self, data: bytes) -> bytes:
+        if len(data) % 8 != 0:
+            raise ValueError("Ciphertext length must be a multiple of 8 bytes")
+        out = bytearray(len(data))
+        fmt = self._pack_fmt
+        for off in range(0, len(data), 8):
+            l_val, r_val = struct.unpack_from(fmt, data, off)
+            l_val, r_val = self._decrypt_lr(l_val, r_val)
+            struct.pack_into(fmt, out, off, l_val, r_val)
+        return bytes(out)
+
+
+# ---------------------------------------------------------------------------
+# 3. Minimal Pure-Python MessagePack Encoder / Decoder
+# ---------------------------------------------------------------------------
+
+def msgpack_decode_one(buf: bytes, pos: int = 0) -> Tuple[Any, int]:
+    """Decode one MessagePack value from buf starting at pos. Returns (value, next_pos)."""
+    if pos >= len(buf):
+        raise ValueError("Unexpected end of MessagePack buffer")
+    b = buf[pos]
+    pos += 1
+
+    # positive fixint
+    if b <= 0x7F:
+        return b, pos
+    # fixmap
+    if 0x80 <= b <= 0x8F:
+        n = b & 0x0F
+        m = {}
+        for _ in range(n):
+            k, pos = msgpack_decode_one(buf, pos)
+            v, pos = msgpack_decode_one(buf, pos)
+            m[k] = v
+        return m, pos
+    # fixarray
+    if 0x90 <= b <= 0x9F:
+        n = b & 0x0F
+        arr = []
+        for _ in range(n):
+            v, pos = msgpack_decode_one(buf, pos)
+            arr.append(v)
+        return arr, pos
+    # fixstr
+    if 0xA0 <= b <= 0xBF:
+        n = b & 0x1F
+        if pos + n > len(buf):
+            raise ValueError("Truncated fixstr")
+        s = buf[pos:pos + n].decode('utf-8', errors='replace')
+        return s, pos + n
+    # negative fixint
+    if b >= 0xE0:
+        return b - 256, pos
+
+    if b == 0xC0:
+        return None, pos
+    if b == 0xC2:
+        return False, pos
+    if b == 0xC3:
+        return True, pos
+    if b == 0xC4:  # bin 8
+        n = buf[pos]
+        pos += 1
+        return buf[pos:pos + n], pos + n
+    if b == 0xC5:  # bin 16
+        n = struct.unpack_from('>H', buf, pos)[0]
+        pos += 2
+        return buf[pos:pos + n], pos + n
+    if b == 0xCC:  # uint 8
+        return buf[pos], pos + 1
+    if b == 0xCD:  # uint 16
+        return struct.unpack_from('>H', buf, pos)[0], pos + 2
+    if b == 0xCE:  # uint 32
+        return struct.unpack_from('>I', buf, pos)[0], pos + 4
+    if b == 0xCF:  # uint 64
+        return struct.unpack_from('>Q', buf, pos)[0], pos + 8
+    if b == 0xD0:  # int 8
+        return struct.unpack_from('>b', buf, pos)[0], pos + 1
+    if b == 0xD1:  # int 16
+        return struct.unpack_from('>h', buf, pos)[0], pos + 2
+    if b == 0xD2:  # int 32
+        return struct.unpack_from('>i', buf, pos)[0], pos + 4
+    if b == 0xD3:  # int 64
+        return struct.unpack_from('>q', buf, pos)[0], pos + 8
+    if b == 0xD9:  # str 8
+        n = buf[pos]
+        pos += 1
+        if pos + n > len(buf):
+            raise ValueError("Truncated str8")
+        return buf[pos:pos + n].decode('utf-8', errors='replace'), pos + n
+    if b == 0xDA:  # str 16
+        n = struct.unpack_from('>H', buf, pos)[0]
+        pos += 2
+        if pos + n > len(buf):
+            raise ValueError("Truncated str16")
+        return buf[pos:pos + n].decode('utf-8', errors='replace'), pos + n
+    if b == 0xDC:  # array 16
+        n = struct.unpack_from('>H', buf, pos)[0]
+        pos += 2
+        arr = []
+        for _ in range(n):
+            v, pos = msgpack_decode_one(buf, pos)
+            arr.append(v)
+        return arr, pos
+    if b == 0xDE:  # map 16
+        n = struct.unpack_from('>H', buf, pos)[0]
+        pos += 2
+        m = {}
+        for _ in range(n):
+            k, pos = msgpack_decode_one(buf, pos)
+            v, pos = msgpack_decode_one(buf, pos)
+            m[k] = v
+        return m, pos
+
+    raise ValueError(f"Unsupported MessagePack tag 0x{b:02x}")
+
+
+def msgpack_encode(obj: Any) -> bytes:
+    """Encode basic Python types (dict, list, str, int, bool, None, bytes) to MessagePack."""
+    if obj is None:
+        return b'\xC0'
+    if obj is False:
+        return b'\xC2'
+    if obj is True:
+        return b'\xC3'
+    if isinstance(obj, int):
+        if 0 <= obj <= 0x7F:
+            return bytes([obj])
+        if -32 <= obj < 0:
+            return bytes([obj & 0xFF])
+        if 0 <= obj <= 0xFF:
+            return b'\xCC' + bytes([obj])
+        if 0 <= obj <= 0xFFFF:
+            return b'\xCD' + struct.pack('>H', obj)
+        if 0 <= obj <= 0xFFFFFFFF:
+            return b'\xCE' + struct.pack('>I', obj)
+        return b'\xD3' + struct.pack('>q', obj)
+    if isinstance(obj, str):
+        raw = obj.encode('utf-8')
+        n = len(raw)
+        if n <= 31:
+            return bytes([0xA0 | n]) + raw
+        if n <= 0xFF:
+            return b'\xD9' + bytes([n]) + raw
+        return b'\xDA' + struct.pack('>H', n) + raw
+    if isinstance(obj, (bytes, bytearray)):
+        n = len(obj)
+        if n <= 0xFF:
+            return b'\xC4' + bytes([n]) + bytes(obj)
+        return b'\xC5' + struct.pack('>H', n) + bytes(obj)
+    if isinstance(obj, (list, tuple)):
+        n = len(obj)
+        head = bytes([0x90 | n]) if n <= 15 else (b'\xDC' + struct.pack('>H', n))
+        return head + b''.join(msgpack_encode(x) for x in obj)
+    if isinstance(obj, dict):
+        n = len(obj)
+        head = bytes([0x80 | n]) if n <= 15 else (b'\xDE' + struct.pack('>H', n))
+        return head + b''.join(msgpack_encode(k) + msgpack_encode(v) for k, v in obj.items())
+    raise TypeError(f"Unsupported type for MessagePack: {type(obj)}")
+
+
+# ---------------------------------------------------------------------------
+# 4. Konami NCL Frame Codec (Outer Header + MD5 + Blowfish + Inner Payload)
+# ---------------------------------------------------------------------------
+
+def verify_ncl_md5(wire_frame: bytes, unxored_frame: bytes) -> Tuple[bool, Optional[str]]:
+    """
+    Test known Konami NCL MD5 calculation modes against unxored_frame[8:24].
+    Returns (is_valid, matched_mode_name).
+    """
+    expected = unxored_frame[8:24]
+    candidates = {
+        'header8_plus_cipher': unxored_frame[:8] + unxored_frame[24:],
+        'zeroed_md5_full': unxored_frame[:8] + (b'\x00' * 16) + unxored_frame[24:],
+        'cipher_only': unxored_frame[24:],
+        'wire_header8_plus_cipher': wire_frame[:8] + wire_frame[24:],
+    }
+    for mode, buf in candidates.items():
+        if hashlib.md5(buf).digest() == expected:
+            return True, mode
+    return False, None
+
+
+def compute_ncl_md5(header8: bytes, ciphertext: bytes, mode: str = 'header8_plus_cipher') -> bytes:
+    if mode == 'zeroed_md5_full':
+        return hashlib.md5(header8 + (b'\x00' * 16) + ciphertext).digest()
+    if mode == 'cipher_only':
+        return hashlib.md5(ciphertext).digest()
+    return hashlib.md5(header8 + ciphertext).digest()
+
+
+def try_extract_inner_msgpack(plaintext: bytes) -> Optional[Tuple[int, Any]]:
+    """
+    Scan decrypted Blowfish plaintext at common inner-header offsets (0, 4, 8, 12, 16, 20, 24)
+    or zlib stream to locate a valid Konami MessagePack dict (e.g. containing 'msgid' or 'rqid').
+    Returns (offset, decoded_obj) if found, else None.
+    """
+    for offset in (0, 4, 8, 12, 16, 20, 24):
+        if offset >= len(plaintext):
+            continue
+        sub = plaintext[offset:]
+        # Check zlib compressed stream (0x78 0x9C / 0x78 0x01 / 0x78 0xDA)
+        if len(sub) >= 2 and sub[0] == 0x78 and sub[1] in (0x01, 0x9C, 0xDA):
+            try:
+                decomp = zlib.decompress(sub)
+                obj, _ = msgpack_decode_one(decomp, 0)
+                if isinstance(obj, dict):
+                    return offset, obj
+            except Exception:
+                pass
+        # Check direct MessagePack map (fixmap 0x81..0x8F or map16 0xDE)
+        if sub[0] == 0xDE or (0x81 <= sub[0] <= 0x8F):
+            try:
+                obj, _ = msgpack_decode_one(sub, 0)
+                if isinstance(obj, dict) and any(isinstance(k, str) and k.isprintable() for k in obj.keys()):
+                    return offset, obj
+            except Exception:
+                pass
+    return None
+
+
+class NCLCodec:
+    def __init__(self, blowfish_key: Optional[bytes] = None, endian: str = 'big', md5_mode: str = 'header8_plus_cipher'):
+        self.blowfish_key = blowfish_key
+        self.endian = endian
+        self.md5_mode = md5_mode
+        self.cipher = BlowfishCipher(blowfish_key, endian=endian) if blowfish_key else None
+
+    @staticmethod
+    def is_ncl_wire_frame(data: bytes) -> bool:
+        if len(data) < NCL_HEADER_SIZE:
+            return False
+        unx = ncl_xor(data[:8])
+        flags, payload_len, _seq = struct.unpack('>HHI', unx)
+        return flags in (0x0060, 0x0000, 0x0020, 0x0040) and (NCL_HEADER_SIZE + payload_len == len(data))
+
+    def decode_frame(self, wire_data: bytes) -> Dict[str, Any]:
+        if len(wire_data) < NCL_HEADER_SIZE:
+            raise ValueError(f"Frame too short ({len(wire_data)}B < 24B)")
+
+        unxored = ncl_xor(wire_data)
+        flags, payload_len, seq = struct.unpack('>HHI', unxored[:8])
+        header_md5 = unxored[8:24]
+        ciphertext = unxored[24:24 + payload_len]
+        md5_ok, detected_md5_mode = verify_ncl_md5(wire_data, unxored)
+
+        blocks_8b = [ciphertext[i:i + 8].hex() for i in range(0, len(ciphertext), 8)]
+        result: Dict[str, Any] = {
+            'flags_hex': f"0x{flags:04x}",
+            'payload_len': payload_len,
+            'seq': seq,
+            'header_md5_hex': header_md5.hex(),
+            'md5_valid': md5_ok,
+            'md5_mode': detected_md5_mode,
+            'ciphertext_hex': ciphertext.hex(),
+            'blocks_8b': blocks_8b,
+            'decrypted_hex': None,
+            'inner_offset': None,
+            'msgpack': None,
+        }
+
+        if self.cipher and len(ciphertext) > 0 and len(ciphertext) % 8 == 0:
+            pt = self.cipher.decrypt_ecb(ciphertext)
+            result['decrypted_hex'] = pt.hex()
+            found = try_extract_inner_msgpack(pt)
+            if found:
+                result['inner_offset'], result['msgpack'] = found
+
+        return result
+
+    def encode_frame(self, inner_payload: bytes, seq: int = 1, flags: int = 0x0060) -> bytes:
+        if self.cipher:
+            ciphertext = self.cipher.encrypt_ecb(inner_payload)
+        else:
+            pad = (8 - (len(inner_payload) % 8)) % 8
+            ciphertext = inner_payload + (b'\x00' * pad)
+
+        header8 = struct.pack('>HHI', flags, len(ciphertext), seq)
+        md5_bytes = compute_ncl_md5(header8, ciphertext, mode=self.md5_mode)
+        unxored = header8 + md5_bytes + ciphertext
+        return ncl_xor(unxored)

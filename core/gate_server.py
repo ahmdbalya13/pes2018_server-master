@@ -12,7 +12,8 @@ _ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
-from config.config import SERVER_CONFIG
+from config.config import DNS_CONFIG, NCL_CONFIG, SERVER_CONFIG, get_local_lan_ip
+from network.ncl_codec import NCLCodec, msgpack_encode
 from network.packet_decoder import PESPacketDecoder
 
 
@@ -31,6 +32,14 @@ class PES2018GateServer:
         os.makedirs(self.log_dir, exist_ok=True)
         self.jsonl_path = os.path.join(self.log_dir, 'gate_12000_packets.jsonl')
         self.decoder = PESPacketDecoder()
+        bf_hex = NCL_CONFIG.get('blowfish_key_hex')
+        bf_key = bytes.fromhex(bf_hex) if bf_hex else None
+        self.ncl = NCLCodec(
+            blowfish_key=bf_key,
+            endian=NCL_CONFIG.get('blowfish_endian', 'big'),
+            md5_mode=NCL_CONFIG.get('md5_mode', 'header8_plus_cipher'),
+        )
+        self.lan_ip = DNS_CONFIG.get('target_ip') or get_local_lan_ip()
         self.lock = threading.Lock()
         self.running = False
         self.server_sock = None
@@ -89,6 +98,11 @@ class PES2018GateServer:
                     break
 
                 info = self.decoder.analyze_bytes(data)
+                ncl_info = None
+                if NCLCodec.is_ncl_wire_frame(data):
+                    info['type'] = 'Konami NCL Frame'
+                    ncl_info = self.ncl.decode_frame(data)
+
                 entry = {
                     'timestamp': datetime.now().isoformat(),
                     'event': 'packet',
@@ -99,6 +113,7 @@ class PES2018GateServer:
                     'detected_type': info['type'],
                     'tls_version': info['tls_version'],
                     'sni': info['sni'],
+                    'ncl': ncl_info,
                     'full_hex': data.hex(),
                     'ascii_preview': data.decode('utf-8', errors='replace')[:512],
                 }
@@ -107,8 +122,22 @@ class PES2018GateServer:
                     f"[GATE:{self.port}] Packet #{seq} from {client_ip}:{client_port} -> "
                     f"{info['type']} ({len(data)}B)"
                     + (f" SNI={info['sni']}" if info['sni'] else "")
+                    + (
+                        f" [flags={ncl_info['flags_hex']} len={ncl_info['payload_len']} "
+                        f"seq={ncl_info['seq']} md5_ok={ncl_info['md5_valid']}]"
+                        if ncl_info else ""
+                    )
                     + f"\n  HEX: {data.hex()}"
                 )
+
+                # If Blowfish key is configured and MessagePack RPC decoded, send NCL response
+                if ncl_info and isinstance(ncl_info.get('msgpack'), dict):
+                    rpc = ncl_info['msgpack']
+                    print(f"[GATE:{self.port}] Decrypted RPC: {json.dumps(rpc, default=str)}")
+                    reply_bytes = self._build_rpc_response(ncl_info)
+                    if reply_bytes:
+                        client_sock.sendall(reply_bytes)
+                        print(f"[GATE:{self.port}] Sent NCL RPC reply ({len(reply_bytes)}B)")
                 seq += 1
 
         except ssl.SSLError as e:
@@ -127,6 +156,30 @@ class PES2018GateServer:
                 client_sock.close()
             except OSError:
                 pass
+
+    def _build_rpc_response(self, ncl_info: dict) -> bytes:
+        rpc = ncl_info['msgpack']
+        msgid = rpc.get('msgid', '')
+        rqid = rpc.get('rqid', 1)
+        inner_offset = ncl_info.get('inner_offset') or 0
+        decrypted_pt = bytes.fromhex(ncl_info['decrypted_hex']) if ncl_info.get('decrypted_hex') else b''
+        inner_header = decrypted_pt[:inner_offset]
+
+        resp_map = {
+            'msgid': msgid,
+            'rqid': rqid,
+            'err': 0,
+            'result': 0,
+            'svrlist': [
+                {
+                    'name': 'G442-Lobby',
+                    'host': self.lan_ip,
+                    'port': SERVER_CONFIG.get('port', 5739),
+                }
+            ],
+        }
+        mp_bytes = msgpack_encode(resp_map)
+        return self.ncl.encode_frame(inner_header + mp_bytes, seq=ncl_info.get('seq', 1))
 
     def start(self):
         self.server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
