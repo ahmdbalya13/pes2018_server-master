@@ -53,10 +53,16 @@ class PES2018ServerState:
             elif b'=' in raw_body:
                 qs_map = {k: v[0] if len(v) == 1 else v for k, v in parse_qs(body_utf8, keep_blank_values=True).items()}
                 if 'req' in qs_map and isinstance(qs_map['req'], str):
+                    req_val = qs_map['req'].strip()
                     try:
-                        qs_map['req_json'] = json.loads(qs_map['req'])
+                        qs_map['req_json'] = json.loads(req_val)
                     except Exception:
-                        pass
+                        try:
+                            decoded_req = bytes.fromhex(req_val).decode('utf-8')
+                            qs_map['req_decoded'] = decoded_req
+                            qs_map['req_json'] = json.loads(decoded_req)
+                        except Exception:
+                            pass
                 parsed_payload = qs_map
         except Exception:
             parsed_payload = None
