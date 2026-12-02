@@ -122,7 +122,9 @@ class TestPES2018Server(unittest.TestCase):
                 raw_resp = fsock._wfile.getvalue().decode('utf-8')
                 head, resp_body = raw_resp.split('\r\n\r\n', 1)
                 status_code = int(head.splitlines()[0].split()[1])
-                return status_code, json.loads(resp_body)
+                if 'application/json' in head:
+                    return status_code, json.loads(resp_body)
+                return status_code, resp_body
 
             code, status = call_handler('GET', '/api/admin/status')
             self.assertEqual(code, 200)
@@ -146,8 +148,8 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertEqual(join_resp['lobby']['player_count'], 2)
 
-            # Test Konami NTL POST /ntl/api/GateInfo.php
-            form_body = b'req=%7B%22titleCode%22%3A%22PES2018%22%2C%22locale%22%3A%22US%22%7D'
+            # Test Konami NTL POST /ntl/api/GateInfo.php (real PS3 hex format)
+            form_body = b'req=7b227469746c65436f6465223a2250455332303138222c226c6f63616c65223a225553227d'
             code, gate_resp = call_handler(
                 'POST',
                 '/ntl/api/GateInfo.php',
@@ -156,8 +158,13 @@ class TestPES2018Server(unittest.TestCase):
             )
             self.assertEqual(code, 200)
             self.assertEqual(gate_resp['gateHost'], '192.168.1.10')
-            self.assertEqual(gate_resp['gatePort'], 15010)
+            self.assertEqual(gate_resp['gatePort'], 12000)
             self.assertTrue(os.path.exists(os.path.join(tmp, 'ntl_http_requests.jsonl')))
+
+            # Test Konami PS3 info_us.txt endpoint
+            code, info_text = call_handler('GET', '/VT088-U1/info/info_us.txt')
+            self.assertEqual(code, 200)
+            self.assertIn('G442 Playstation', info_text)
 
     def test_analyzer_report_generation(self):
         with tempfile.TemporaryDirectory() as tmp:

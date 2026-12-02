@@ -63,7 +63,7 @@ DNS_CONFIG = {
 SERVER_CONFIG = {
     'host': '0.0.0.0',
     'port': 5739,               # Main HTTP API / Lobby TCP port
-    'gate_tcp_port': 15010,     # Konami NTL Gate TCP port (pointed to by GateInfo.php)
+    'gate_tcp_port': 12000,     # Discovered PES 2018 PS3 Gate TCP port (pes18-ps3us-gate.cs.konami.net:12000)
     'auth_port': 50137,         # PS3-compatible TLS/Auth port
     'http_port': 80,            # Konami NTL HTTP port (/ntl/api/GateInfo.php)
     'https_port': 443,          # Stage 1 HTTPS probe/mock
@@ -109,6 +109,6 @@ DATABASE_CONFIG = {
 
 # Stage 1 & 2 Traffic Probe Ports (for PES 2018 PS3 protocol discovery)
 RESEARCH_PROBE_PORTS = {
-    'tcp': [80, 443, 5739, 5740, 5743, 10000, 15010, 50137],
-    'udp': [3478, 3658, 5730, 5731, 5739, 5740],
+    'tcp': [443, 5740, 5743, 10000, 12000, 15010, 50137],
+    'udp': [3658, 5730, 5731, 5739, 5740],
 }

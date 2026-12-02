@@ -14,6 +14,7 @@ if base_dir not in sys.path:
     sys.path.insert(0, base_dir)
 
 from config.config import DNS_CONFIG, GAME_CONFIG, SERVER_CONFIG, get_local_lan_ip
+from core.gate_server import PES2018GateServer
 from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
@@ -174,6 +175,16 @@ def make_handler(state: PES2018ServerState):
                 self._handle_konami_ntl('GET', b'')
                 return
 
+            # Konami PES 2018 PS3 news/maintenance info file (e.g. /VT088-U1/info/info_us.txt)
+            if '/info/' in path.lower() and path.lower().endswith('.txt'):
+                client_ip = self.client_address[0] if self.client_address else 'unknown'
+                state.record_ntl_request(client_ip, 'GET', self.path, self._headers_dict(), b'')
+                self._send_text(
+                    "G442 Playstation - Server Lokal PES 2018 (PS3) sedang dalam tahap uji coba.\r\n",
+                    status=200,
+                )
+                return
+
             if path in ('/', '/index'):
                 self._send_text(
                     f"PES 2018 (PS3) Local Server - {GAME_CONFIG['rental_name']} is running"
@@ -319,12 +330,15 @@ def create_server(host=None, port=None, db_path=None, log_dir='logs', state=None
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description="PES 2018 (PS3) Main & NTL HTTP Server")
+    parser = argparse.ArgumentParser(description="PES 2018 (PS3) Main, NTL HTTP, & Gate 12000 Server")
     parser.add_argument('--no-port-80', action='store_true', help="Disable binding HTTP port 80 for /ntl/api/GateInfo.php")
+    parser.add_argument('--no-gate', action='store_true', help="Disable binding Gate TCP port 12000")
+    parser.add_argument('--gate-tls', action='store_true', help="Enable TLS 1.0-1.2 wrapper on Gate TCP port 12000")
     args = parser.parse_args()
 
     main_srv, shared_state = create_server()
     http80_srv = None
+    gate_srv = None
 
     if not args.no_port_80:
         http_port = SERVER_CONFIG.get('http_port', 80)
@@ -337,11 +351,20 @@ if __name__ == '__main__':
         except OSError as e:
             print(f"[WARN] Could not bind port {http_port}: {e}")
 
+    if not args.no_gate:
+        try:
+            gate_srv = PES2018GateServer(port=shared_state.gate_port, use_tls=args.gate_tls)
+            threading.Thread(target=gate_srv.start, daemon=True).start()
+        except OSError as e:
+            print(f"[WARN] Could not bind Gate port {shared_state.gate_port}: {e}")
+
     print(f"[SERVER] PES 2018 (PS3) API Server - {GAME_CONFIG['rental_name']} running on {shared_state.lan_ip}:{main_srv.server_port}")
     try:
         main_srv.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down PES 2018 server...")
+        if gate_srv:
+            gate_srv.stop()
         if http80_srv:
             http80_srv.shutdown()
         main_srv.shutdown()
