@@ -1,8 +1,10 @@
+import argparse
 import datetime
 import json
 import logging
 import os
 import sys
+import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -11,7 +13,7 @@ base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if base_dir not in sys.path:
     sys.path.insert(0, base_dir)
 
-from config.config import GAME_CONFIG, SERVER_CONFIG, get_local_lan_ip
+from config.config import DNS_CONFIG, GAME_CONFIG, SERVER_CONFIG, get_local_lan_ip
 from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
@@ -29,11 +31,95 @@ logger = logging.getLogger('PES2018_SERVER')
 
 
 class PES2018ServerState:
-    def __init__(self, db_path=None):
+    def __init__(self, db_path=None, log_dir='logs'):
         self.profiles = PlayerProfileStore(db_path=db_path)
         self.lobbies = LobbyManager()
         self.matches = MatchManager()
-        self.lan_ip = get_local_lan_ip()
+        self.lan_ip = DNS_CONFIG.get('target_ip') or get_local_lan_ip()
+        self.gate_port = SERVER_CONFIG.get('gate_tcp_port', 15010)
+        self.log_dir = log_dir
+        os.makedirs(self.log_dir, exist_ok=True)
+        self.ntl_log_path = os.path.join(self.log_dir, 'ntl_http_requests.jsonl')
+        self.log_lock = threading.Lock()
+
+    def record_ntl_request(self, client_ip: str, method: str, full_path: str, headers: dict, raw_body: bytes) -> dict:
+        body_utf8 = raw_body.decode('utf-8', errors='replace')
+        parsed_payload = None
+
+        # Attempt URL-encoded form parsing (e.g. req={...}) or direct JSON parsing
+        try:
+            if raw_body.strip().startswith((b'{', b'[')):
+                parsed_payload = json.loads(body_utf8)
+            elif b'=' in raw_body:
+                qs_map = {k: v[0] if len(v) == 1 else v for k, v in parse_qs(body_utf8, keep_blank_values=True).items()}
+                if 'req' in qs_map and isinstance(qs_map['req'], str):
+                    try:
+                        qs_map['req_json'] = json.loads(qs_map['req'])
+                    except Exception:
+                        pass
+                parsed_payload = qs_map
+        except Exception:
+            parsed_payload = None
+
+        entry = {
+            'timestamp': datetime.datetime.now().isoformat(),
+            'client_ip': client_ip,
+            'method': method,
+            'path': full_path,
+            'headers': headers,
+            'body_size': len(raw_body),
+            'body_utf8': body_utf8,
+            'body_hex': raw_body.hex(),
+            'parsed_payload': parsed_payload,
+        }
+        with self.log_lock:
+            with open(self.ntl_log_path, 'a', encoding='utf-8') as f:
+                f.write(json.dumps(entry) + '\n')
+
+        print(
+            f"[NTL HTTP] {method} {full_path} from {client_ip} ({len(raw_body)}B)\n"
+            f"  Headers: {json.dumps(headers)}\n"
+            f"  Body UTF8: {body_utf8}\n"
+            f"  Body HEX : {raw_body.hex()}"
+        )
+        return entry
+
+    def build_gate_info_response(self) -> dict:
+        """
+        Build Konami NTL GateInfo.php response directing PS3 to our local LAN Gate TCP server.
+        Can be overridden via config/gate_response.json without code changes.
+        """
+        override_file = os.path.join(base_dir, 'config', 'gate_response.json')
+        if os.path.exists(override_file):
+            try:
+                with open(override_file, 'r', encoding='utf-8') as f:
+                    raw = f.read()
+                raw = raw.replace('{{LAN_IP}}', self.lan_ip).replace('{{GATE_PORT}}', str(self.gate_port))
+                return json.loads(raw)
+            except Exception as e:
+                logger.error(f"Failed loading gate_response.json: {e}")
+
+        return {
+            'errCode': 0,
+            'result': 0,
+            'code': 0,
+            'status': 'OK',
+            'gateHost': self.lan_ip,
+            'gatePort': self.gate_port,
+            'host': self.lan_ip,
+            'port': self.gate_port,
+            'gate': {
+                'host': self.lan_ip,
+                'port': self.gate_port,
+            },
+            'svr': [
+                {
+                    'host': self.lan_ip,
+                    'port': self.gate_port,
+                    'name': 'G442-PES2018-PS3',
+                }
+            ],
+        }
 
 
 def make_handler(state: PES2018ServerState):
@@ -58,16 +144,29 @@ def make_handler(state: PES2018ServerState):
             self.end_headers()
             self.wfile.write(body)
 
-        def _read_json(self):
-            length = int(self.headers.get('Content-Length', 0))
+        def _read_raw_body(self) -> bytes:
+            length = int(self.headers.get('Content-Length', 0) or 0)
             if length <= 0:
-                return {}
-            raw = self.rfile.read(length)
-            return json.loads(raw.decode('utf-8'))
+                return b''
+            return self.rfile.read(length)
+
+        def _headers_dict(self) -> dict:
+            return {k: v for k, v in self.headers.items()}
+
+        def _handle_konami_ntl(self, method: str, raw_body: bytes):
+            client_ip = self.client_address[0] if self.client_address else 'unknown'
+            state.record_ntl_request(client_ip, method, self.path, self._headers_dict(), raw_body)
+            resp = state.build_gate_info_response()
+            self._send_json(resp, status=200)
 
         def do_GET(self):
             parsed = urlparse(self.path)
             path = parsed.path.rstrip('/') or '/'
+
+            # Konami NTL endpoints (e.g. /ntl/api/GateInfo.php)
+            if path.lower().startswith('/ntl/'):
+                self._handle_konami_ntl('GET', b'')
+                return
 
             if path in ('/', '/index'):
                 self._send_text(
@@ -83,6 +182,7 @@ def make_handler(state: PES2018ServerState):
                     'platform': GAME_CONFIG['platform'],
                     'rental_name': GAME_CONFIG['rental_name'],
                     'lan_ip': state.lan_ip,
+                    'gate_tcp_port': state.gate_port,
                     'total_players': state.profiles.count_profiles(),
                     'active_lobbies': len(state.lobbies.active_lobbies),
                     'active_matches': len(state.matches.active_matches),
@@ -107,15 +207,27 @@ def make_handler(state: PES2018ServerState):
                     self._send_json({'profiles': state.profiles.list_profiles()})
                 return
 
+            # Log unexpected GET requests from PS3 so we never miss unknown endpoints
+            client_ip = self.client_address[0] if self.client_address else 'unknown'
+            state.record_ntl_request(client_ip, 'GET', self.path, self._headers_dict(), b'')
             self._send_json({'error': f'Invalid path: {parsed.path}'}, status=404)
 
         def do_POST(self):
             parsed = urlparse(self.path)
             path = parsed.path.rstrip('/')
+            raw_body = self._read_raw_body()
+
+            # Konami NTL bootstrap endpoint: POST /ntl/api/GateInfo.php
+            if path.lower().startswith('/ntl/'):
+                self._handle_konami_ntl('POST', raw_body)
+                return
 
             try:
-                data = self._read_json()
+                data = json.loads(raw_body.decode('utf-8')) if raw_body else {}
             except Exception:
+                # Still log non-JSON POSTs in case PS3 hits an unknown path
+                client_ip = self.client_address[0] if self.client_address else 'unknown'
+                state.record_ntl_request(client_ip, 'POST', self.path, self._headers_dict(), raw_body)
                 self._send_json({'error': 'Invalid JSON body'}, status=400)
                 return
 
@@ -134,7 +246,6 @@ def make_handler(state: PES2018ServerState):
                     }, status=400)
                     return
 
-                # Create/update game profile (account name only, never PSN credentials)
                 profile = state.profiles.get_profile(player_id) or state.profiles.upsert_profile(player_id)
                 self._send_json({
                     'status': 'connected',
@@ -187,23 +298,44 @@ def make_handler(state: PES2018ServerState):
                 self._send_json({'status': 'saved', 'profile': prof})
                 return
 
+            client_ip = self.client_address[0] if self.client_address else 'unknown'
+            state.record_ntl_request(client_ip, 'POST', self.path, self._headers_dict(), raw_body)
             self._send_json({'error': f'Invalid path: {parsed.path}'}, status=404)
 
     return PES2018RequestHandler
 
 
-def create_server(host=None, port=None, db_path=None):
+def create_server(host=None, port=None, db_path=None, log_dir='logs', state=None):
     host = host or SERVER_CONFIG.get('host', '0.0.0.0')
     port = port if port is not None else SERVER_CONFIG.get('port', 5739)
-    state = PES2018ServerState(db_path=db_path)
+    state = state or PES2018ServerState(db_path=db_path, log_dir=log_dir)
     return ThreadingHTTPServer((host, port), make_handler(state)), state
 
 
 if __name__ == '__main__':
-    srv, state = create_server()
-    print(f"[SERVER] PES 2018 (PS3) Server - {GAME_CONFIG['rental_name']} running on {state.lan_ip}:{srv.server_port}")
+    parser = argparse.ArgumentParser(description="PES 2018 (PS3) Main & NTL HTTP Server")
+    parser.add_argument('--no-port-80', action='store_true', help="Disable binding HTTP port 80 for /ntl/api/GateInfo.php")
+    args = parser.parse_args()
+
+    main_srv, shared_state = create_server()
+    http80_srv = None
+
+    if not args.no_port_80:
+        http_port = SERVER_CONFIG.get('http_port', 80)
+        try:
+            http80_srv, _ = create_server(port=http_port, state=shared_state)
+            threading.Thread(target=http80_srv.serve_forever, daemon=True).start()
+            print(f"[NTL HTTP] Listening on 0.0.0.0:{http_port} for POST /ntl/api/GateInfo.php -> Gate {shared_state.lan_ip}:{shared_state.gate_port}")
+        except PermissionError:
+            print(f"[WARN] Cannot bind port {http_port} without root! Run with: sudo python3 core/server.py")
+        except OSError as e:
+            print(f"[WARN] Could not bind port {http_port}: {e}")
+
+    print(f"[SERVER] PES 2018 (PS3) API Server - {GAME_CONFIG['rental_name']} running on {shared_state.lan_ip}:{main_srv.server_port}")
     try:
-        srv.serve_forever()
+        main_srv.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down PES 2018 server...")
-        srv.shutdown()
+        if http80_srv:
+            http80_srv.shutdown()
+        main_srv.shutdown()

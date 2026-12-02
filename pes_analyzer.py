@@ -39,6 +39,8 @@ class PES2018Stage1Analyzer:
             'sni': info['sni'],
             'size': info['size'],
             'hex_preview': info['hex_preview'],
+            'full_hex': data.hex(),
+            'ascii_preview': data.decode('utf-8', errors='replace')[:512],
         }
         with self.lock:
             with open(self.traffic_log, 'a', encoding='utf-8') as f:

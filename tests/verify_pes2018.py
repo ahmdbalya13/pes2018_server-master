@@ -15,6 +15,7 @@ from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
 from network.dns_server import LocalDNS, parse_dns_question
 from network.packet_decoder import PESPacketDecoder
+from network.stun_server import STUNServer
 from pes_analyzer import PES2018Stage1Analyzer
 
 
@@ -49,6 +50,18 @@ class TestPES2018Server(unittest.TestCase):
         stun_req = b'\x00\x01\x00\x00\x21\x12\xa4\x42' + b'\x00' * 12
         self.assertEqual(dec.analyze_bytes(stun_req)['type'], 'STUN')
 
+    def test_ps3_real_stun_binding_response(self):
+        ps3_stun = bytes.fromhex("0001000c2112a442c17c7f0a6fcca9027c279e14f00000080573000000000002")
+        resp = STUNServer.build_binding_response(ps3_stun, ('192.168.1.130', 3658))
+        self.assertEqual(len(resp), 44)
+        msg_type, msg_len = struct.unpack('!HH', resp[:4])
+        self.assertEqual(msg_type, 0x0101)
+        self.assertEqual(msg_len, 24)
+        # Transaction ID + magic cookie echoed faithfully
+        self.assertEqual(resp[4:20], ps3_stun[4:20])
+        # Last 4 bytes of MAPPED-ADDRESS attribute are 192.168.1.130
+        self.assertEqual(socket.inet_ntoa(resp[-4:]), '192.168.1.130')
+
     def test_friendly_match_and_lobby(self):
         lm = LobbyManager()
         lobby = lm.create_lobby('room1', 'G442 Friendly', mode='friendly', max_players=2)
@@ -76,15 +89,20 @@ class TestPES2018Server(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = os.path.join(tmp, 'http_test.db')
-            state = PES2018ServerState(db_path=db_path)
+            state = PES2018ServerState(db_path=db_path, log_dir=tmp)
             handler_cls = make_handler(state)
 
-            def call_handler(method: str, path: str, body_dict=None):
-                body_bytes = json.dumps(body_dict).encode('utf-8') if body_dict is not None else b''
+            def call_handler(method: str, path: str, body_dict=None, raw_body: bytes = None, content_type='application/json'):
+                if raw_body is not None:
+                    body_bytes = raw_body
+                elif body_dict is not None:
+                    body_bytes = json.dumps(body_dict).encode('utf-8')
+                else:
+                    body_bytes = b''
                 raw_req = (
                     f"{method} {path} HTTP/1.1\r\n"
-                    f"Host: localhost\r\n"
-                    f"Content-Type: application/json\r\n"
+                    f"Host: ntl.service.konami.net\r\n"
+                    f"Content-Type: {content_type}\r\n"
                     f"Content-Length: {len(body_bytes)}\r\n\r\n"
                 ).encode('utf-8') + body_bytes
 
@@ -127,6 +145,19 @@ class TestPES2018Server(unittest.TestCase):
             code, join_resp = call_handler('POST', '/api/lobbies/join', {'lobby_id': lid, 'player_id': 'ps3_2'})
             self.assertEqual(code, 200)
             self.assertEqual(join_resp['lobby']['player_count'], 2)
+
+            # Test Konami NTL POST /ntl/api/GateInfo.php
+            form_body = b'req=%7B%22titleCode%22%3A%22PES2018%22%2C%22locale%22%3A%22US%22%7D'
+            code, gate_resp = call_handler(
+                'POST',
+                '/ntl/api/GateInfo.php',
+                raw_body=form_body,
+                content_type='application/x-www-form-urlencoded',
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(gate_resp['gateHost'], '192.168.1.10')
+            self.assertEqual(gate_resp['gatePort'], 15010)
+            self.assertTrue(os.path.exists(os.path.join(tmp, 'ntl_http_requests.jsonl')))
 
     def test_analyzer_report_generation(self):
         with tempfile.TemporaryDirectory() as tmp:

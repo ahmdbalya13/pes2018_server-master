@@ -28,8 +28,13 @@ GAME_CONFIG = {
     },
 }
 
-# Known and candidate PES 2018 (PS3) / Konami domains to intercept & log
+# Known and discovered PES 2018 (PS3) / Konami domains to intercept & log
 PES2018_DOMAINS = [
+    'pes18-ps3us-stun.cs.konami.net',
+    'pes18-ps3us-gate.cs.konami.net',
+    'pes18-ps3eu-stun.cs.konami.net',
+    'pes18-ps3eu-gate.cs.konami.net',
+    'pes18-ps3jp-stun.cs.konami.net',
     'pes18-ps3.konamionline.com',
     'pes18-ps3-gate.cs.konami.net',
     'pes18-ps3-stun.cs.konami.net',
@@ -57,9 +62,10 @@ DNS_CONFIG = {
 # Server Configuration
 SERVER_CONFIG = {
     'host': '0.0.0.0',
-    'port': 5739,               # Main Gate / HTTP API / Lobby TCP port
+    'port': 5739,               # Main HTTP API / Lobby TCP port
+    'gate_tcp_port': 15010,     # Konami NTL Gate TCP port (pointed to by GateInfo.php)
     'auth_port': 50137,         # PS3-compatible TLS/Auth port
-    'http_port': 80,            # Stage 1 HTTP probe/mock
+    'http_port': 80,            # Konami NTL HTTP port (/ntl/api/GateInfo.php)
     'https_port': 443,          # Stage 1 HTTPS probe/mock
     'stun_port': 3478,          # Standard STUN port
     'pes_stun_port': 5740,      # Konami STUN/Gate port
@@ -101,8 +107,8 @@ DATABASE_CONFIG = {
     'store_psn_credentials': False,
 }
 
-# Stage 1 Traffic Probe Ports (for PES 2018 PS3 protocol discovery)
+# Stage 1 & 2 Traffic Probe Ports (for PES 2018 PS3 protocol discovery)
 RESEARCH_PROBE_PORTS = {
-    'tcp': [80, 443, 5739, 5740, 5743, 50137],
+    'tcp': [80, 443, 5739, 5740, 5743, 10000, 15010, 50137],
     'udp': [3478, 3658, 5730, 5731, 5739, 5740],
 }
