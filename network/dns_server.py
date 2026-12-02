@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import socket
 import struct
@@ -6,6 +7,10 @@ import logging
 import threading
 import time
 from datetime import datetime
+
+_ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
 
 from config.config import DNS_CONFIG, PES2018_DOMAINS, get_local_lan_ip
 

@@ -1,3 +1,4 @@
+import os
 import socket
 import struct
 import logging
@@ -22,6 +23,7 @@ class STUNServer:
         self.last_client_address = None  # Track last client address for validation
         
         # Setup logging
+        os.makedirs('logs', exist_ok=True)
         log_filename = f"logs/stun_server_{datetime.now().strftime('%Y-%m-%d')}.log"
         log_levels = {
             1: logging.INFO,
@@ -390,5 +392,10 @@ class STUNServer:
                 
         return True
             
-def run_stun_server():
-    server = ST
+def run_stun_server(host='0.0.0.0', port=3478, log_level=1):
+    server = STUNServer(host=host, port=port, log_level=log_level)
+    server.start()
+
+
+if __name__ == '__main__':
+    run_stun_server()
