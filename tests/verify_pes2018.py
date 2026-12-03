@@ -8,7 +8,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-from config.config import GAME_CONFIG
+from config.config import GAME_CONFIG, NCL_CONFIG
 from core.server import create_server
 from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
@@ -199,25 +199,44 @@ class TestPES2018Server(unittest.TestCase):
         wire = bytes.fromhex(real_ps3_hex)
         self.assertTrue(NCLCodec.is_ncl_wire_frame(wire))
 
-        codec = NCLCodec()
+        codec = NCLCodec(
+            blowfish_key=bytes.fromhex(NCL_CONFIG['blowfish_key_hex']),
+            endian=NCL_CONFIG['blowfish_endian'],
+            md5_mode=NCL_CONFIG['md5_mode'],
+        )
         parsed = codec.decode_frame(wire)
         self.assertEqual(parsed['flags_hex'], '0x0060')
         self.assertEqual(parsed['payload_len'], 128)
         self.assertEqual(parsed['seq'], 1)
+        self.assertTrue(parsed['md5_valid'])
         self.assertEqual(len(parsed['blocks_8b']), 16)
+        self.assertEqual(parsed['inner_offset'], 9)
+        self.assertEqual(parsed['msgpack']['msgid'], 'CMD_GET_SVRLIST')
+        self.assertEqual(parsed['msgpack']['svrtype'], 'GATE')
+        self.assertEqual(parsed['msgpack']['patch_version'], '1.05.02')
 
-        # Round-trip test with Blowfish key + MessagePack RPC
-        keyed = NCLCodec(blowfish_key=b'G442_TEST_BF_KEY')
-        rpc_obj = {'msgid': 'CMD_GET_SVRLIST', 'rqid': 1, 'err': 0}
-        mp_raw = msgpack_encode(rpc_obj)
-        decoded_mp, _ = msgpack_decode_one(mp_raw, 0)
-        self.assertEqual(decoded_mp, rpc_obj)
-
-        inner = b'\x00\x00\x00\x01\x00\x00\x00\x00' + mp_raw  # 8-byte inner header + MessagePack
-        encoded_wire = keyed.encode_frame(inner, seq=1)
-        roundtrip = keyed.decode_frame(encoded_wire)
+        # Round-trip test with canonical 9-byte NCL inner header + MessagePack RPC
+        rpc_reply = {
+            'msgid': 'CMD_GET_SVRLIST',
+            'rqid': 1,
+            'result': 'NOERR',
+            'server_num': 1,
+            'svrlist': [
+                {
+                    'svrtype': 'MENU',
+                    'svraddr': '192.168.1.10',
+                    'svrport': 12000,
+                    'player_num': 0,
+                    'max_player_num': 100,
+                    'svrgid': 2,
+                }
+            ],
+        }
+        encoded_wire = codec.encode_rpc_frame(rpc_reply, seq=1)
+        roundtrip = codec.decode_frame(encoded_wire)
         self.assertTrue(roundtrip['md5_valid'])
-        self.assertEqual(roundtrip['msgpack']['msgid'], 'CMD_GET_SVRLIST')
+        self.assertEqual(roundtrip['inner_offset'], 9)
+        self.assertEqual(roundtrip['msgpack'], rpc_reply)
 
 
 if __name__ == '__main__':

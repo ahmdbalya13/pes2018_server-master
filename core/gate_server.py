@@ -5,6 +5,7 @@ import socket
 import ssl
 import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -13,7 +14,7 @@ if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
 from config.config import DNS_CONFIG, NCL_CONFIG, SERVER_CONFIG, get_local_lan_ip
-from network.ncl_codec import NCLCodec, msgpack_encode
+from network.ncl_codec import NCLCodec
 from network.packet_decoder import PESPacketDecoder
 
 
@@ -160,26 +161,66 @@ class PES2018GateServer:
     def _build_rpc_response(self, ncl_info: dict) -> bytes:
         rpc = ncl_info['msgpack']
         msgid = rpc.get('msgid', '')
-        rqid = rpc.get('rqid', 1)
-        inner_offset = ncl_info.get('inner_offset') or 0
-        decrypted_pt = bytes.fromhex(ncl_info['decrypted_hex']) if ncl_info.get('decrypted_hex') else b''
-        inner_header = decrypted_pt[:inner_offset]
+        rqid = int(rpc.get('rqid', 1))
 
-        resp_map = {
-            'msgid': msgid,
-            'rqid': rqid,
-            'err': 0,
-            'result': 0,
-            'svrlist': [
+        if msgid == 'CMD_GET_SVRLIST':
+            # Verified against PES 2018 PS3 EBOOT.ELF parser @ va=0x0159db04..0x0159e380:
+            # - result MUST be string 'NOERR' (not integer 0)
+            # - server_num (int) + svrlist items with svrtype, svraddr, svrport, player_num, max_player_num, svrgid
+            # Routing 'MENU' back to self.port (12000) lets this NCL server handle subsequent MENU RPCs directly.
+            svrlist = [
                 {
-                    'name': 'G442-Lobby',
-                    'host': self.lan_ip,
-                    'port': SERVER_CONFIG.get('port', 5739),
-                }
-            ],
-        }
-        mp_bytes = msgpack_encode(resp_map)
-        return self.ncl.encode_frame(inner_header + mp_bytes, seq=ncl_info.get('seq', 1))
+                    'svrtype': 'GATE',
+                    'svraddr': self.lan_ip,
+                    'svrport': int(self.port),
+                    'player_num': 0,
+                    'max_player_num': 100,
+                    'svrgid': 1,
+                },
+                {
+                    'svrtype': 'MENU',
+                    'svraddr': self.lan_ip,
+                    'svrport': int(self.port),
+                    'player_num': 0,
+                    'max_player_num': 100,
+                    'svrgid': 2,
+                },
+            ]
+            resp_map = {
+                'msgid': 'CMD_GET_SVRLIST',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'server_num': len(svrlist),
+                'svrlist': svrlist,
+            }
+        elif msgid == 'CMD_GET_SVRVERSION':
+            # Verified field names from EBOOT.ELF @ file=0x022ea374
+            resp_map = {
+                'msgid': 'CMD_GET_SVRVERSION',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'patch_version': rpc.get('patch_version', '1.05.02'),
+                'dlc_version': rpc.get('dlc_version', '0.00'),
+                'livedata_version': '0.00',
+                'eula_version': 1,
+                'eula_myclub_version': 1,
+            }
+        elif msgid == 'CMD_GET_SVRTIME':
+            resp_map = {
+                'msgid': 'CMD_GET_SVRTIME',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'date': int(time.time()),
+            }
+        else:
+            # Default Konami NCL acknowledgement so subsequent MENU commands log & advance cleanly
+            resp_map = {
+                'msgid': msgid,
+                'rqid': rqid,
+                'result': 'NOERR',
+            }
+
+        return self.ncl.encode_rpc_frame(resp_map, seq=int(ncl_info.get('seq', 1)))
 
     def start(self):
         self.server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

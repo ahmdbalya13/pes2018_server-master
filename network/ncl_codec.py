@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 NCL_XOR_MASK = b'\x5b\x9f\x2e\x64'
 NCL_HEADER_SIZE = 24
+NCL_INNER_HEADER_SIZE = 9  # struct '>IIB': (uncompressed_len, body_len, is_zlib_compressed)
 
 
 # ---------------------------------------------------------------------------
@@ -331,13 +332,67 @@ def compute_ncl_md5(header8: bytes, ciphertext: bytes, mode: str = 'header8_plus
     return hashlib.md5(header8 + ciphertext).digest()
 
 
+def pack_ncl_inner_payload(mp_bytes: bytes, compress: bool = False) -> bytes:
+    """
+    Build the exact 9-byte Konami NCL inner header ('>IIB') + MessagePack payload
+    verified from PES 2018 PS3 EBOOT.ELF (va=0x12637d4..0x1263848):
+      - uint32 BE: uncompressed_len
+      - uint32 BE: body_len (equals uncompressed_len when is_compressed == 0)
+      - uint8    : is_compressed (0 = raw MessagePack, 1 = zlib stream)
+    """
+    uncomp_len = len(mp_bytes)
+    if compress:
+        body = zlib.compress(mp_bytes)
+        flag = 1
+    else:
+        body = mp_bytes
+        flag = 0
+    return struct.pack('>IIB', uncomp_len, len(body), flag) + body
+
+
+def unpack_ncl_inner_payload(plaintext: bytes) -> Optional[Dict[str, Any]]:
+    """
+    Parse the canonical 9-byte Konami NCL inner header ('>IIB') at offset 0.
+    Returns {'inner_offset': 9, 'uncompressed_len': ..., 'body_len': ..., 'compressed': ..., 'msgpack': obj}
+    when valid, else None.
+    """
+    if len(plaintext) < NCL_INNER_HEADER_SIZE + 1:
+        return None
+    uncomp_len, body_len, comp_flag = struct.unpack_from('>IIB', plaintext, 0)
+    if comp_flag not in (0, 1):
+        return None
+    if body_len <= 0 or NCL_INNER_HEADER_SIZE + body_len > len(plaintext):
+        return None
+    body = plaintext[NCL_INNER_HEADER_SIZE:NCL_INNER_HEADER_SIZE + body_len]
+    try:
+        raw_mp = zlib.decompress(body) if comp_flag == 1 else body
+        if comp_flag == 0 and uncomp_len != body_len:
+            return None
+        obj, _ = msgpack_decode_one(raw_mp, 0)
+        if isinstance(obj, dict):
+            return {
+                'inner_offset': NCL_INNER_HEADER_SIZE,
+                'uncompressed_len': uncomp_len,
+                'body_len': body_len,
+                'compressed': bool(comp_flag),
+                'msgpack': obj,
+            }
+    except Exception:
+        return None
+    return None
+
+
 def try_extract_inner_msgpack(plaintext: bytes) -> Optional[Tuple[int, Any]]:
     """
-    Scan decrypted Blowfish plaintext at common inner-header offsets (0, 4, 8, 12, 16, 20, 24)
-    or zlib stream to locate a valid Konami MessagePack dict (e.g. containing 'msgid' or 'rqid').
+    Parse canonical 9-byte Konami NCL inner header first, then fall back to scanning
+    candidate offsets (9, 0, 4, 8, 12, 16, 20, 24) or zlib streams for a MessagePack dict.
     Returns (offset, decoded_obj) if found, else None.
     """
-    for offset in (0, 4, 8, 12, 16, 20, 24):
+    canonical = unpack_ncl_inner_payload(plaintext)
+    if canonical is not None:
+        return canonical['inner_offset'], canonical['msgpack']
+
+    for offset in (9, 0, 4, 8, 12, 16, 20, 24):
         if offset >= len(plaintext):
             continue
         sub = plaintext[offset:]
@@ -421,3 +476,15 @@ class NCLCodec:
         md5_bytes = compute_ncl_md5(header8, ciphertext, mode=self.md5_mode)
         unxored = header8 + md5_bytes + ciphertext
         return ncl_xor(unxored)
+
+    def encode_rpc_frame(
+        self,
+        rpc_obj: Dict[str, Any],
+        seq: int = 1,
+        flags: int = 0x0060,
+        compress: bool = False,
+    ) -> bytes:
+        """Serialize a MessagePack RPC dict with the 9-byte Konami NCL inner header and encrypt/XOR frame."""
+        mp_bytes = msgpack_encode(rpc_obj)
+        inner_payload = pack_ncl_inner_payload(mp_bytes, compress=compress)
+        return self.encode_frame(inner_payload, seq=seq, flags=flags)

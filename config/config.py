@@ -114,10 +114,14 @@ RESEARCH_PROBE_PORTS = {
 }
 
 # Konami NCL (Gate TCP Port 12000) Framing & Blowfish Configuration
+# Extracted from PES 2018 PS3 EBOOT.ELF (Patch 1.05.02, SHA-256 6a9ad970790983834a1055f8c034776f62fa44a47ba1928fcee8449d0fbb9bbe)
+# Static 56-byte (448-bit) Blowfish key at va=0x02600a14 (file=0x025f0a14), loaded at va=0x00ce3a6c..0x00ce3a78
 NCL_CONFIG = {
     'xor_mask_hex': '5b9f2e64',
-    # Set blowfish_key_hex once the PES 2018 static Blowfish key is obtained
-    'blowfish_key_hex': None,
-    'blowfish_endian': 'big',   # 'big' or 'little'
+    'blowfish_key_hex': (
+        'd8890af066c96b40d701aefc436ff9fec98998167a74483d3914730c5c01c03c'
+        'e28e86e589c4a185f8540651d2eca36b5c1a40eec5e9daae'
+    ),
+    'blowfish_endian': 'big',   # Standard Big-Endian ('>II'), verified against P-box @ va=0x0261f18c
     'md5_mode': 'header8_plus_cipher',
 }
