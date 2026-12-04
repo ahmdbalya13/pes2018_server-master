@@ -360,6 +360,35 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(r_join['result'], 'NOERR')
             self.assertEqual(r_join['room_owner']['pid'], 10106)
 
+            # Verify HTTP POST //VT088-U1/webapi/ (CMD_SEND_AUTHORIZATION_CODE)
+            import http.client
+            import json
+            from core.server import create_server
+
+            srv, srv_state = create_server(host='127.0.0.1', port=0, db_path=os.path.join(tmp, 'http.db'), log_dir=tmp)
+            srv_state.ncl_dispatcher = gate.dispatcher
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                conn = http.client.HTTPConnection('127.0.0.1', srv.server_port, timeout=3)
+                body = (
+                    'msgid=CMD_SEND_AUTHORIZATION_CODE&rqid=0&urltype=WEB_API&client=NotImplement'
+                    '&authorization_code=YhoY7c&issuer_id=256&pid=0&onlineid_data=linggar_gaming'
+                    '&onlineid_term=0&onlineid_dummy=[]&region=REGION_NA&package_type=DEFAULT'
+                )
+                conn.request('POST', '//VT088-U1/webapi/', body=body, headers={'Content-Type': 'application/x-www-form-urlencoded'})
+                http_resp = conn.getresponse()
+                self.assertEqual(http_resp.status, 200)
+                data = json.loads(http_resp.read().decode('utf-8'))
+                self.assertEqual(data['msgid'], 'CMD_SEND_AUTHORIZATION_CODE')
+                self.assertEqual(data['rqid'], 0)
+                self.assertEqual(data['result'], 'NOERR')
+                self.assertIsInstance(data['account_id'], str)
+                conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

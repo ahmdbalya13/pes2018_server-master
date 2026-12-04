@@ -62,6 +62,8 @@ class PES2018GateServer:
             lobbies=getattr(state, 'lobbies', None),
             matches=getattr(state, 'matches', None),
         )
+        if state is not None:
+            state.ncl_dispatcher = self.dispatcher
         self.lock = threading.Lock()
         self.running = False
         self.server_sock = None

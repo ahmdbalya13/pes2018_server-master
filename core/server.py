@@ -168,9 +168,75 @@ def make_handler(state: PES2018ServerState):
                 'is_blocked': 'NO',
             }, status=200)
 
-        def do_GET(self):
+        def _normalized_path_and_query(self):
             parsed = urlparse(self.path)
-            path = parsed.path.rstrip('/') or '/'
+            raw_path = self.path.split('?', 1)[0]
+            clean_path = '/' + raw_path.lstrip('/')
+            if clean_path != '/':
+                clean_path = clean_path.rstrip('/')
+            return clean_path, parsed.query
+
+        def _handle_webapi(self, method: str, raw_body: bytes):
+            client_ip = self.client_address[0] if self.client_address else 'unknown'
+            state.record_ntl_request(client_ip, method, self.path, self._headers_dict(), raw_body)
+            _, query = self._normalized_path_and_query()
+            params = {}
+            if query:
+                for k, v in parse_qs(query, keep_blank_values=True).items():
+                    params[k] = v[0] if len(v) == 1 else v
+            if raw_body:
+                text = raw_body.decode('utf-8', errors='replace').strip()
+                if text.startswith('{'):
+                    try:
+                        obj = json.loads(text)
+                        if isinstance(obj, dict):
+                            params.update(obj)
+                    except Exception:
+                        pass
+                elif '=' in text:
+                    for k, v in parse_qs(text, keep_blank_values=True).items():
+                        params[k] = v[0] if len(v) == 1 else v
+
+            msgid = str(params.get('msgid', '')).strip()
+            try:
+                rqid = int(params.get('rqid', 0))
+            except (TypeError, ValueError):
+                rqid = 0
+
+            if msgid == 'CMD_SEND_AUTHORIZATION_CODE':
+                online_id = str(params.get('onlineid_data', '')).strip() or None
+                dispatcher = getattr(state, 'ncl_dispatcher', None)
+                if dispatcher is not None:
+                    player = dispatcher.get_or_create_player(client_ip, hint_name=online_id)
+                    account_id = str(player['account_id'])
+                else:
+                    try:
+                        last_octet = int(client_ip.strip().split('.')[-1])
+                    except (ValueError, IndexError):
+                        last_octet = 1
+                    account_id = str(10000 + last_octet)
+                self._send_json({
+                    'msgid': 'CMD_SEND_AUTHORIZATION_CODE',
+                    'rqid': rqid,
+                    'result': 'NOERR',
+                    'account_id': account_id,
+                }, status=200)
+                return
+
+            dispatcher = getattr(state, 'ncl_dispatcher', None)
+            if dispatcher is not None and msgid:
+                params['rqid'] = rqid
+                self._send_json(dispatcher.handle_rpc(params, client_ip=client_ip), status=200)
+                return
+
+            self._send_json({
+                'msgid': msgid or 'WEBAPI_OK',
+                'rqid': rqid,
+                'result': 'NOERR',
+            }, status=200)
+
+        def do_GET(self):
+            path, query = self._normalized_path_and_query()
             low_path = path.lower()
 
             # Konami NTL endpoints (e.g. /ntl/api/GateInfo.php)
@@ -228,7 +294,7 @@ def make_handler(state: PES2018ServerState):
                 return
 
             if path == '/api/profile':
-                qs = parse_qs(parsed.query)
+                qs = parse_qs(query)
                 account = qs.get('account_name', [None])[0]
                 if account:
                     prof = state.profiles.get_profile(account)
@@ -243,21 +309,26 @@ def make_handler(state: PES2018ServerState):
             # Log unexpected GET requests from PS3 so we never miss unknown endpoints
             client_ip = self.client_address[0] if self.client_address else 'unknown'
             state.record_ntl_request(client_ip, 'GET', self.path, self._headers_dict(), b'')
-            self._send_json({'error': f'Invalid path: {parsed.path}'}, status=404)
+            self._send_json({'error': f'Invalid path: {path}'}, status=404)
 
         def do_POST(self):
-            parsed = urlparse(self.path)
-            path = parsed.path.rstrip('/')
+            path, _ = self._normalized_path_and_query()
+            low_path = path.lower()
             raw_body = self._read_raw_body()
 
             # Konami NTL bootstrap endpoint: POST /ntl/api/GateInfo.php
-            if path.lower().startswith('/ntl/'):
+            if low_path.startswith('/ntl/'):
                 self._handle_konami_ntl('POST', raw_body)
                 return
 
             # KonamiID JSON/HTTP API endpoints referenced in CMD_GET_URLLIST
-            if path.lower().startswith('/konamiid'):
+            if low_path.startswith('/konamiid'):
                 self._handle_konami_id_api('POST', raw_body)
+                return
+
+            # Konami WEB_API endpoint (e.g. POST //VT088-U1/webapi/ CMD_SEND_AUTHORIZATION_CODE)
+            if low_path.startswith('/vt088-') or '/webapi' in low_path:
+                self._handle_webapi('POST', raw_body)
                 return
 
             try:
@@ -338,7 +409,7 @@ def make_handler(state: PES2018ServerState):
 
             client_ip = self.client_address[0] if self.client_address else 'unknown'
             state.record_ntl_request(client_ip, 'POST', self.path, self._headers_dict(), raw_body)
-            self._send_json({'error': f'Invalid path: {parsed.path}'}, status=404)
+            self._send_json({'error': f'Invalid path: {path}'}, status=404)
 
     return PES2018RequestHandler
 
