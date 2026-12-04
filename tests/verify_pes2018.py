@@ -316,6 +316,8 @@ class TestPES2018Server(unittest.TestCase):
                     self.assertEqual(svrtypes, {'GATE', 'ACCOUNT', 'MENU'})
                 elif expected_cmd == 'CMD_GET_URLLIST':
                     self.assertGreater(resp['url_num'], 0)
+                    self.assertLessEqual(resp['url_num'], 15)
+                    self.assertLess(len(reply_wire), 1024)
                     self.assertEqual(resp['url_num'], len(resp['ulist']))
                     url_types = {u['type'] for u in resp['ulist']}
                     self.assertIn('EULA_PES', url_types)

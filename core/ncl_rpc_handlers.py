@@ -194,35 +194,20 @@ class PES2018NCLDispatcher:
             return pinfo
 
     def build_url_list(self) -> List[Dict[str, str]]:
-        # Verified exact URL type names from EBOOT.ELF @ va=0x022ed450..0x022ed850 & 0x014f1650
+        # Keep <= 15 items (MessagePack fixarray 0x9x) and < 700B total wire frame
+        # so the response fits in a single TCP segment and matches EBOOT.ELF's URL type table.
         base = self._http_base()
         return [
             {'type': 'EULA_PES', 'url': f'{base}/VT088-U1/eula/eula_pes.txt'},
             {'type': 'EULA_MYCLUB', 'url': f'{base}/VT088-U1/eula/eula_myclub.txt'},
-            {'type': 'EULA_PES_LEAGUE', 'url': f'{base}/VT088-U1/eula/eula_pesleague.txt'},
             {'type': 'EULA_KONAMIID', 'url': f'{base}/VT088-U1/eula/eula_konamiid.txt'},
-            {'type': 'EULA_STORE', 'url': f'{base}/VT088-U1/eula/eula_store.txt'},
             {'type': 'HTTP_TEST', 'url': f'{base}/VT088-U1/http_test'},
             {'type': 'WEB_API', 'url': f'{base}/VT088-U1/webapi/'},
             {'type': 'LIVE_UPDATE', 'url': f'{base}/VT088-U1/liveupdate/'},
             {'type': 'TOPMENU', 'url': f'{base}/VT088-U1/topmenu/'},
             {'type': 'TOPINFO', 'url': f'{base}/VT088-U1/info/info_us.txt'},
-            {'type': 'ANNOUNCE_ID', 'url': f'{base}/VT088-U1/info/'},
             {'type': 'KONAMIID', 'url': f'{base}/konamiid/api/'},
-            {'type': 'KONAMIID_ALTER', 'url': f'{base}/konamiid/api/'},
-            {'type': 'GAMEID_AUTH', 'url': f'{base}/konamiid/auth/'},
             {'type': 'ADFILE', 'url': f'{base}/VT088-U1/ad/'},
-            {'type': 'BANNER', 'url': f'{base}/VT088-U1/banner/'},
-            {'type': 'LOGO', 'url': f'{base}/VT088-U1/logo/'},
-            {'type': 'RECORD', 'url': f'{base}/VT088-U1/record/'},
-            {'type': 'P2PMATCH', 'url': f'{base}/VT088-U1/p2pmatch/'},
-            {'type': 'AVATAR', 'url': f'{base}/VT088-U1/avatar/'},
-            {'type': 'NICKNAME', 'url': f'{base}/VT088-U1/nickname/'},
-            {'type': 'ONLINEID', 'url': f'{base}/VT088-U1/onlineid/'},
-            {'type': 'PATCH_DL', 'url': f'{base}/VT088-U1/patch/'},
-            {'type': 'DOWNLOAD', 'url': f'{base}/VT088-U1/download/'},
-            {'type': 'DOWNLOAD_ANNOUNCE', 'url': f'{base}/VT088-U1/download/'},
-            {'type': 'DOWNLOAD_DESC', 'url': f'{base}/VT088-U1/download/'},
         ]
 
     def handle_rpc(self, rpc: Dict[str, Any], client_ip: str = '127.0.0.1') -> Dict[str, Any]:
