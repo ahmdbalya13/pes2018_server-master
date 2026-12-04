@@ -5,6 +5,7 @@ import logging
 import os
 import sys
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -91,42 +92,21 @@ class PES2018ServerState:
         )
         return entry
 
-    def build_gate_info_response(self) -> dict:
+    def build_gate_info_text(self) -> str:
         """
-        Build Konami NTL GateInfo.php response directing PS3 to our local LAN Gate TCP server.
-        Can be overridden via config/gate_response.json without code changes.
+        Build Konami NTL GateInfo.php plain-text response verified against EBOOT.ELF @ va=0x012ed970..0x012ede70.
+        PS3 libntl splits lines on '\\n' and keys on ':', checking:
+          STATUS: 200, API_STATUS: 0, LOG_ACTIVE: 0, SERVER_TIME: <unix>, PUT_LOG_URL: <url>
         """
-        override_file = os.path.join(base_dir, 'config', 'gate_response.json')
-        if os.path.exists(override_file):
-            try:
-                with open(override_file, 'r', encoding='utf-8') as f:
-                    raw = f.read()
-                raw = raw.replace('{{LAN_IP}}', self.lan_ip).replace('{{GATE_PORT}}', str(self.gate_port))
-                return json.loads(raw)
-            except Exception as e:
-                logger.error(f"Failed loading gate_response.json: {e}")
-
-        return {
-            'errCode': 0,
-            'result': 0,
-            'code': 0,
-            'status': 'OK',
-            'gateHost': self.lan_ip,
-            'gatePort': self.gate_port,
-            'host': self.lan_ip,
-            'port': self.gate_port,
-            'gate': {
-                'host': self.lan_ip,
-                'port': self.gate_port,
-            },
-            'svr': [
-                {
-                    'host': self.lan_ip,
-                    'port': self.gate_port,
-                    'name': 'G442-PES2018-PS3',
-                }
-            ],
-        }
+        http_port = SERVER_CONFIG.get('http_port', 80)
+        base = f"http://{self.lan_ip}" if http_port == 80 else f"http://{self.lan_ip}:{http_port}"
+        return (
+            f"STATUS: 200\n"
+            f"API_STATUS: 0\n"
+            f"LOG_ACTIVE: 0\n"
+            f"SERVER_TIME: {int(time.time())}\n"
+            f"PUT_LOG_URL: {base}/ntl/api/PutLog.php\n"
+        )
 
 
 def make_handler(state: PES2018ServerState):
@@ -163,8 +143,7 @@ def make_handler(state: PES2018ServerState):
         def _handle_konami_ntl(self, method: str, raw_body: bytes):
             client_ip = self.client_address[0] if self.client_address else 'unknown'
             state.record_ntl_request(client_ip, method, self.path, self._headers_dict(), raw_body)
-            resp = state.build_gate_info_response()
-            self._send_json(resp, status=200)
+            self._send_text(state.build_gate_info_text(), status=200)
 
         def _handle_konami_id_api(self, method: str, raw_body: bytes):
             client_ip = self.client_address[0] if self.client_address else 'unknown'
@@ -204,12 +183,17 @@ def make_handler(state: PES2018ServerState):
                 self._handle_konami_id_api('GET', b'')
                 return
 
-            # Konami PES 2018 PS3 news/maintenance/ad/trial/store static endpoints (/VT088-*/)
+            # Konami PES 2018 PS3 news/eula/http_test/ad/trial/store static endpoints (/VT088-*/)
             if low_path.startswith('/vt088-') or ('/info/' in low_path and low_path.endswith('.txt')):
                 client_ip = self.client_address[0] if self.client_address else 'unknown'
                 state.record_ntl_request(client_ip, 'GET', self.path, self._headers_dict(), b'')
                 if low_path.endswith('.php') or low_path.endswith('.json'):
                     self._send_json({'result': 'NOERR', 'url_num': 0, 'ulist': []}, status=200)
+                elif '/eula/' in low_path:
+                    self._send_text(
+                        "G442 Playstation Local LAN Server Terms of Use.\r\n",
+                        status=200,
+                    )
                 else:
                     self._send_text(
                         "G442 Playstation - Server Lokal PES 2018 (PS3) siap digunakan.\r\n",

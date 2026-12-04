@@ -149,7 +149,7 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertEqual(join_resp['lobby']['player_count'], 2)
 
-            # Test Konami NTL POST /ntl/api/GateInfo.php (real PS3 hex format)
+            # Test Konami NTL POST /ntl/api/GateInfo.php (verified text key:value format)
             form_body = b'req=7b227469746c65436f6465223a2250455332303138222c226c6f63616c65223a225553227d'
             code, gate_resp = call_handler(
                 'POST',
@@ -158,8 +158,9 @@ class TestPES2018Server(unittest.TestCase):
                 content_type='application/x-www-form-urlencoded',
             )
             self.assertEqual(code, 200)
-            self.assertEqual(gate_resp['gateHost'], '192.168.1.10')
-            self.assertEqual(gate_resp['gatePort'], 12000)
+            self.assertIn('STATUS: 200', gate_resp)
+            self.assertIn('API_STATUS: 0', gate_resp)
+            self.assertIn('SERVER_TIME:', gate_resp)
             self.assertTrue(os.path.exists(os.path.join(tmp, 'ntl_http_requests.jsonl')))
 
             # Test Konami PS3 info_us.txt endpoint
@@ -316,6 +317,10 @@ class TestPES2018Server(unittest.TestCase):
                 elif expected_cmd == 'CMD_GET_URLLIST':
                     self.assertGreater(resp['url_num'], 0)
                     self.assertEqual(resp['url_num'], len(resp['ulist']))
+                    url_types = {u['type'] for u in resp['ulist']}
+                    self.assertIn('EULA_PES', url_types)
+                    self.assertIn('EULA_MYCLUB', url_types)
+                    self.assertIn('HTTP_TEST', url_types)
                 elif expected_cmd == 'CMD_GET_SVRVERSION':
                     for key in ('version', 'patch_version', 'dlc_version', 'livedata_version', 'eula_version', 'eula_myclub_version'):
                         self.assertIsInstance(resp[key], str)
