@@ -350,6 +350,22 @@ class TestPES2018Server(unittest.TestCase):
             r_cur = gate.dispatcher.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 22}, client_ip='192.168.1.106')
             self.assertEqual(r_cur['key_size'], 0)
 
+            r_pinfo = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_PLAYERINFO', 'rqid': 220, 'pid': 0}, client_ip='192.168.1.106')
+            self.assertEqual(r_pinfo['result'], 'NOERR')
+            self.assertIn('rankmatch_stats', r_pinfo)
+
+            r_dmm = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_DMM_NOTIFICATION', 'rqid': 221, 'kind': 'LOADING'}, client_ip='192.168.1.106')
+            self.assertEqual(r_dmm['info_list_num'], 0)
+            self.assertEqual(r_dmm['info_list'], [])
+
+            r_ip = gate.dispatcher.handle_rpc({
+                'msgid': 'CMD_SEND_IPANDPORT_NTL',
+                'rqid': 222,
+                'host_addr': '\ufffd\ufffdaddress_family\u0001\ufffdsa_data\ufffdQe8AAMCoAa4AAAAAAAA=',
+            }, client_ip='192.168.1.106')
+            self.assertEqual(r_ip['result'], 'NOERR')
+            self.assertEqual(gate.dispatcher.pid_info[10106]['host_addr']['sa_data'], 'Qe8AAMCoAa4AAAAAAAA=')
+
             r_room = gate.dispatcher.handle_rpc(
                 {'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 23, 'name': 'G442 Match 1'},
                 client_ip='192.168.1.106',

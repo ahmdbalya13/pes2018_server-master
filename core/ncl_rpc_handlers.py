@@ -7,6 +7,7 @@ are verified directly against the PowerPC64 response deserializers in PES 2018 P
 """
 
 import base64
+import re
 import socket
 import struct
 import threading
@@ -48,6 +49,23 @@ def make_addr_dict(ip_str: str, port: int) -> Dict[str, Any]:
         'address_family': 2,
         'sa_data': encode_sockaddr_in_b64(ip_str, port),
     }
+
+
+def _extract_addr_dict(raw_val: Any) -> Optional[Dict[str, Any]]:
+    """Extract {address_family, sa_data} from either a dict or a PS3 raw-MessagePack string/bytes."""
+    if isinstance(raw_val, dict):
+        return raw_val
+    if isinstance(raw_val, (bytes, bytearray)):
+        raw_val = raw_val.decode('latin1')
+    if isinstance(raw_val, str) and 'sa_data' in raw_val:
+        m = re.search(r'sa_data.*?([A-Za-z0-9+/]{16,28}=*)', raw_val)
+        if m:
+            fam = 1
+            mf = re.search(r'address_family(.)', raw_val, re.DOTALL)
+            if mf and ord(mf.group(1)) <= 16:
+                fam = ord(mf.group(1))
+            return {'address_family': fam, 'sa_data': m.group(1)}
+    return None
 
 
 def make_default_psn_user_id(pid: int, name: str) -> Dict[str, Any]:
@@ -618,6 +636,120 @@ class PES2018NCLDispatcher:
                 'error_intro': 'NOERR',
             }
 
+        if msgid == 'CMD_GET_PLAYERINFO':
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            target = self.pid_info.get(target_pid, player)
+            default_stats = {
+                'division': 'D12',
+                'lose_num': 0,
+                'draw_num': 0,
+                'win_num': 0,
+                'contWinMax_num': 0,
+                'contWin_num': 0,
+                'match_num': 0,
+                'lostGoal': 0,
+                'rating': 400,
+                'goal': 0,
+            }
+            return {
+                'msgid': 'CMD_GET_PLAYERINFO',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'name': str(target['name']),
+                'xuid': 0,
+                'xuid_one': '0',
+                'psn_user_id': make_default_psn_user_id(target['pid'], target['name']),
+                'manner': {
+                    'manner': 'A',
+                    'disconnect_rate': 'A',
+                },
+                'favoriteTeam': 101,
+                'favoritePlayer': 0,
+                'intro': 'G442 Playstation',
+                'rankmatch_stats': dict(default_stats),
+                'rankmatch_teamLog': [],
+                'regist_team_info': {
+                    'base_team_id': 101,
+                    'team_name': 'FC BARCELONA',
+                    'hometown': {
+                        'nation_id': 0,
+                        'label': '',
+                    },
+                },
+                'active_squad_power': 1500,
+                'active_squad_level': 3,
+                'cloud_squad_power': 1500,
+                'cloud_squad_level': 3,
+                'myclub_stats': dict(default_stats),
+                'myclub_coach_stats': dict(default_stats),
+                'list_num': 0,
+                'compe_list': [],
+                'position_rating': [],
+                'total_position_rating': 400,
+                'total_position_match_num': 0,
+                'role_rating': [],
+                'total_role_rating': 400,
+                'total_role_match_num': 0,
+                'coop_profile_data': {
+                    'is_coop_begginer': 'YES',
+                    'is_follow': 'NO',
+                    'coop_level': 1,
+                    'coop_level_point': 0,
+                    'follower': 0,
+                    'coop_manner': 'A',
+                    'vscom_match': 0,
+                    'online_match': 0,
+                },
+                'match_data_size': 0,
+                'match_data': '',
+            }
+
+        if msgid == 'CMD_GET_STORE_PRODUCT_LIST':
+            return {
+                'msgid': 'CMD_GET_STORE_PRODUCT_LIST',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'product_list': [],
+            }
+
+        if msgid == 'CMD_GET_STORE_TRANSACTION_STATE':
+            return {
+                'msgid': 'CMD_GET_STORE_TRANSACTION_STATE',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'state': 'NONE',
+                'product_id': '',
+                'use_num': 0,
+                'possession_num': 0,
+                'live_transaction_id': '',
+            }
+
+        if msgid == 'CMD_GET_MATCH_ANALYZE_ENV':
+            return {
+                'msgid': 'CMD_GET_MATCH_ANALYZE_ENV',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'posession': [],
+                'passtype': [],
+            }
+
+        if msgid == 'CMD_GET_DMM_NOTIFICATION':
+            return {
+                'msgid': 'CMD_GET_DMM_NOTIFICATION',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'info_list': [],
+                'info_list_num': 0,
+            }
+
+        if msgid == 'CMD_GET_DMM_ONLINE_NEWS':
+            return {
+                'msgid': 'CMD_GET_DMM_ONLINE_NEWS',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'news_info': [],
+            }
+
         # ------------------------------------------------------------------
         # 3. FRIENDLY MATCH LOBBY & ROOM MANAGEMENT (1v1 LAN)
         # ------------------------------------------------------------------
@@ -936,12 +1068,15 @@ class PES2018NCLDispatcher:
         # 4. P2P ENDPOINT EXCHANGE & MATCH COORDINATION
         # ------------------------------------------------------------------
         if msgid == 'CMD_SEND_IPANDPORT_NTL':
-            if isinstance(rpc.get('host_addr'), dict):
-                player['host_addr'] = rpc['host_addr']
-            if isinstance(rpc.get('reflexive_addr'), dict):
-                player['reflexive_addr'] = rpc['reflexive_addr']
-            if isinstance(rpc.get('relayed_addr'), dict):
-                player['relayed_addr'] = rpc['relayed_addr']
+            parsed_host = _extract_addr_dict(rpc.get('host_addr'))
+            parsed_refl = _extract_addr_dict(rpc.get('reflexive_addr'))
+            parsed_relay = _extract_addr_dict(rpc.get('relayed_addr'))
+            if parsed_host:
+                player['host_addr'] = parsed_host
+            if parsed_refl:
+                player['reflexive_addr'] = parsed_refl
+            if parsed_relay:
+                player['relayed_addr'] = parsed_relay
             if 'ntl_nat_type' in rpc:
                 player['ntl_nat_type'] = int(rpc['ntl_nat_type'])
             return {
