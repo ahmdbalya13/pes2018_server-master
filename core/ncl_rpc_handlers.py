@@ -228,7 +228,9 @@ class PES2018NCLDispatcher:
         # ------------------------------------------------------------------
         if msgid == 'CMD_GET_SVRLIST':
             # EBOOT.ELF @ va=0x02600a00..0x02600a14 defines 3 PS3 server roles: GATE, ACCOUNT, MENU.
-            # Pointing all 3 to lan_ip:gate_port routes the entire PS3 session through TCP 12000.
+            # OnlineLoginTaskConnectAccount (@ va=0x00b49054) increments retry_idx and aborts with QIMJ174
+            # if retry_idx >= account_count (e.g. if OnlineSystemClient is still finishing GATE disconnect
+            # for 1-2 frames). Providing 3 ACCOUNT entries (<=5 max) gives it clean retry headroom.
             svrlist = [
                 {
                     'svrtype': 'GATE',
@@ -247,12 +249,36 @@ class PES2018NCLDispatcher:
                     'svrgid': 2,
                 },
                 {
-                    'svrtype': 'MENU',
+                    'svrtype': 'ACCOUNT',
                     'svraddr': self.lan_ip,
                     'svrport': self.gate_port,
                     'player_num': len(self.pid_info),
                     'max_player_num': 100,
                     'svrgid': 3,
+                },
+                {
+                    'svrtype': 'ACCOUNT',
+                    'svraddr': self.lan_ip,
+                    'svrport': self.gate_port,
+                    'player_num': len(self.pid_info),
+                    'max_player_num': 100,
+                    'svrgid': 4,
+                },
+                {
+                    'svrtype': 'MENU',
+                    'svraddr': self.lan_ip,
+                    'svrport': self.gate_port,
+                    'player_num': len(self.pid_info),
+                    'max_player_num': 100,
+                    'svrgid': 5,
+                },
+                {
+                    'svrtype': 'MENU',
+                    'svraddr': self.lan_ip,
+                    'svrport': self.gate_port,
+                    'player_num': len(self.pid_info),
+                    'max_player_num': 100,
+                    'svrgid': 6,
                 },
             ]
             return {

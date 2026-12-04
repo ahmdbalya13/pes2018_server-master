@@ -149,6 +149,8 @@ class PES2018GateServer:
                     f"[GATE:{self.port}] Sent NCL RPC reply ({len(reply_bytes)}B) -> "
                     f"{resp_map.get('msgid')} (rqid={resp_map.get('rqid')}, result={resp_map.get('result')})"
                 )
+            return rpc.get('msgid') == 'CMD_DISCONNECT'
+        return False
 
     def handle_client(self, client_sock: socket.socket, addr):
         client_ip, client_port = addr[0], addr[1]
@@ -200,8 +202,10 @@ class PES2018GateServer:
                             break  # Wait for remaining TCP segment(s) of this NCL frame
                         frame_bytes = bytes(rx_buf[:expected_len])
                         del rx_buf[:expected_len]
-                        self._process_one_frame(frame_bytes, seq, client_sock, client_ip, client_port)
+                        should_close = self._process_one_frame(frame_bytes, seq, client_sock, client_ip, client_port)
                         seq += 1
+                        if should_close:
+                            return
                     elif len(rx_buf) < 8:
                         break  # Wait until 8-byte NCL header is available
                     else:
