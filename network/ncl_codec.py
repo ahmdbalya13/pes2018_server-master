@@ -302,6 +302,28 @@ def msgpack_encode(obj: Any) -> bytes:
     raise TypeError(f"Unsupported type for MessagePack: {type(obj)}")
 
 
+def _encode_ncl_nested_value(val: Any) -> Any:
+    """
+    Konami NCL C++ RPC deserializers in PES 2018 EBOOT.ELF (e.g. CMD_GET_SVRLIST @ 0x0159dd98,
+    CMD_GET_URLLIST @ 0x015a2038, CMD_GET_LOBBYLIST @ 0x01546eac, CMD_REQWATCHL_ROOMLIST @ 0x015bc8d8)
+    unpack every nested struct (both direct dict fields and dict elements inside lists)
+    via msgpack_unpack(via.raw.ptr, via.raw.size). Therefore, every nested dict below the
+    top-level RPC map must be serialized as a MessagePack bytes blob.
+    """
+    if isinstance(val, dict):
+        packed_map = {k: _encode_ncl_nested_value(v) for k, v in val.items()}
+        return msgpack_encode(packed_map)
+    if isinstance(val, (list, tuple)):
+        return [_encode_ncl_nested_value(item) for item in val]
+    return val
+
+
+def msgpack_encode_ncl_rpc(rpc_obj: Dict[str, Any]) -> bytes:
+    """Encode a top-level Konami NCL RPC dict with all nested dicts serialized as raw MessagePack blobs."""
+    transformed = {k: _encode_ncl_nested_value(v) for k, v in rpc_obj.items()}
+    return msgpack_encode(transformed)
+
+
 # ---------------------------------------------------------------------------
 # 4. Konami NCL Frame Codec (Outer Header + MD5 + Blowfish + Inner Payload)
 # ---------------------------------------------------------------------------
@@ -484,7 +506,7 @@ class NCLCodec:
         flags: int = 0x0060,
         compress: bool = False,
     ) -> bytes:
-        """Serialize a MessagePack RPC dict with the 9-byte Konami NCL inner header and encrypt/XOR frame."""
-        mp_bytes = msgpack_encode(rpc_obj)
+        """Serialize a MessagePack RPC dict (with nested structs as raw blobs) + 9-byte NCL header + Blowfish/XOR."""
+        mp_bytes = msgpack_encode_ncl_rpc(rpc_obj)
         inner_payload = pack_ncl_inner_payload(mp_bytes, compress=compress)
         return self.encode_frame(inner_payload, seq=seq, flags=flags)

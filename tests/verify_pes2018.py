@@ -237,7 +237,9 @@ class TestPES2018Server(unittest.TestCase):
         roundtrip = codec.decode_frame(encoded_wire)
         self.assertTrue(roundtrip['md5_valid'])
         self.assertEqual(roundtrip['inner_offset'], 9)
-        self.assertEqual(roundtrip['msgpack'], rpc_reply)
+        self.assertIsInstance(roundtrip['msgpack']['svrlist'][0], bytes)
+        decoded_entry, _ = msgpack_decode_one(roundtrip['msgpack']['svrlist'][0], 0)
+        self.assertEqual(decoded_entry, rpc_reply['svrlist'][0])
 
     def test_real_ps3_captured_handshake_and_online_flow(self):
         from core.gate_server import PES2018GateServer
@@ -312,14 +314,18 @@ class TestPES2018Server(unittest.TestCase):
                 self.assertEqual(resp['result'], 'NOERR')
 
                 if expected_cmd == 'CMD_GET_SVRLIST':
-                    svrtypes = {s['svrtype'] for s in resp['svrlist']}
+                    self.assertTrue(all(isinstance(s, bytes) for s in resp['svrlist']))
+                    svr_objs = [msgpack_decode_one(s, 0)[0] for s in resp['svrlist']]
+                    svrtypes = {s['svrtype'] for s in svr_objs}
                     self.assertEqual(svrtypes, {'GATE', 'ACCOUNT', 'MENU'})
                 elif expected_cmd == 'CMD_GET_URLLIST':
                     self.assertGreater(resp['url_num'], 0)
                     self.assertLessEqual(resp['url_num'], 15)
                     self.assertLess(len(reply_wire), 1024)
                     self.assertEqual(resp['url_num'], len(resp['ulist']))
-                    url_types = {u['type'] for u in resp['ulist']}
+                    self.assertTrue(all(isinstance(u, bytes) for u in resp['ulist']))
+                    url_objs = [msgpack_decode_one(u, 0)[0] for u in resp['ulist']]
+                    url_types = {u['type'] for u in url_objs}
                     self.assertIn('EULA_PES', url_types)
                     self.assertIn('EULA_MYCLUB', url_types)
                     self.assertIn('HTTP_TEST', url_types)
