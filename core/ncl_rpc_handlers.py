@@ -663,8 +663,8 @@ class PES2018NCLDispatcher:
                     'manner': 'A',
                     'disconnect_rate': 'A',
                 },
-                'favoriteTeam': 101,
-                'favoritePlayer': 0,
+                'favoriteTeam': '101',
+                'favoritePlayer': '0',
                 'intro': 'G442 Playstation',
                 'rankmatch_stats': dict(default_stats),
                 'rankmatch_teamLog': [],
@@ -699,9 +699,9 @@ class PES2018NCLDispatcher:
                     'coop_manner': 'A',
                     'vscom_match': 0,
                     'online_match': 0,
+                    'match_data_size': 0,
+                    'match_data': '',
                 },
-                'match_data_size': 0,
-                'match_data': '',
             }
 
         if msgid == 'CMD_GET_STORE_PRODUCT_LIST':
@@ -722,6 +722,8 @@ class PES2018NCLDispatcher:
                 'use_num': 0,
                 'possession_num': 0,
                 'live_transaction_id': '',
+                'transaction_id': '',
+                'used_present_product_id_list': [],
             }
 
         if msgid == 'CMD_GET_MATCH_ANALYZE_ENV':

@@ -353,6 +353,13 @@ class TestPES2018Server(unittest.TestCase):
             r_pinfo = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_PLAYERINFO', 'rqid': 220, 'pid': 0}, client_ip='192.168.1.106')
             self.assertEqual(r_pinfo['result'], 'NOERR')
             self.assertIn('rankmatch_stats', r_pinfo)
+            self.assertIsInstance(r_pinfo['favoriteTeam'], str)
+            self.assertIsInstance(r_pinfo['favoritePlayer'], str)
+            self.assertEqual(r_pinfo['coop_profile_data']['match_data_size'], 0)
+
+            r_tx = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_STORE_TRANSACTION_STATE', 'rqid': 2201}, client_ip='192.168.1.106')
+            self.assertEqual(r_tx['result'], 'NOERR')
+            self.assertEqual(r_tx['used_present_product_id_list'], [])
 
             r_dmm = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_DMM_NOTIFICATION', 'rqid': 221, 'kind': 'LOADING'}, client_ip='192.168.1.106')
             self.assertEqual(r_dmm['info_list_num'], 0)
