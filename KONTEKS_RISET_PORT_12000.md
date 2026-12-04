@@ -167,3 +167,26 @@ Parser `CMD_GET_SVRLIST` pada PS3 memeriksa field dan tipe berikut secara ketat:
   - `"player_num"`: `<int>`
   - `"max_player_num"`: `<int>`
   - `"svrgid"`: `<int>`
+
+
+---
+
+## 7. Diagnosis "Service unavailable at this time" & Skema RPC Lanjutan (Terverifikasi `EBOOT.ELF`)
+
+### A. Penyebab dari log uji PS3 `192.168.1.106` (03:26)
+| rqid | Perintah | Status lama | Penyebab (dari deserializer PS3) |
+| :--- | :--- | :--- | :--- |
+| 1 | `CMD_GET_SVRLIST` | ✅ Diterima | — |
+| 2, 6 | `CMD_GET_URLLIST` (`va=0x015a1c24`) | ❌ Gagal | Field wajib `url_num` (int) + `ulist` (`[{type: str, url: str}]`) tidak ada |
+| 3 | `CMD_GET_SVRVERSION` (`va=0x0159f95c`) | ❌ Gagal | Field `version` tidak ada; `eula_version`/`eula_myclub_version` dikirim **int**, padahal PS3 membaca **string** |
+| 4 | `CMD_GET_SVRTIME` | ✅ Diterima | — |
+| 7 | `CMD_GET_GLOBALINFOTITLELIST` (`va=0x01541248`) | ❌ Gagal | Wajib `announce_info_list` (array) + `annnounce_info_list_num` (**tiga huruf `n`**, typo asli Konami) |
+
+### B. Temuan tambahan
+- Tabel role server di `va=0x02600a00`: **`GATE`=0, `ACCOUNT`=1, `MENU`=2** → `svrlist` sekarang berisi ketiganya, semua ke `192.168.1.10:12000`.
+- Request PS3 bisa **terkompresi zlib** (inner header byte ke-9 = `0x01`), contoh `CMD_GET_SVRVERSION` & `CMD_DISCONNECT`. `ncl_codec.py` sudah menanganinya.
+- `CMD_SET_CURRENTPLAYER` dengan `key_size = 0` → PS3 tetap memakai kunci Blowfish statis (`va=0x00b92f04`), sehingga tidak perlu negosiasi kunci sesi.
+- Field alamat P2P (`host_addr`/`reflexive_addr`/`relayed_addr`) = map `{address_family: int, sa_data: str Base64}` (helper Base64 di `va=0x01264fa0`).
+- Lebih dari 60 perintah RPC (login, Lobby Friendly Match, Room, Quick Match, pertukaran IP P2P) diimplementasikan di `core/ncl_rpc_handlers.py`.
+
+> Catatan: skema perintah yang responsnya datar (msgid/rqid/result + field skalar) diverifikasi per tipe. Untuk struktur bersarang yang dalam (`CMD_REQWATCHL_ROOMLIST`, `CMD_REQWATCHL_ROOMPLAYERLIST_NTL`, `CMD_WATCH_MATCHING`), nama key sudah diverifikasi tapi sebagian tipe nested masih *best-effort* dan perlu dicek dari log PS3 berikutnya.

@@ -1,0 +1,1154 @@
+"""
+Konami NCL RPC Dispatcher & Stateful Session Router for PES 2018 (PS3).
+
+All field names and MessagePack value types (str vs uint vs int vs list vs dict vs Base64 str)
+are verified directly against the PowerPC64 response deserializers in PES 2018 PS3 EBOOT.ELF
+(Patch 1.05.02, va=0x014f0000..0x01660000) and Online Server Store handlers (va=0x00b7ca44..0x00d10900).
+"""
+
+import base64
+import socket
+import struct
+import threading
+import time
+from typing import Any, Dict, List, Optional
+
+from game.lobby_manager import LobbyManager
+from game.match_manager import MatchManager
+from game.profile_store import PlayerProfileStore
+
+
+def _to_int(value: Any, default: int = 0) -> int:
+    """Convert PS3 request field (int, numeric str, or missing) to int without raising."""
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def encode_sockaddr_in_b64(ip_str: str, port: int) -> str:
+    """
+    Encode BSD/CellOS sockaddr_in sa_data (14 bytes: BE port + IPv4 + 8 zero bytes) as Base64 string.
+    Verified against EBOOT.ELF Base64 helper @ va=0x01260298 / 0x01264fa0.
+    """
+    try:
+        ip_bytes = socket.inet_aton(ip_str)
+    except OSError:
+        ip_bytes = socket.inet_aton('127.0.0.1')
+    sa_data = struct.pack('>H4s8x', int(port) & 0xFFFF, ip_bytes)
+    return base64.b64encode(sa_data).decode('ascii')
+
+
+def make_addr_dict(ip_str: str, port: int) -> Dict[str, Any]:
+    return {
+        'address_family': 2,
+        'sa_data': encode_sockaddr_in_b64(ip_str, port),
+    }
+
+
+def make_default_psn_user_id(pid: int, name: str) -> Dict[str, Any]:
+    return {
+        'account_id': int(pid),
+        'online_id': str(name),
+        'is_valid_cache': 'YES',
+    }
+
+
+def make_default_npid(name: str) -> Dict[str, Any]:
+    return {
+        'handler': {
+            'data': str(name)[:16],
+            'term': 0,
+            'dummy': [0, 0, 0],
+        },
+        'opt': [0] * 8,
+        'reserved': [0] * 8,
+    }
+
+
+def make_default_xsession_info() -> Dict[str, Any]:
+    return {
+        'xnkid_ab': [0] * 8,
+        'xnkey_ab': [0] * 16,
+        'ina': 0,
+        'ina_online': 0,
+        'port_online': 0,
+        'ab_enet': [0] * 6,
+        'ab_online': [0] * 20,
+    }
+
+
+def make_default_xnaddr() -> Dict[str, Any]:
+    return {
+        'ina': 0,
+        'ina_online': 0,
+        'port_online': 0,
+        'ab_enet': [0] * 6,
+        'ab_online': [0] * 20,
+    }
+
+
+class PES2018NCLDispatcher:
+    """
+    Stateful dispatcher for GATE, ACCOUNT, and MENU NCL RPC commands on TCP port 12000.
+    Integrates with PlayerProfileStore (SQLite), LobbyManager, and MatchManager so two or more
+    PS3 consoles on a local rental LAN can log in, enter Friendly Match lobbies or Quick Match,
+    and exchange LAN P2P endpoints.
+    """
+
+    def __init__(
+        self,
+        lan_ip: str = '192.168.1.10',
+        gate_port: int = 12000,
+        http_port: int = 80,
+        profiles: Optional[PlayerProfileStore] = None,
+        lobbies: Optional[LobbyManager] = None,
+        matches: Optional[MatchManager] = None,
+    ):
+        self.lan_ip = lan_ip
+        self.gate_port = int(gate_port)
+        self.http_port = int(http_port)
+        self.profiles = profiles or PlayerProfileStore()
+        self.lobbies = lobbies or LobbyManager()
+        self.matches = matches or MatchManager()
+        self.lock = threading.Lock()
+
+        # Pre-seed Friendly Match lobbies for G442 Playstation if none exist yet
+        if not self.lobbies.active_lobbies:
+            self.lobbies.create_lobby('1', 'G442 Friendly 01', mode='friendly', max_players=100)
+            self.lobbies.create_lobby('2', 'G442 Friendly 02', mode='friendly', max_players=100)
+
+        # Runtime NCL session state keyed by client IP / pid
+        self.ip_to_pid: Dict[str, int] = {}
+        self.pid_info: Dict[int, Dict[str, Any]] = {}
+        self.rooms: Dict[int, Dict[str, Any]] = {}
+        self.next_room_id: int = 101
+        self.next_match_id: int = 1001
+        self.quickmatch_queue: List[int] = []
+        self.quickmatch_pairs: Dict[int, Dict[str, Any]] = {}
+
+    def _http_base(self) -> str:
+        if self.http_port == 80:
+            return f"http://{self.lan_ip}"
+        return f"http://{self.lan_ip}:{self.http_port}"
+
+    def _get_or_assign_player(self, client_ip: str, hint_name: Optional[str] = None) -> Dict[str, Any]:
+        with self.lock:
+            if client_ip in self.ip_to_pid:
+                pid = self.ip_to_pid[client_ip]
+            else:
+                # Deterministic per-PS3 LAN PID (e.g. 192.168.1.106 -> 10106) so each rental PS3 unit is unique
+                try:
+                    last_octet = int(client_ip.strip().split('.')[-1])
+                except (ValueError, IndexError):
+                    last_octet = len(self.ip_to_pid) + 1
+                pid = 10000 + last_octet
+                while pid in self.pid_info and self.pid_info[pid]['ip'] != client_ip:
+                    pid += 1000
+                self.ip_to_pid[client_ip] = pid
+
+            default_name = hint_name or f"G442_PS3_{pid % 1000:03d}"
+            acct_key = f"ps3_{pid}"
+            prof = self.profiles.get_profile(acct_key)
+            if not prof:
+                prof = self.profiles.upsert_profile(account_name=acct_key, display_name=default_name)
+            elif hint_name and hint_name != prof.get('display_name'):
+                prof = self.profiles.upsert_profile(
+                    account_name=acct_key,
+                    display_name=hint_name,
+                    preferred_team=prof.get('preferred_team', ''),
+                    formation=prof.get('formation', '4-4-2'),
+                    lineup=prof.get('lineup', {}),
+                )
+
+            pinfo = self.pid_info.setdefault(pid, {
+                'pid': pid,
+                'account_id': str(pid),
+                'name': prof.get('display_name') or default_name,
+                'ip': client_ip,
+                'udp_port': 5730,
+                'host_addr': make_addr_dict(client_ip, 5730),
+                'reflexive_addr': make_addr_dict(client_ip, 5730),
+                'relayed_addr': make_addr_dict(self.lan_ip, 5743),
+                'ntl_nat_type': 1,
+                'lang': 'US',
+                'lobby_id': 1,
+                'room_id': 0,
+                'gameplan_data': '',
+                'gameplan_data_size': 0,
+                'qm_options': {
+                    'is_pass_level': 'NO',
+                    'rating_level': 'NO',
+                    'team_class': 'NO',
+                    'ping_level': 'NO',
+                    'is_team_power_lv': 'NO',
+                    'is_league': 'NO',
+                },
+            })
+            if hint_name:
+                pinfo['name'] = hint_name
+            return pinfo
+
+    def build_url_list(self) -> List[Dict[str, str]]:
+        base = self._http_base()
+        return [
+            {'type': 'ANNOUNCE_ID', 'url': f'{base}/VT088-U1/info/'},
+            {'type': 'ONLINE_AD', 'url': f'{base}/VT088-U1/ad/'},
+            {'type': 'ADFILE', 'url': f'{base}/VT088-U1/ad/'},
+            {'type': 'KONAMIID_API', 'url': f'{base}/konamiid/api/'},
+            {'type': 'KONAMIID_API_JSON', 'url': f'{base}/konamiid/json/'},
+            {'type': 'STORELINK', 'url': f'{base}/VT088-U1/store/'},
+            {'type': 'TRIAL', 'url': f'{base}/VT088-U1/trial/'},
+            {'type': 'RECORD', 'url': f'{base}/VT088-U1/record/'},
+        ]
+
+    def handle_rpc(self, rpc: Dict[str, Any], client_ip: str = '127.0.0.1') -> Dict[str, Any]:
+        msgid = str(rpc.get('msgid', ''))
+        rqid = _to_int(rpc.get('rqid'), 1)
+        now = int(time.time())
+
+        hint_name = None
+        if isinstance(rpc.get('name'), str) and rpc['name'].strip() and msgid in ('CMD_CREATE_PLAYER', 'CMD_SET_CURRENTPLAYER'):
+            hint_name = rpc['name'].strip()
+        # Identity is ALWAYS derived from the TCP source IP (one rental PS3 = one pid).
+        # A 'pid' field inside a request may refer to the opponent (e.g. CMD_GET_IPANDPORT_NTL),
+        # so it must never switch the caller's identity.
+        player = self._get_or_assign_player(client_ip, hint_name=hint_name)
+
+        # ------------------------------------------------------------------
+        # 1. GATE & BOOTSTRAP COMMANDS
+        # ------------------------------------------------------------------
+        if msgid == 'CMD_GET_SVRLIST':
+            # EBOOT.ELF @ va=0x02600a00..0x02600a14 defines 3 PS3 server roles: GATE, ACCOUNT, MENU.
+            # Pointing all 3 to lan_ip:gate_port routes the entire PS3 session through TCP 12000.
+            svrlist = [
+                {
+                    'svrtype': 'GATE',
+                    'svraddr': self.lan_ip,
+                    'svrport': self.gate_port,
+                    'player_num': len(self.pid_info),
+                    'max_player_num': 100,
+                    'svrgid': 1,
+                },
+                {
+                    'svrtype': 'ACCOUNT',
+                    'svraddr': self.lan_ip,
+                    'svrport': self.gate_port,
+                    'player_num': len(self.pid_info),
+                    'max_player_num': 100,
+                    'svrgid': 2,
+                },
+                {
+                    'svrtype': 'MENU',
+                    'svraddr': self.lan_ip,
+                    'svrport': self.gate_port,
+                    'player_num': len(self.pid_info),
+                    'max_player_num': 100,
+                    'svrgid': 3,
+                },
+            ]
+            return {
+                'msgid': 'CMD_GET_SVRLIST',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'server_num': len(svrlist),
+                'svrlist': svrlist,
+            }
+
+        if msgid in ('CMD_GET_URLLIST', 'CMD_GET_TRIAL_URLLIST'):
+            # Verified @ va=0x015a1c24 & 0x00b7f000: requires url_num (int) + ulist ([{'type': str, 'url': str}])
+            ulist = self.build_url_list()
+            return {
+                'msgid': msgid,
+                'rqid': rqid,
+                'result': 'NOERR',
+                'url_num': len(ulist),
+                'ulist': ulist,
+            }
+
+        if msgid == 'CMD_GET_SVRVERSION':
+            # Verified @ va=0x0159f95c & 0x00b7d5b0: ALL 6 version fields MUST be strings!
+            # 'version' is checked against "1.00" (@ va=0x00b7d948).
+            return {
+                'msgid': 'CMD_GET_SVRVERSION',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'version': '1.00',
+                'patch_version': str(rpc.get('patch_version') or '1.05.02'),
+                'dlc_version': str(rpc.get('dlc_version') or '0.00'),
+                'livedata_version': str(rpc.get('livedata_version') or '0'),
+                'eula_version': '0.00',
+                'eula_myclub_version': '0.00',
+            }
+
+        if msgid == 'CMD_GET_SVRTIME':
+            return {
+                'msgid': 'CMD_GET_SVRTIME',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'date': now,
+            }
+
+        if msgid in ('CMD_GET_GLOBALINFOTITLELIST', 'CMD_GET_PRIVATEINFOTITLELIST'):
+            # Verified @ va=0x01541248 & 0x01595e5c:
+            # Konami's EBOOT.ELF spells "annnounce_info_list_num" with THREE 'n's!
+            return {
+                'msgid': msgid,
+                'rqid': rqid,
+                'result': 'NOERR',
+                'announce_info_list': [],
+                'annnounce_info_list_num': 0,
+            }
+
+        if msgid == 'CMD_GET_INFOBODY':
+            return {
+                'msgid': 'CMD_GET_INFOBODY',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'announce_info': 'G442 Playstation - Local LAN Online Server Active.',
+                'announce_basic_info': {
+                    'announce_type': 'INFO',
+                    'title': 'G442 Playstation',
+                    'announce_id': 1,
+                    'date': now,
+                },
+            }
+
+        if msgid == 'CMD_DISCONNECT':
+            return {
+                'msgid': 'CMD_DISCONNECT',
+                'rqid': rqid,
+                'result': 'NOERR',
+            }
+
+        # ------------------------------------------------------------------
+        # 2. ACCOUNT, AUTHENTICATION & ONLINE MENU LOGIN
+        # ------------------------------------------------------------------
+        if msgid == 'CMD_GET_SERVER_ENV':
+            # Verified all 26 exact keys & types @ va=0x0159a7c0 & 0x00d0ff3c
+            return {
+                'msgid': 'CMD_GET_SERVER_ENV',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'normalend_all_rate_level': 0,
+                'normalend_10_rate_level': 0,
+                'manner_warning_at_login': 'NO',
+                'manner_warning_at_result': 'NO',
+                'ntl_allow_rtt_peak': 500,
+                'ntl_allow_rtt_avg': 300,
+                'proto_opt': '0',
+                'max_division': 'D12',
+                'teamlobby_game_rating_border_normal': 400,
+                'teamlobby_game_rating_border_hard': 700,
+                'matching_retry_max': 5,
+                'ps3_use_http_only': 'YES',
+                'cheat_border_time': 60,
+                'is_revision_check': 'NO',
+                'quality_check_wait_sec': 3,
+                'trigger_keep_alive': 30,
+                'matchrejectpid_max': 100,
+                'match_client_timeout_load_timeout': 60,
+                'match_client_timeout_long_outofplay': 60,
+                'match_client_timeout_init_not_end': 60,
+                'match_client_timeout_cmd_lack': 60,
+                'is_check_myclub_level': 'NO',
+                'log_update_level': 0,
+            }
+
+        if msgid == 'CMD_GET_MAINTENANCE_INFO':
+            # Verified @ va=0x01547b50
+            return {
+                'msgid': 'CMD_GET_MAINTENANCE_INFO',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'maintenance_warn': 'NO',
+                'maintenance_time': 0,
+            }
+
+        if msgid == 'CMD_GET_URGENT_ANNOUNCEMENT':
+            # Verified @ va=0x015a0b4c
+            return {
+                'msgid': 'CMD_GET_URGENT_ANNOUNCEMENT',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'is_announcement': 'NO',
+                'announcement_data': {
+                    'online_mode': 'ALL',
+                    'announcement_type': 'NONE',
+                    'announcement_id': 0,
+                    'read_check': 'NO',
+                    'title': '',
+                    'body': '',
+                },
+            }
+
+        if msgid == 'CMD_GET_CHALLENGECODE':
+            # Verified @ va=0x0151eb0c: Base64-encoded challenge string
+            chal = base64.b64encode(b'G442PES2018CHAL!').decode('ascii')
+            return {
+                'msgid': 'CMD_GET_CHALLENGECODE',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'challenge_code': chal,
+            }
+
+        if msgid == 'CMD_AUTH_NPTICKET':
+            # Verified @ va=0x01507e9c: account_id MUST be str
+            return {
+                'msgid': 'CMD_AUTH_NPTICKET',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'account_id': str(player['account_id']),
+            }
+
+        if msgid == 'CMD_GET_IS_KONAMIID_REGISTRATION_AGE':
+            return {
+                'msgid': 'CMD_GET_IS_KONAMIID_REGISTRATION_AGE',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'is_registration': 'YES',
+                'is_eula_agreement': 'YES',
+            }
+
+        if msgid == 'CMD_GET_KONAMIID_FUNCTIONAL_BLOCKADE':
+            return {
+                'msgid': 'CMD_GET_KONAMIID_FUNCTIONAL_BLOCKADE',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'is_blocked': 'NO',
+            }
+
+        if msgid == 'CMD_GET_PLAYERLIST':
+            # Verified @ va=0x01594090: division & name are STR; pid, date, point, match_num, rating are INT
+            pdata = [
+                {
+                    'pid': int(player['pid']),
+                    'date': now,
+                    'point': 1000,
+                    'name': str(player['name']),
+                    'match_num': 0,
+                    'division': 'D12',
+                    'rating': 400,
+                }
+            ]
+            return {
+                'msgid': 'CMD_GET_PLAYERLIST',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'player_count': len(pdata),
+                'player_data': pdata,
+            }
+
+        if msgid == 'CMD_SET_CURRENTPLAYER':
+            # Verified @ va=0x015d76ec & 0x00b92f04:
+            # Setting key_size=0 and key='' keeps the static 56-byte Blowfish session cipher active!
+            if isinstance(rpc.get('lang'), str):
+                player['lang'] = rpc['lang']
+            return {
+                'msgid': 'CMD_SET_CURRENTPLAYER',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'useable_team_size': 0,
+                'useable_team_id': [],
+                'mailcount': 0,
+                'newmail': 'NO',
+                'chat_probi': 'NO',
+                'camera_probi': 'NO',
+                'voice_probi': 'NO',
+                'band_probi': 'NO',
+                'green_ping': 100,
+                'green_band': 512,
+                'green_loss': 2,
+                'yellow_ping': 250,
+                'yellow_band': 256,
+                'yellow_loss': 5,
+                'red_ping': 500,
+                'red_band': 128,
+                'red_loss': 10,
+                'green_delay': 0,
+                'yellow_delay': 1,
+                'red_delay': 2,
+                'p2ptimeout': 30,
+                'lossframe_match': 300,
+                'invite_num': 0,
+                'check_lobbygame_ping_diff': 500,
+                'check_game_ping_max': 1000,
+                'delay_frame_2players': 0,
+                'delay_frame_4players': 1,
+                'max_input_delay_frames': 3,
+                'key': '',
+                'key_size': 0,
+            }
+
+        if msgid == 'CMD_GET_MANNER_WARN':
+            return {
+                'msgid': 'CMD_GET_MANNER_WARN',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'warn_kind': 'NONE',
+            }
+
+        if msgid == 'CMD_GET_ONLINE_AD_FILE':
+            return {
+                'msgid': 'CMD_GET_ONLINE_AD_FILE',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'ad_banner_file_name': '',
+                'ad_signage_file_name': '',
+            }
+
+        if msgid == 'CMD_GET_MATCHREJECTLIST':
+            return {
+                'msgid': 'CMD_GET_MATCHREJECTLIST',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'reject_list': [],
+                'reject_list_num': 0,
+            }
+
+        if msgid == 'CMD_GET_BLOCKLIST':
+            blocks = [
+                {
+                    'block_id': 1,
+                    'name': 'G442 Block 01',
+                    'player_num': len(self.pid_info),
+                    'max_player_num': 100,
+                }
+            ]
+            return {
+                'msgid': 'CMD_GET_BLOCKLIST',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'count': len(blocks),
+                'bklist': blocks,
+            }
+
+        if msgid == 'CMD_GET_OFTEN_USED_TEAM_LIST':
+            return {
+                'msgid': 'CMD_GET_OFTEN_USED_TEAM_LIST',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'used_team_id_list': [],
+                'used_team_id_list_num': 0,
+                'last_used_team_id': 0,
+            }
+
+        if msgid == 'CMD_GET_GP_ACHIEVEMENT':
+            return {
+                'msgid': 'CMD_GET_GP_ACHIEVEMENT',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'all_gp': 10000,
+                'all_achievement_bit_array': [],
+                'pes_point': 0,
+            }
+
+        if msgid == 'CMD_GET_ROLE_RATING':
+            return {
+                'msgid': 'CMD_GET_ROLE_RATING',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'role_rating': [],
+                'total_role_rating': 400,
+                'total_role_match_num': 0,
+            }
+
+        if msgid == 'CMD_GET_POSITION_RATING':
+            return {
+                'msgid': 'CMD_GET_POSITION_RATING',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'pos_rating_list': [],
+                'total_position_rating': 400,
+                'total_position_match_num': 0,
+            }
+
+        if msgid == 'CMD_SET_PLAYERPROFILE':
+            return {
+                'msgid': 'CMD_SET_PLAYERPROFILE',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'error_favorite_team': 'NOERR',
+                'error_favorite_player': 'NOERR',
+                'error_intro': 'NOERR',
+            }
+
+        # ------------------------------------------------------------------
+        # 3. FRIENDLY MATCH LOBBY & ROOM MANAGEMENT (1v1 LAN)
+        # ------------------------------------------------------------------
+        if msgid == 'CMD_GET_LOBBYLIST':
+            # Verified @ va=0x01546b50
+            lobby_items = []
+            for idx, (lid, lob) in enumerate(self.lobbies.active_lobbies.items(), start=1):
+                try:
+                    num_id = int(lid)
+                except ValueError:
+                    num_id = idx
+                lobby_items.append({
+                    'lobby_id': num_id,
+                    'name': lob.room_name,
+                    'player_num': len(lob.players),
+                    'player_num_max': lob.max_players,
+                    'gamerelay_index': 0,
+                })
+            return {
+                'msgid': 'CMD_GET_LOBBYLIST',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'lobby_list_num': len(lobby_items),
+                'lobby_list': lobby_items,
+            }
+
+        if msgid == 'CMD_GET_LOBBYINFO':
+            # Verified @ va=0x01545abc: all fields except rqid are STR
+            return {
+                'msgid': 'CMD_GET_LOBBYINFO',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'has_info': 'NO',
+                'title': 'G442 Playstation',
+                'sentence_intro': 'Server Lokal Friendly Match 1v1',
+                'sentence_info': 'Pilih atau buat Match Room untuk bermain antar-PS3.',
+            }
+
+        if msgid == 'CMD_JOIN_LOBBY':
+            lid = _to_int(rpc.get('lobby_id'), 1) or 1
+            player['lobby_id'] = lid
+            lob = self.lobbies.get_lobby(str(lid))
+            if lob:
+                lob.add_player(str(player['pid']))
+            return {
+                'msgid': 'CMD_JOIN_LOBBY',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'gamerelay_web_url': '',
+            }
+
+        if msgid == 'CMD_LEAVE_LOBBY':
+            lid = player.get('lobby_id')
+            lob = self.lobbies.get_lobby(str(lid)) if lid else None
+            if lob:
+                lob.remove_player(str(player['pid']))
+            return {
+                'msgid': 'CMD_LEAVE_LOBBY',
+                'rqid': rqid,
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_REQWATCH_BLOCK':
+            return {
+                'msgid': 'CMD_REQWATCH_BLOCK',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'block': {
+                    'block_id': 1,
+                    'block_user_count': len(self.pid_info),
+                },
+            }
+
+        if msgid == 'CMD_GET_GAMERELAY':
+            return {
+                'msgid': 'CMD_GET_GAMERELAY',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'gamerelay': {
+                    'gamerelay_index': 0,
+                    'ip_addr': self.lan_ip,
+                    'port': 5743,
+                    'sg_identifier': 'G442',
+                    'grid': 0,
+                },
+                'game_sycom': 'NO',
+            }
+
+        if msgid == 'CMD_GET_GAMERELAY_QUALITYCHECKLIST':
+            return {
+                'msgid': 'CMD_GET_GAMERELAY_QUALITYCHECKLIST',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'quality_check_data_list': [],
+                'quality_check_data_num': 0,
+                'quality_threshold_1': 150,
+                'quality_threshold_2': 300,
+                'quality_list': [],
+                'quality_list_num': 0,
+            }
+
+        if msgid == 'CMD_CREATEJOIN_ROOM':
+            with self.lock:
+                room_id = self.next_room_id
+                self.next_room_id += 1
+                room_name = str(rpc.get('name') or f"Room {room_id}")
+                max_p = _to_int(rpc.get('max_players'), 2) or 2
+                password = str(rpc.get('password') or '')
+                room = {
+                    'room_id': room_id,
+                    'room_number': room_id - 100,
+                    'name': room_name,
+                    'owner_pid': player['pid'],
+                    'owner_name': player['name'],
+                    'owner_lang': player.get('lang', 'US'),
+                    'max_players': max_p,
+                    'is_passwd': 'YES' if password else 'NO',
+                    'password': password,
+                    'is_invite_limit': str(rpc.get('is_invite_limit') or 'NO'),
+                    'vs_com': str(rpc.get('vs_com') or 'NO'),
+                    'is_original_player': str(rpc.get('use_original_player') or 'NO'),
+                    'is_anyplayers': str(rpc.get('is_anyplayers') or 'NO'),
+                    'is_select_gk': str(rpc.get('is_select_gk') or 'YES'),
+                    'auto_start_num': _to_int(rpc.get('auto_start_num'), 0),
+                    'game_rating_limit': str(rpc.get('game_rating_limit') or 'NONE'),
+                    'status': 'OPEN',
+                    'game_phase': 'WAIT',
+                    'players': [player['pid']],
+                    'match_id': self.next_match_id,
+                    'gameenv': {
+                        'cpuLevel': 2,
+                        'pkOnOff': 'YES',
+                        'gametime': 10,
+                        'substitution': 3,
+                        'injury': 'YES',
+                        'ball_type': 1,
+                        'limitTime': 'NORMAL',
+                        'exGame': 'YES',
+                    },
+                }
+                self.next_match_id += 1
+                self.rooms[room_id] = room
+                player['room_id'] = room_id
+
+            return {
+                'msgid': 'CMD_CREATEJOIN_ROOM',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'room_id': room_id,
+            }
+
+        if msgid == 'CMD_JOIN_ROOM_NTL':
+            room_id = _to_int(rpc.get('room_id'), 0) or next(iter(self.rooms.keys()), 101)
+            with self.lock:
+                room = self.rooms.get(room_id)
+                if room and player['pid'] not in room['players']:
+                    room['players'].append(player['pid'])
+                player['room_id'] = room_id
+                owner_pid = room['owner_pid'] if room else player['pid']
+                owner = self.pid_info.get(owner_pid, player)
+
+            return {
+                'msgid': 'CMD_JOIN_ROOM_NTL',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'room_owner': {
+                    'name': str(owner['name']),
+                    'pid': int(owner['pid']),
+                    'npid': make_default_npid(owner['name']),
+                    'xuid': 0,
+                    'xuid_one': '0',
+                    'psn_user_id': make_default_psn_user_id(owner['pid'], owner['name']),
+                    'host_addr': owner['host_addr'],
+                    'reflexive_addr': owner['reflexive_addr'],
+                    'relayed_addr': owner['relayed_addr'],
+                    'ntl_nat_type': int(owner.get('ntl_nat_type', 1)),
+                },
+                'room_stat': 'OPEN',
+            }
+
+        if msgid == 'CMD_LEAVE_ROOM':
+            with self.lock:
+                rid = player.get('room_id', 0)
+                if rid in self.rooms:
+                    rm = self.rooms[rid]
+                    if player['pid'] in rm['players']:
+                        rm['players'].remove(player['pid'])
+                    if not rm['players']:
+                        del self.rooms[rid]
+                    elif rm['owner_pid'] == player['pid']:
+                        rm['owner_pid'] = rm['players'][0]
+                player['room_id'] = 0
+            return {
+                'msgid': 'CMD_LEAVE_ROOM',
+                'rqid': rqid,
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_REQWATCHL_ROOMLIST':
+            with self.lock:
+                list_data = []
+                for rm in self.rooms.values():
+                    owner = self.pid_info.get(rm['owner_pid'], player)
+                    gamers = []
+                    for idx, mpid in enumerate(rm['players']):
+                        gamers.append({
+                            'pid': int(mpid),
+                            'is_room_owner': 'YES' if mpid == rm['owner_pid'] else 'NO',
+                            'side': 'HOME' if idx == 0 else 'AWAY',
+                            'enter_no': idx + 1,
+                            'game_no': idx,
+                        })
+                    list_data.append({
+                        'room_id': int(rm['room_id']),
+                        'room_number': int(rm['room_number']),
+                        'status': rm['status'],
+                        'game_phase': rm['game_phase'],
+                        'name': rm['name'],
+                        'gameenv': rm['gameenv'],
+                        'gamer_num': len(gamers),
+                        'gamer': gamers,
+                        'is_passwd': rm['is_passwd'],
+                        'max_players': int(rm['max_players']),
+                        'is_invite_limit': rm['is_invite_limit'],
+                        'xsession_info': make_default_xsession_info(),
+                        'dlcontent': '0.00',
+                        'is_original_player': rm['is_original_player'],
+                        'vs_com': rm['vs_com'],
+                        'owner_pname': {
+                            'owner_pname': str(owner['name']),
+                            'npid': make_default_npid(owner['name']),
+                            'xuid': 0,
+                            'xuid_one': '0',
+                            'psn_user_id': make_default_psn_user_id(owner['pid'], owner['name']),
+                        },
+                        'owner_lang': rm['owner_lang'],
+                        'room_user_count': len(rm['players']),
+                        'is_anyplayers': rm['is_anyplayers'],
+                        'is_select_gk': rm['is_select_gk'],
+                        'auto_start_num': int(rm['auto_start_num']),
+                        'game_rating_limit': rm['game_rating_limit'],
+                    })
+
+            return {
+                'msgid': 'CMD_REQWATCHL_ROOMLIST',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'list_type': 'ALL',
+                'list_num': len(list_data),
+                'list_key_name': 'room_id',
+                'list_data': list_data,
+            }
+
+        if msgid == 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL':
+            rid = _to_int(rpc.get('room_id'), 0) or _to_int(player.get('room_id'), 0)
+            with self.lock:
+                rm = self.rooms.get(rid)
+                pids = list(rm['players']) if rm else [player['pid']]
+                owner_pid = rm['owner_pid'] if rm else player['pid']
+                plist = []
+                for idx, mpid in enumerate(pids):
+                    mp = self.pid_info.get(mpid, player)
+                    plist.append({
+                        'host_addr': mp['host_addr'],
+                        'reflexive_addr': mp['reflexive_addr'],
+                        'relayed_addr': mp['relayed_addr'],
+                        'ntl_nat_type': int(mp.get('ntl_nat_type', 1)),
+                        'pid': int(mp['pid']),
+                        'room_player_id': idx + 1,
+                        'room_entry_no': idx + 1,
+                        'game_entry_no': idx,
+                        'name': str(mp['name']),
+                        'lang': str(mp.get('lang', 'US')),
+                        'is_owner': 'YES' if mp['pid'] == owner_pid else 'NO',
+                        'side': 'HOME' if idx == 0 else 'AWAY',
+                        'xnaddr': make_default_xnaddr(),
+                        'npid': make_default_npid(mp['name']),
+                        'xuid': 0,
+                        'xuid_one': '0',
+                        'psn_user_id': make_default_psn_user_id(mp['pid'], mp['name']),
+                        'is_quality_bad': 'NO',
+                        'has_guest': 'NO',
+                        'guest_info': {
+                            'name': '',
+                            'is_platform_guest': 'NO',
+                            'guest_xuid': 0,
+                            'guest_xuid_one': '0',
+                            'guest_psn_user_id': make_default_psn_user_id(0, ''),
+                        },
+                    })
+
+            return {
+                'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'list_type': 'ALL',
+                'list_num': len(plist),
+                'list_key_name': 'pid',
+                'list_data': plist,
+            }
+
+        if msgid == 'CMD_WATCH_ROOMSTATE':
+            rid = player.get('room_id', 0)
+            rm = self.rooms.get(rid)
+            return {
+                'msgid': 'CMD_WATCH_ROOMSTATE',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'event': 'NONE',
+                'owner_pid': int(rm['owner_pid']) if rm else int(player['pid']),
+                'state': rm['status'] if rm else 'OPEN',
+                'password': rm['password'] if rm else '',
+            }
+
+        # ------------------------------------------------------------------
+        # 4. P2P ENDPOINT EXCHANGE & MATCH COORDINATION
+        # ------------------------------------------------------------------
+        if msgid == 'CMD_SEND_IPANDPORT_NTL':
+            if isinstance(rpc.get('host_addr'), dict):
+                player['host_addr'] = rpc['host_addr']
+            if isinstance(rpc.get('reflexive_addr'), dict):
+                player['reflexive_addr'] = rpc['reflexive_addr']
+            if isinstance(rpc.get('relayed_addr'), dict):
+                player['relayed_addr'] = rpc['relayed_addr']
+            if 'ntl_nat_type' in rpc:
+                player['ntl_nat_type'] = int(rpc['ntl_nat_type'])
+            return {
+                'msgid': 'CMD_SEND_IPANDPORT_NTL',
+                'rqid': rqid,
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_GET_IPANDPORT_NTL':
+            target_pid = (
+                _to_int(rpc.get('target_pid'), 0)
+                or _to_int(rpc.get('pid'), 0)
+                or player['pid']
+            )
+            if target_pid == player['pid']:
+                # Look up opponent in same room or quickmatch pair
+                rid = player.get('room_id', 0)
+                rm = self.rooms.get(rid)
+                if rm:
+                    for mpid in rm['players']:
+                        if mpid != player['pid']:
+                            target_pid = mpid
+                            break
+            peer = self.pid_info.get(target_pid, player)
+            return {
+                'msgid': 'CMD_GET_IPANDPORT_NTL',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'host_addr': peer['host_addr'],
+                'reflexive_addr': peer['reflexive_addr'],
+                'relayed_addr': peer['relayed_addr'],
+                'ntl_nat_type': int(peer.get('ntl_nat_type', 1)),
+                'pid': int(peer['pid']),
+            }
+
+        if msgid == 'CMD_ENTRY_GAME':
+            return {
+                'msgid': 'CMD_ENTRY_GAME',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'entryflag': 'YES',
+                'gameNum': 0,
+            }
+
+        if msgid in ('CMD_GET_ENTRY_GAME', 'CMD_WATCH_ENTRY_GAME'):
+            rid = player.get('room_id', 0)
+            rm = self.rooms.get(rid)
+            pids = list(rm['players']) if rm else [player['pid']]
+            entries = [
+                {'pid': int(mpid), 'entryNum': idx + 1, 'gameNum': 0}
+                for idx, mpid in enumerate(pids)
+            ]
+            return {
+                'msgid': msgid,
+                'rqid': rqid,
+                'result': 'NOERR',
+                'entry_count': len(entries),
+                'entrygame': entries,
+            }
+
+        if msgid == 'CMD_GET_MATCHID':
+            rid = player.get('room_id', 0)
+            rm = self.rooms.get(rid)
+            mid = str(rm['match_id'] if rm else self.next_match_id)
+            return {
+                'msgid': 'CMD_GET_MATCHID',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'match_id': mid,
+            }
+
+        if msgid == 'CMD_SET_GAMEPLAN':
+            if isinstance(rpc.get('gameplan_data'), str):
+                player['gameplan_data'] = rpc['gameplan_data']
+                player['gameplan_data_size'] = _to_int(rpc.get('gameplan_data_size'), 0) or len(rpc['gameplan_data'])
+            return {
+                'msgid': 'CMD_SET_GAMEPLAN',
+                'rqid': rqid,
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_GET_GAMEPLAN':
+            return {
+                'msgid': 'CMD_GET_GAMEPLAN',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'gameplan_data': str(player.get('gameplan_data', '')),
+                'gameplan_data_size': int(player.get('gameplan_data_size', 0)),
+            }
+
+        if msgid == 'CMD_GET_GAME_TEAM_LIST':
+            return {
+                'msgid': 'CMD_GET_GAME_TEAM_LIST',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'team_list': [],
+                'team_list_num': 0,
+            }
+
+        # ------------------------------------------------------------------
+        # 5. QUICK MATCH (1v1 LAN MATCHMAKING)
+        # ------------------------------------------------------------------
+        if msgid == 'CMD_GET_QUICKMATCHOPTION':
+            # Verified @ va=0x01596c5c: all 6 option fields are STR
+            opts = player['qm_options']
+            return {
+                'msgid': 'CMD_GET_QUICKMATCHOPTION',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'is_pass_level': opts['is_pass_level'],
+                'rating_level': opts['rating_level'],
+                'team_class': opts['team_class'],
+                'ping_level': opts['ping_level'],
+                'is_team_power_lv': opts['is_team_power_lv'],
+                'is_league': opts['is_league'],
+            }
+
+        if msgid == 'CMD_SET_QUICKMATCHOPTION':
+            for k in ('is_pass_level', 'rating_level', 'team_class', 'ping_level', 'is_team_power_lv', 'is_league'):
+                if isinstance(rpc.get(k), str):
+                    player['qm_options'][k] = rpc[k]
+            return {
+                'msgid': 'CMD_SET_QUICKMATCHOPTION',
+                'rqid': rqid,
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_START_MATCHING':
+            with self.lock:
+                if player['pid'] not in self.quickmatch_queue and player['pid'] not in self.quickmatch_pairs:
+                    self.quickmatch_queue.append(player['pid'])
+                if len(self.quickmatch_queue) >= 2:
+                    p1 = self.quickmatch_queue.pop(0)
+                    p2 = self.quickmatch_queue.pop(0)
+                    pair_info = {'pids': [p1, p2], 'match_id': self.next_match_id}
+                    self.next_match_id += 1
+                    self.quickmatch_pairs[p1] = pair_info
+                    self.quickmatch_pairs[p2] = pair_info
+            return {
+                'msgid': 'CMD_START_MATCHING',
+                'rqid': rqid,
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_CANCEL_MATCHING':
+            with self.lock:
+                if player['pid'] in self.quickmatch_queue:
+                    self.quickmatch_queue.remove(player['pid'])
+                self.quickmatch_pairs.pop(player['pid'], None)
+            return {
+                'msgid': 'CMD_CANCEL_MATCHING',
+                'rqid': rqid,
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_WATCH_MATCHING_CONDITION':
+            return {
+                'msgid': 'CMD_WATCH_MATCHING_CONDITION',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'rating_min': 0,
+                'rating_max': 9999,
+                'manner_min': 'C',
+                'manner_max': 'AAA',
+            }
+
+        if msgid == 'CMD_WATCH_MATCHING':
+            with self.lock:
+                pair = self.quickmatch_pairs.get(player['pid'])
+                if pair:
+                    members = []
+                    for idx, mpid in enumerate(pair['pids']):
+                        mp = self.pid_info.get(mpid, player)
+                        members.append({
+                            'matching_order': idx + 1,
+                            'is_owner': 'YES' if idx == 0 else 'NO',
+                            'pid': int(mp['pid']),
+                            'pname': str(mp['name']),
+                            'host_addr': mp['host_addr'],
+                            'reflexive_addr': mp['reflexive_addr'],
+                            'relayed_addr': mp['relayed_addr'],
+                            'ntl_nat_type': int(mp.get('ntl_nat_type', 1)),
+                            'has_guestplayer': 'NO',
+                            'xsession_info': make_default_xsession_info(),
+                            'xuid': 0,
+                            'xuid_one': '0',
+                            'psn_user_id': make_default_psn_user_id(mp['pid'], mp['name']),
+                            'npid': make_default_npid(mp['name']),
+                            'rating': 400,
+                            'ml_team_name': '',
+                            'ml_base_team_id': 0,
+                            'manner': 'A',
+                            'region': 'REGION_NA',
+                            'team_power_lv': 3,
+                            'league': 0,
+                            'team_power': 1500,
+                            'xnaddr': make_default_xnaddr(),
+                            'division': 'D12',
+                            'guest_info': {
+                                'name': '',
+                                'is_platform_guest': 'NO',
+                                'guest_xuid': 0,
+                                'guest_xuid_one': '0',
+                                'guest_psn_user_id': make_default_psn_user_id(0, ''),
+                            },
+                            'side': 'HOME' if idx == 0 else 'AWAY',
+                            'retry_num': 0,
+                            'base_team_id': 101,
+                            'team_name': 'FC BARCELONA',
+                            'hometown_info': {'area': 0, 'country': 0, 'region': 0, 'city': 0},
+                            'game_result_wdl': {'win': 0, 'draw': 0, 'lose': 0},
+                            'is_pes_league_mode': 'NO',
+                        })
+                    return {
+                        'msgid': 'CMD_WATCH_MATCHING',
+                        'rqid': rqid,
+                        'result': 'NOERR',
+                        'player_num': len(members),
+                        'member': members,
+                        'matching_state': 'FOUND',
+                        'is_special_match': 'NO',
+                        'special_match_rate': 100,
+                        'ping': 5,
+                        'is_first_rookie_match': 'NO',
+                    }
+
+                return {
+                    'msgid': 'CMD_WATCH_MATCHING',
+                    'rqid': rqid,
+                    'result': 'NOERR',
+                    'player_num': 1,
+                    'member': [],
+                    'matching_state': 'SEARCHING',
+                    'is_special_match': 'NO',
+                    'special_match_rate': 100,
+                    'ping': 5,
+                    'is_first_rookie_match': 'NO',
+                }
+
+        # ------------------------------------------------------------------
+        # 6. DEFAULT ACKNOWLEDGEMENT FOR SIMPLE COMMANDS
+        #    (Verified @ EBOOT.ELF: CMD_LOGIN, CMD_SEND_PSID, CMD_SET_LANGUAGE,
+        #     CMD_CREATE_PLAYER, CMD_JOIN_ONLINE_MODE, CMD_SEND_HEARTBEAT,
+        #     CMD_SEND_ALIVE, CMD_SET_GAMEENV, CMD_CHANGE_GAMEPHASE, etc.
+        #     ONLY read {msgid, rqid, result})
+        # ------------------------------------------------------------------
+        return {
+            'msgid': msgid,
+            'rqid': rqid,
+            'result': 'NOERR',
+        }

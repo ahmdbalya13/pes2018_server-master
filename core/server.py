@@ -166,23 +166,55 @@ def make_handler(state: PES2018ServerState):
             resp = state.build_gate_info_response()
             self._send_json(resp, status=200)
 
+        def _handle_konami_id_api(self, method: str, raw_body: bytes):
+            client_ip = self.client_address[0] if self.client_address else 'unknown'
+            state.record_ntl_request(client_ip, method, self.path, self._headers_dict(), raw_body)
+            qs = parse_qs(urlparse(self.path).query)
+            if raw_body and b'=' in raw_body:
+                body_qs = parse_qs(raw_body.decode('utf-8', errors='replace'))
+                for k, v in body_qs.items():
+                    qs.setdefault(k, v)
+            msgid = (qs.get('msgid', [''])[0] or '').strip()
+            rqid_raw = (qs.get('rqid', ['1'])[0] or '1').strip()
+            try:
+                rqid = int(rqid_raw)
+            except ValueError:
+                rqid = 1
+            self._send_json({
+                'msgid': msgid or 'KONAMIID_OK',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'is_registration': 'YES',
+                'is_eula_agreement': 'YES',
+                'is_blocked': 'NO',
+            }, status=200)
+
         def do_GET(self):
             parsed = urlparse(self.path)
             path = parsed.path.rstrip('/') or '/'
+            low_path = path.lower()
 
             # Konami NTL endpoints (e.g. /ntl/api/GateInfo.php)
-            if path.lower().startswith('/ntl/'):
+            if low_path.startswith('/ntl/'):
                 self._handle_konami_ntl('GET', b'')
                 return
 
-            # Konami PES 2018 PS3 news/maintenance info file (e.g. /VT088-U1/info/info_us.txt)
-            if '/info/' in path.lower() and path.lower().endswith('.txt'):
+            # KonamiID JSON/HTTP API endpoints referenced in CMD_GET_URLLIST
+            if low_path.startswith('/konamiid'):
+                self._handle_konami_id_api('GET', b'')
+                return
+
+            # Konami PES 2018 PS3 news/maintenance/ad/trial/store static endpoints (/VT088-*/)
+            if low_path.startswith('/vt088-') or ('/info/' in low_path and low_path.endswith('.txt')):
                 client_ip = self.client_address[0] if self.client_address else 'unknown'
                 state.record_ntl_request(client_ip, 'GET', self.path, self._headers_dict(), b'')
-                self._send_text(
-                    "G442 Playstation - Server Lokal PES 2018 (PS3) sedang dalam tahap uji coba.\r\n",
-                    status=200,
-                )
+                if low_path.endswith('.php') or low_path.endswith('.json'):
+                    self._send_json({'result': 'NOERR', 'url_num': 0, 'ulist': []}, status=200)
+                else:
+                    self._send_text(
+                        "G442 Playstation - Server Lokal PES 2018 (PS3) siap digunakan.\r\n",
+                        status=200,
+                    )
                 return
 
             if path in ('/', '/index'):
@@ -237,6 +269,11 @@ def make_handler(state: PES2018ServerState):
             # Konami NTL bootstrap endpoint: POST /ntl/api/GateInfo.php
             if path.lower().startswith('/ntl/'):
                 self._handle_konami_ntl('POST', raw_body)
+                return
+
+            # KonamiID JSON/HTTP API endpoints referenced in CMD_GET_URLLIST
+            if path.lower().startswith('/konamiid'):
+                self._handle_konami_id_api('POST', raw_body)
                 return
 
             try:
@@ -353,7 +390,11 @@ if __name__ == '__main__':
 
     if not args.no_gate:
         try:
-            gate_srv = PES2018GateServer(port=shared_state.gate_port, use_tls=args.gate_tls)
+            gate_srv = PES2018GateServer(
+                port=shared_state.gate_port,
+                use_tls=args.gate_tls,
+                state=shared_state,
+            )
             threading.Thread(target=gate_srv.start, daemon=True).start()
         except OSError as e:
             print(f"[WARN] Could not bind Gate port {shared_state.gate_port}: {e}")

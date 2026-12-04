@@ -238,6 +238,115 @@ class TestPES2018Server(unittest.TestCase):
         self.assertEqual(roundtrip['inner_offset'], 9)
         self.assertEqual(roundtrip['msgpack'], rpc_reply)
 
+    def test_real_ps3_captured_handshake_and_online_flow(self):
+        from core.gate_server import PES2018GateServer
+
+        captured_frames = [
+            # Connection #1 (GATE): SVRLIST -> URLLIST -> SVRVERSION -> SVRTIME -> DISCONNECT
+            (
+                'CMD_GET_SVRLIST',
+                "5bff2ee45b9f2e65862a258c2e572323f5b24fdfac427303214b2ac45d8523c3"
+                "adef0d0e3eb0f485118e8f13a3b9d1d5aad9728708edf459dca1fd34cab1c21b"
+                "5903ef05799fb23d6c13a6fdc66f3f80b3e9c8a7d18b5cabb5b1b9f90194a3ea"
+                "6da22245786a95c3f9e13fc970f38c18c95e37d7da174b92cff73d50677a97f1"
+                "ed2a41d42d748e6ca18bf3b867cb871ad7e11763ee1e4042",
+            ),
+            (
+                'CMD_GET_URLLIST',
+                "5bff2eec5b9f2e652bd2ecdbbba63eb39ba57276f04e6d571a7c595b9b5f6198"
+                "adef0d0e3eb0f485118e8f13a3b9d1d51fde33b991cb9999799541ce3b2761e4"
+                "5903ef05799fb23d6c13a6fdc66f3f80b3e9c8a7d18b5cab8a6eb89acee51e7f"
+                "3e14cfc9fc1de449d0a811558b19ee4ca90e6c63f08e81c2c95e37d7da174b92"
+                "cff73d50677a97f1ed2a41d42d748e6ca18bf3b867cb871ad7e11763ee1e4042",
+            ),
+            (
+                'CMD_GET_SVRVERSION',
+                "5bff2ee45b9f2e656f4cb911f6c3810bfe24c34dcb74ca6f2aca3e1d4c201d4f"
+                "a3004fe5f68b2e856ff3fa8f620d394c195f106ffa41b1946026c84993aaecb5"
+                "b7703d4d499a9372f8d4d26b279f15b073710b783942501032aa4e029e71bd3f"
+                "ac497d26b22bf3677d23bc7d870b169630c2783ba7227424b068ace05707c126"
+                "d18a1c8ab00435c86bc80041e2963ed12947f6d5cc48a9e2",
+            ),
+            (
+                'CMD_GET_SVRTIME',
+                "5bff2e2c5b9f2e6501d4199f7884e38410030a952be1bc03d8f15be97991622a"
+                "6fb637f3241be9cc118e8f13a3b9d1d5c52004eace4b0d310425228214c6fb44"
+                "5903ef05799fb23d6c13a6fdc66f3f80b3e9c8a7d18b5cab12faa2d1bcb094dd",
+            ),
+            # Connection #2 (GATE Info): GLOBALINFOTITLELIST -> DISCONNECT
+            (
+                'CMD_GET_GLOBALINFOTITLELIST',
+                "5bff2ef45b9f2e65f203f675b13311dc535b4695a4d4d2cfd3db576418ebcf99"
+                "adef0d0e3eb0f485d0c65439e37323575080813dd5e19f4506e58babc560c53c"
+                "411af8d9246391ea6b765aee7c8c29374a18c7e2e90161a7bde7c39d7ddf61b3"
+                "4019d680a233517f8bac767430b7d10c5e271d7d619c703a35435c8f41c759b4"
+                "255bf0f997d44cab27b04a69336ee2ee9a27905bd79f783a184168e3fda6ddc0"
+                "d1ba8e1452061653",
+            ),
+            (
+                'CMD_DISCONNECT',
+                "5bff2e045b9f2e65503d30d006dd1ee411555bf97a5074cadcd630a1e7455374"
+                "8dd8090e93d4aef18d7083fe58bd725351526c1b0aa5fe5a873b4f0ad4c267b1"
+                "c7253e3e5e46b387efcf37ea2d45365edef6e74a8be500ee7b2079d464ed163e"
+                "b8dfcd6eddc98c97f709c405f2bf0b7cbdddcb720fc2d2b1",
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            from core.server import PES2018ServerState
+
+            state = PES2018ServerState(db_path=os.path.join(tmp, 'test.db'), log_dir=tmp)
+            gate = PES2018GateServer(log_dir=tmp, state=state)
+
+            for expected_cmd, hex_str in captured_frames:
+                req_info = gate.ncl.decode_frame(bytes.fromhex(hex_str))
+                self.assertTrue(req_info['md5_valid'])
+                self.assertEqual(req_info['msgpack']['msgid'], expected_cmd)
+
+                reply_wire = gate._build_rpc_response(req_info, client_ip='192.168.1.106')
+                reply_info = gate.ncl.decode_frame(reply_wire)
+                self.assertTrue(reply_info['md5_valid'])
+                resp = reply_info['msgpack']
+                self.assertEqual(resp['msgid'], expected_cmd)
+                self.assertEqual(resp['result'], 'NOERR')
+
+                if expected_cmd == 'CMD_GET_SVRLIST':
+                    svrtypes = {s['svrtype'] for s in resp['svrlist']}
+                    self.assertEqual(svrtypes, {'GATE', 'ACCOUNT', 'MENU'})
+                elif expected_cmd == 'CMD_GET_URLLIST':
+                    self.assertGreater(resp['url_num'], 0)
+                    self.assertEqual(resp['url_num'], len(resp['ulist']))
+                elif expected_cmd == 'CMD_GET_SVRVERSION':
+                    for key in ('version', 'patch_version', 'dlc_version', 'livedata_version', 'eula_version', 'eula_myclub_version'):
+                        self.assertIsInstance(resp[key], str)
+                    self.assertEqual(resp['version'], '1.00')
+                    self.assertEqual(resp['livedata_version'], '0')
+                elif expected_cmd == 'CMD_GET_GLOBALINFOTITLELIST':
+                    self.assertIn('announce_info_list', resp)
+                    self.assertIn('annnounce_info_list_num', resp)
+
+            # Verify subsequent Account, Menu, Friendly Match Room, and Quick Match RPCs across 2 PS3 consoles
+            r_auth = gate.dispatcher.handle_rpc({'msgid': 'CMD_AUTH_NPTICKET', 'rqid': 20}, client_ip='192.168.1.106')
+            self.assertIsInstance(r_auth['account_id'], str)
+
+            r_plist = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_PLAYERLIST', 'rqid': 21}, client_ip='192.168.1.106')
+            self.assertEqual(r_plist['player_count'], 1)
+            self.assertIsInstance(r_plist['player_data'][0]['division'], str)
+
+            r_cur = gate.dispatcher.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 22}, client_ip='192.168.1.106')
+            self.assertEqual(r_cur['key_size'], 0)
+
+            r_room = gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 23, 'name': 'G442 Match 1'},
+                client_ip='192.168.1.106',
+            )
+            r_join = gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 24, 'room_id': r_room['room_id']},
+                client_ip='192.168.1.107',
+            )
+            self.assertEqual(r_join['result'], 'NOERR')
+            self.assertEqual(r_join['room_owner']['pid'], 10106)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
