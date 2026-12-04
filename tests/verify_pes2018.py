@@ -329,6 +329,7 @@ class TestPES2018Server(unittest.TestCase):
                     self.assertIn('EULA_PES', url_types)
                     self.assertIn('EULA_MYCLUB', url_types)
                     self.assertIn('HTTP_TEST', url_types)
+                    self.assertIn('FLOW', url_types)
                 elif expected_cmd == 'CMD_GET_SVRVERSION':
                     for key in ('version', 'patch_version', 'dlc_version', 'livedata_version', 'eula_version', 'eula_myclub_version'):
                         self.assertIsInstance(resp[key], str)
@@ -384,6 +385,16 @@ class TestPES2018Server(unittest.TestCase):
                 self.assertEqual(data['rqid'], 0)
                 self.assertEqual(data['result'], 'NOERR')
                 self.assertIsInstance(data['account_id'], str)
+
+                # Verify HTTP POST /VT088-U1/flow/ (CMD_GET_DLC_FILELIST)
+                flow_body = 'msgid=CMD_GET_DLC_FILELIST&rqid=1&urltype=FLOW&file_type=LIVEDATA&region=REGION_NA&pid=10106'
+                conn.request('POST', '/VT088-U1/flow/', body=flow_body, headers={'Content-Type': 'application/x-www-form-urlencoded'})
+                flow_resp = conn.getresponse()
+                self.assertEqual(flow_resp.status, 200)
+                flow_data = json.loads(flow_resp.read().decode('utf-8'))
+                self.assertEqual(flow_data['msgid'], 'CMD_GET_DLC_FILELIST')
+                self.assertEqual(flow_data['result'], 'NOERR')
+                self.assertEqual(flow_data['dlcfile_list_count'], 0)
                 conn.close()
             finally:
                 srv.shutdown()

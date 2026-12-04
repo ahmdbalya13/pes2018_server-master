@@ -203,6 +203,7 @@ class PES2018NCLDispatcher:
             {'type': 'EULA_KONAMIID', 'url': f'{base}/VT088-U1/eula/eula_konamiid.txt'},
             {'type': 'HTTP_TEST', 'url': f'{base}/VT088-U1/http_test'},
             {'type': 'WEB_API', 'url': f'{base}/VT088-U1/webapi/'},
+            {'type': 'FLOW', 'url': f'{base}/VT088-U1/flow/'},
             {'type': 'LIVE_UPDATE', 'url': f'{base}/VT088-U1/liveupdate/'},
             {'type': 'TOPMENU', 'url': f'{base}/VT088-U1/topmenu/'},
             {'type': 'TOPINFO', 'url': f'{base}/VT088-U1/info/info_us.txt'},
@@ -313,6 +314,16 @@ class PES2018NCLDispatcher:
                 'livedata_version': str(rpc.get('livedata_version') or '0'),
                 'eula_version': '0.00',
                 'eula_myclub_version': '0.00',
+            }
+
+        if msgid == 'CMD_GET_DLC_FILELIST':
+            # Verified @ va=0x0161ca00 (JsonCpp over FLOW HTTP): dlcfile_list_count + dlcfile_list
+            return {
+                'msgid': 'CMD_GET_DLC_FILELIST',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'dlcfile_list_count': 0,
+                'dlcfile_list': [],
             }
 
         if msgid == 'CMD_GET_SVRTIME':
@@ -854,7 +865,7 @@ class PES2018NCLDispatcher:
                 'msgid': 'CMD_REQWATCHL_ROOMLIST',
                 'rqid': rqid,
                 'result': 'NOERR',
-                'list_type': 'ALL',
+                'list_type': 'ADD',
                 'list_num': len(list_data),
                 'list_key_name': 'room_id',
                 'list_data': list_data,
@@ -902,7 +913,7 @@ class PES2018NCLDispatcher:
                 'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL',
                 'rqid': rqid,
                 'result': 'NOERR',
-                'list_type': 'ALL',
+                'list_type': 'ADD',
                 'list_num': len(plist),
                 'list_key_name': 'pid',
                 'list_data': plist,
