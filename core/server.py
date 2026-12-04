@@ -207,7 +207,7 @@ def make_handler(state: PES2018ServerState):
                 online_id = str(params.get('onlineid_data', '')).strip() or None
                 dispatcher = getattr(state, 'ncl_dispatcher', None)
                 if dispatcher is not None:
-                    player = dispatcher.get_or_create_player(client_ip, hint_name=online_id)
+                    player = dispatcher._get_or_assign_player(client_ip, hint_name=online_id)
                     account_id = str(player['account_id'])
                 else:
                     try:
