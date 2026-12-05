@@ -19,6 +19,7 @@ from core.gate_server import PES2018GateServer
 from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
+from network.stun_server import STUNServer
 
 os.makedirs('logs', exist_ok=True)
 logging.basicConfig(
@@ -425,12 +426,14 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="PES 2018 (PS3) Main, NTL HTTP, & Gate 12000 Server")
     parser.add_argument('--no-port-80', action='store_true', help="Disable binding HTTP port 80 for /ntl/api/GateInfo.php")
     parser.add_argument('--no-gate', action='store_true', help="Disable binding Gate TCP port 12000")
+    parser.add_argument('--no-stun', action='store_true', help="Disable binding STUN UDP port 3478")
     parser.add_argument('--gate-tls', action='store_true', help="Enable TLS 1.0-1.2 wrapper on Gate TCP port 12000")
     args = parser.parse_args()
 
     main_srv, shared_state = create_server()
     http80_srv = None
     gate_srv = None
+    stun_srv = None
 
     if not args.no_port_80:
         http_port = SERVER_CONFIG.get('http_port', 80)
@@ -454,11 +457,23 @@ if __name__ == '__main__':
         except OSError as e:
             print(f"[WARN] Could not bind Gate port {shared_state.gate_port}: {e}")
 
+    if not args.no_stun:
+        stun_port = SERVER_CONFIG.get('stun_port', 3478)
+        def _run_stun():
+            try:
+                stun_srv.start()
+            except OSError as e:
+                print(f"[WARN] Could not bind STUN port {stun_port}: {e}")
+        stun_srv = STUNServer(port=stun_port, log_dir=shared_state.log_dir)
+        threading.Thread(target=_run_stun, daemon=True).start()
+
     print(f"[SERVER] PES 2018 (PS3) API Server - {GAME_CONFIG['rental_name']} running on {shared_state.lan_ip}:{main_srv.server_port}")
     try:
         main_srv.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down PES 2018 server...")
+        if stun_srv:
+            stun_srv.stop()
         if gate_srv:
             gate_srv.stop()
         if http80_srv:
