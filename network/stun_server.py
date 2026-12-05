@@ -114,6 +114,10 @@ class STUNServer:
                     data, addr = self.sock.recvfrom(2048)
                 except socket.timeout:
                     continue
+                except OSError:
+                    if not self.running:
+                        break
+                    raise
                 self.handle_request(data, addr)
         except KeyboardInterrupt:
             print("\nShutting down STUN server...")
