@@ -404,7 +404,7 @@ class PES2018NCLDispatcher:
                 'teamlobby_game_rating_border_normal': 400,
                 'teamlobby_game_rating_border_hard': 700,
                 'matching_retry_max': 5,
-                'ps3_use_http_only': 'YES',
+                'ps3_use_http_only': 'NO',
                 'cheat_border_time': 60,
                 'is_revision_check': 'NO',
                 'quality_check_wait_sec': 3,
