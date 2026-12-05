@@ -639,69 +639,14 @@ class PES2018NCLDispatcher:
         if msgid == 'CMD_GET_PLAYERINFO':
             target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
             target = self.pid_info.get(target_pid, player)
-            default_stats = {
-                'division': 'D12',
-                'lose_num': 0,
-                'draw_num': 0,
-                'win_num': 0,
-                'contWinMax_num': 0,
-                'contWin_num': 0,
-                'match_num': 0,
-                'lostGoal': 0,
-                'rating': 400,
-                'goal': 0,
-            }
             return {
                 'msgid': 'CMD_GET_PLAYERINFO',
                 'rqid': rqid,
                 'result': 'NOERR',
                 'name': str(target['name']),
-                'xuid': 0,
-                'xuid_one': '0',
-                'psn_user_id': make_default_psn_user_id(target['pid'], target['name']),
-                'manner': {
-                    'manner': 'A',
-                    'disconnect_rate': 'A',
-                },
                 'favoriteTeam': '101',
                 'favoritePlayer': '0',
                 'intro': 'G442 Playstation',
-                'rankmatch_stats': dict(default_stats),
-                'rankmatch_teamLog': [],
-                'regist_team_info': {
-                    'base_team_id': 101,
-                    'team_name': 'FC BARCELONA',
-                    'hometown': {
-                        'nation_id': 0,
-                        'label': '',
-                    },
-                },
-                'active_squad_power': 1500,
-                'active_squad_level': 3,
-                'cloud_squad_power': 1500,
-                'cloud_squad_level': 3,
-                'myclub_stats': dict(default_stats),
-                'myclub_coach_stats': dict(default_stats),
-                'list_num': 0,
-                'compe_list': [],
-                'position_rating': [],
-                'total_position_rating': 400,
-                'total_position_match_num': 0,
-                'role_rating': [],
-                'total_role_rating': 400,
-                'total_role_match_num': 0,
-                'coop_profile_data': {
-                    'is_coop_begginer': 'YES',
-                    'is_follow': 'NO',
-                    'coop_level': 1,
-                    'coop_level_point': 0,
-                    'follower': 0,
-                    'coop_manner': 'A',
-                    'vscom_match': 0,
-                    'online_match': 0,
-                    'match_data_size': 0,
-                    'match_data': '',
-                },
             }
 
         if msgid == 'CMD_GET_STORE_PRODUCT_LIST':
