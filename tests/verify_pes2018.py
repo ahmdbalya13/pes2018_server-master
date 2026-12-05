@@ -376,6 +376,11 @@ class TestPES2018Server(unittest.TestCase):
                 {'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 23, 'name': 'G442 Match 1'},
                 client_ip='192.168.1.106',
             )
+            r_blist = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_BLOCKLIST', 'rqid': 230}, client_ip='192.168.1.106')
+            self.assertEqual(r_blist['count'], 1)
+            self.assertEqual(r_blist['bklist'][0]['block_id'], 1)
+            r_jblk = gate.dispatcher.handle_rpc({'msgid': 'CMD_JOIN_BLOCK', 'rqid': 231, 'block_id': 1}, client_ip='192.168.1.106')
+            self.assertEqual(r_jblk['result'], 'NOERR')
             r_join = gate.dispatcher.handle_rpc(
                 {'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 24, 'room_id': r_room['room_id']},
                 client_ip='192.168.1.107',

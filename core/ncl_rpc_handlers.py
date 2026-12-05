@@ -759,6 +759,40 @@ class PES2018NCLDispatcher:
                 'result': 'NOERR',
             }
 
+        if msgid == 'CMD_GET_BLOCKLIST':
+            # Verified @ va=0x0151da7c..0x0151e220: count + bklist ([{block_id, name, player_num, max_player_num}])
+            blocks = [
+                {
+                    'block_id': 1,
+                    'name': 'G442 Block 01',
+                    'player_num': len(self.pid_info),
+                    'max_player_num': 100,
+                }
+            ]
+            return {
+                'msgid': 'CMD_GET_BLOCKLIST',
+                'rqid': rqid,
+                'result': 'NOERR',
+                'count': len(blocks),
+                'bklist': blocks,
+            }
+
+        if msgid == 'CMD_JOIN_BLOCK':
+            player['block_id'] = _to_int(rpc.get('block_id'), 1) or 1
+            return {
+                'msgid': 'CMD_JOIN_BLOCK',
+                'rqid': rqid,
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_LEAVE_BLOCK':
+            player['block_id'] = 0
+            return {
+                'msgid': 'CMD_LEAVE_BLOCK',
+                'rqid': rqid,
+                'result': 'NOERR',
+            }
+
         if msgid == 'CMD_REQWATCH_BLOCK':
             return {
                 'msgid': 'CMD_REQWATCH_BLOCK',
@@ -796,6 +830,13 @@ class PES2018NCLDispatcher:
                 'quality_threshold_2': 300,
                 'quality_list': [],
                 'quality_list_num': 0,
+            }
+
+        if msgid in ('CMD_SET_GAMERELAY_QUALITY', 'CMD_SET_GAMERELAY_MATCH_QUALITY'):
+            return {
+                'msgid': msgid,
+                'rqid': rqid,
+                'result': 'NOERR',
             }
 
         if msgid == 'CMD_CREATEJOIN_ROOM':
@@ -891,6 +932,21 @@ class PES2018NCLDispatcher:
                 player['room_id'] = 0
             return {
                 'msgid': 'CMD_LEAVE_ROOM',
+                'rqid': rqid,
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_SET_ROOM_OPTION':
+            with self.lock:
+                rid = _to_int(rpc.get('room_id'), 0) or player.get('room_id', 0)
+                rm = self.rooms.get(rid)
+                if rm:
+                    if rpc.get('name'):
+                        rm['name'] = str(rpc['name'])
+                    if rpc.get('max_players') is not None:
+                        rm['max_players'] = _to_int(rpc.get('max_players'), rm['max_players'])
+            return {
+                'msgid': 'CMD_SET_ROOM_OPTION',
                 'rqid': rqid,
                 'result': 'NOERR',
             }
