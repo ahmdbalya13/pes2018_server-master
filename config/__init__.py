@@ -1,24 +1,23 @@
-"""PES 2018 (PS3) configuration package."""
+"""PES 2018 (PS3) configuration package; re-exports everything from config.config."""
+
 from config.config import (
-    GAME_CONFIG,
-    PES2018_DOMAINS,
-    DNS_CONFIG,
-    SERVER_CONFIG,
-    NETWORK_CONFIG,
     DATABASE_CONFIG,
-    RESEARCH_PROBE_PORTS,
+    DNS_CONFIG,
+    GAME_CONFIG,
     NCL_CONFIG,
+    PES2018_DOMAINS,
+    RESEARCH_PROBE_PORTS,
+    SERVER_CONFIG,
     get_local_lan_ip,
 )
 
 __all__ = [
-    'GAME_CONFIG',
-    'PES2018_DOMAINS',
-    'DNS_CONFIG',
-    'SERVER_CONFIG',
-    'NETWORK_CONFIG',
     'DATABASE_CONFIG',
-    'RESEARCH_PROBE_PORTS',
+    'DNS_CONFIG',
+    'GAME_CONFIG',
     'NCL_CONFIG',
+    'PES2018_DOMAINS',
+    'RESEARCH_PROBE_PORTS',
+    'SERVER_CONFIG',
     'get_local_lan_ip',
 ]

@@ -1,71 +1,99 @@
 # PES 2018 (PS3) Local Rental Server — G442 Playstation
 
 Server privat lokal dan perangkat riset protokol untuk **Pro Evolution Soccer 2018 (PlayStation 3)** di jaringan LAN rental **G442 Playstation**.
-Diadaptasi dari source code sebelumnya (PES 2021 PC / WordPress) agar sesuai dengan **Proposal Pengembangan Server Online PES 2018 (PS3)**.
 
 > [!IMPORTANT]
-> **Status Proyek (Sesuai Proposal Bagian 6):**
-> Protokol biner/TLS asli PES 2018 PS3 tetap harus diamati langsung melalui **Tahap 1 (Riset)** menggunakan PS3 uji coba di jaringan rental. Repositori ini menyediakan seluruh perangkat Tahap 1 (DNS Pencatat + Traffic Probe) dan kerangka server lokal Tahap 2 (Friendly Match, Profil/Lineup SQLite, STUN, TLS 1.0–1.2).
+> Alur jaringan PS3 yang sudah terverifikasi: **DNS 53/udp → STUN 3478/udp → HTTP 80/tcp (`/ntl/api/GateInfo.php`) → Konami NCL 12000/tcp**.
+> Detail riset (kunci Blowfish, format frame, skema RPC) ada di [KONTEKS_RISET_PORT_12000.md](KONTEKS_RISET_PORT_12000.md).
 
 ---
 
-## Perubahan Utama dari PES 2021 (PC) ke PES 2018 (PS3)
+## Struktur Folder
 
-1. **Target Game & Platform**: Diubah dari `PES 2021 (PC/Steam)` menjadi `PES 2018 (PS3)` di `config/config.py` dan `core/server.py`.
-2. **Domain & DNS Pencatat (`network/dns_server.py`)**:
-   - Diperbarui dari domain PES 2021 PC (`pes21-pc.konamionline.com`, `pes21-x64-*`) ke domain PES 2018 PS3 & Konami (`pes18-ps3.konamionline.com`, `*.cs.konami.net`, `*.service.konami.net`, `*.konamionline.com`).
-   - Memperbaiki bug `dnspython` forwarding dan bug port suffix pada nama domain.
-   - Menggunakan IP LAN PC secara otomatis (`get_local_lan_ip()`), bukan `127.0.0.1`, agar PS3 di jaringan rental dapat terhubung.
-   - Mode Riset Tahap 1 mencatat seluruh query DNS PS3 ke `logs/dns_discovery.jsonl`.
-3. **Traffic & Protocol Analyzer (`pes_analyzer.py`, `network/packet_decoder.py`)**:
-   - Menangkap koneksi TCP/UDP pada port kandidat (`80, 443, 5739, 5740, 5743, 50137` TCP dan `3478, 3658, 5730, 5731` UDP).
-   - Mendeteksi versi TLS (TLS 1.0/1.1/1.2), SNI hostname, HTTP, STUN, dan header biner Konami/PS3.
-   - Menghasilkan laporan Tahap 1 di `connection_analysis.txt`.
-4. **Kompatibilitas TLS PS3 (`auth/auth_server.py`, `generate_certificates.py`)**:
-   - Diubah dari `TLSv1_3` (yang tidak didukung PS3) menjadi **TLS 1.0 – 1.2**.
-5. **Database Profil Lokal (`game/profile_store.py`)**:
-   - Menghapus ketergantungan WordPress/MySQL (`wp_login.py`).
-   - Diganti dengan **SQLite** (`data/pes2018_rental.db`) yang hanya menyimpan nama akun rental, formasi, dan lineup (**tidak menyimpan kata sandi/kartu/kredensial PSN**).
-6. **Mode Pertandingan Bertahap (`game/match_manager.py`, `game/lobby_manager.py`)**:
-   - Tidak lagi memaksa 22 pemain (11v11). Target utama adalah **Friendly Match (1v1 PvP antar-PS3)**, disusul Quick Match, lalu Co-op/11v11 secara bertahap.
+| Path | Isi |
+| :--- | :--- |
+| `config/config.py` | Semua konfigurasi: IP server, port, domain, kunci NCL, path SQLite |
+| `config/logging_setup.py` | Logging terpusat + katalog kode error |
+| `core/server.py` | **Entry point**: menjalankan HTTP 5739 & 80, Gate 12000, STUN, DNS, dan forwarding Linux |
+| `core/gate_server.py` | Listener TCP 12000 (frame NCL, balasan RPC, push antar-PS3) |
+| `core/ncl_rpc_handlers.py` | Dispatcher 60+ perintah RPC (login, lobby, room Friendly Match, Quick Match, P2P) |
+| `network/` | `dns_server.py`, `stun_server.py`, `ncl_codec.py` (XOR/MD5/Blowfish/MessagePack), `packet_decoder.py` |
+| `game/` | Profil SQLite, lobby, dan data pertandingan |
+| `pes_analyzer.py` | Probe riset Tahap 1 + laporan `connection_analysis.txt` |
+| `tools/` | `pcap_traffic_viewer.py`, `ncl_inspector.py`, `generate_certificates.py` |
+| `tests/verify_pes2018.py` | Tes regresi (memakai paket PS3 asli) |
 
 ---
 
 ## Cara Menjalankan
 
-### Tahap 1: Riset (Mencatat Domain, Port, dan Protokol PS3)
-Jalankan pada PC Server di jaringan LAN yang sama dengan PS3 uji coba (gunakan Command Prompt/PowerShell sebagai Administrator karena port `53`, `80`, `443` membutuhkan hak admin):
+### Server (Tahap 2)
+Di Ubuntu Server (contoh IP `192.168.1.10`, atur `DNS_CONFIG['target_ip']` di `config/config.py`):
 
-1. Jalankan DNS Pencatat:
-   ```bash
-   python network/dns_server.py
-   ```
-2. Jalankan Traffic Probe di terminal lain:
-   ```bash
-   python pes_analyzer.py --probe
-   ```
-3. Atur DNS pada PS3 uji coba sesuai [PANDUAN_PS3_DNS.md](PANDUAN_PS3_DNS.md), lalu buka game **PES 2018** -> masuk ke menu **Online**.
-4. Tekan `Ctrl+C` pada Traffic Probe untuk menghasilkan laporan `connection_analysis.txt`.
+```bash
+sudo python3 core/server.py
+```
 
-### Tahap 2: Menjalankan Server Prototipe
-1. Jalankan DNS Server:
-   ```bash
-   python network/dns_server.py
-   ```
-2. Jalankan STUN Server (NAT traversal LAN):
-   ```bash
-   python network/stun_server.py
-   ```
-3. Jalankan Server Utama (HTTP API, Lobby, Profil SQLite):
-   ```bash
-   python core/server.py
-   ```
-4. (Opsional) Jalankan Auth TLS Server:
-   ```bash
-   python auth/auth_server.py
-   ```
+Perintah ini menjalankan semua layanan sekaligus. Opsi:
+
+| Opsi | Fungsi |
+| :--- | :--- |
+| `--no-dns` / `--no-stun` / `--no-gate` / `--no-port-80` | Matikan salah satu layanan |
+| `--no-gateway` | Jangan aktifkan IPv4 forwarding/NAT Linux |
+| `--iface <nama>` | Interface untuk NAT (default: dari default route) |
+| `--gate-tls` | Eksperimen TLS 1.0–1.2 di port 12000 (PS3 asli **tidak** memakai TLS) |
+
+Atur DNS di PS3 sesuai [PANDUAN_PS3_DNS.md](PANDUAN_PS3_DNS.md).
+
+> Identitas pemain diambil dari **IP PS3** (`pid = 10000 + oktet terakhir`). Pasang **DHCP reservation** di router agar IP tiap konsol tetap.
+
+### Riset (Tahap 1)
+```bash
+sudo python3 network/dns_server.py      # DNS pencatat (logs/dns_discovery.jsonl)
+sudo python3 pes_analyzer.py --probe     # Ctrl+C -> connection_analysis.txt
+python3 tools/pcap_traffic_viewer.py capture.pcap
+```
+
+### Tes
+```bash
+python -m unittest tests.verify_pes2018 -v
+```
 
 ---
 
-## Panduan Karyawan Rental
-Lihat [PANDUAN_PS3_DNS.md](PANDUAN_PS3_DNS.md) untuk langkah pengaturan DNS di PS3 dan cara mengembalikannya ke normal.
+## Log & Kode Error
+
+Semua log server masuk ke folder `logs/`:
+
+| File | Isi |
+| :--- | :--- |
+| `pes_server.log` | Semua log (INFO ke atas), rotasi 5 MB × 5 |
+| `error.log` | Hanya WARNING/ERROR/CRITICAL, untuk mencari masalah dengan cepat |
+| `gate_12000_packets.jsonl` | Setiap frame NCL, balasan, dan push (hex + hasil dekripsi) |
+| `ntl_http_requests.jsonl` | Setiap request HTTP dari PS3 |
+| `stun_requests.jsonl`, `dns_discovery.jsonl`, `traffic_research.jsonl` | Data riset |
+
+Format baris: `waktu LEVEL [KODE] logger file:baris fungsi() - pesan`. Contoh:
+
+```text
+2026-12-06 15:23:04,753 WARNING [NCL-001] PES2018_NCL core/ncl_rpc_handlers.py:1819 handle_rpc() - UNHANDLED NCL RPC CMD_TOTALLY_NEW (rqid=3) from 192.168.1.106, fields=['msgid', 'rqid']
+```
+
+Jika ada exception, lokasi asal error ditambahkan (`<- raised at file:baris`) beserta traceback lengkap. Daftar kode lengkap ada di `ERROR_CODES` dalam `config/logging_setup.py`:
+
+| Kode | Arti |
+| :--- | :--- |
+| `SYS-001` | Exception tidak tertangani (thread mana pun) |
+| `SRV-001` | Port gagal di-bind (dipakai program lain / butuh root) |
+| `HTTP-001..003` | Body JSON rusak, path tidak dikenal (404), WEB_API tanpa dispatcher |
+| `GATE-001..006` | Error koneksi, TLS, push gagal, MD5 salah, frame gagal didekripsi, data non-NCL |
+| `NCL-001` | **Perintah RPC belum ditangani** (dijawab NOERR generik; kandidat handler baru) |
+| `DNS-001..003` | Paket DNS rusak, upstream gagal, balasan gagal dikirim |
+| `STUN-001..002` | Paket bukan Binding Request, error saat memproses |
+| `PROBE-001..002` | Probe gagal membuka port / membaca data |
+
+---
+
+## Keamanan
+- Server **tidak pernah** meminta atau menyimpan password PSN, email PSN, atau data kartu. SQLite hanya berisi nama akun rental, formasi, dan lineup.
+- Folder `certs/`, `logs/`, dan `data/` tidak di-commit (lihat `.gitignore`). Untuk `--gate-tls`, buat sertifikat lokal dengan `python3 tools/generate_certificates.py` (otomatis dibuat bila belum ada).

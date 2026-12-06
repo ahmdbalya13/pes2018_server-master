@@ -1,18 +1,19 @@
+"""Match records for the admin status page (active match count) and the phased match modes."""
+
 import logging
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 
 @dataclass
 class Match:
+    """One match between two sides; each side is {'players': [...], 'rating': float}."""
     match_id: int
     mode: str  # 'friendly', 'quick_match', 'coop_11v_com', 'custom_11v11'
     home_team: Dict
     away_team: Dict
     score: List[int]
     status: str
-    game_time: int = 0
-    possession: str = 'home'
 
 
 class MatchManager:
@@ -24,14 +25,28 @@ class MatchManager:
     SUPPORTED_MODES = ('friendly', 'quick_match', 'coop_11v_com', 'custom_11v11')
 
     def __init__(self):
+        """Start with no matches; active_matches holds the ones that were started."""
         self.matches: Dict[int, Match] = {}
         self.active_matches: Dict[int, Match] = {}
         self.logger = logging.getLogger('match_manager')
-        self.match_events = {}
-        self.formations = {'home': '4-4-2', 'away': '4-4-2'}
-        self.match_settings = {}
 
     def create_match(self, players: List[Dict], mode: str = 'friendly') -> int:
+        """
+        Create a match in 'waiting' state and split the players into two sides.
+
+        friendly / quick_match need exactly 2 players; coop_11v_com puts everyone against
+        COM; custom_11v11 (2-22 players) alternates players by rating.
+
+        Args:
+            players: Player dicts, optionally with a 'rating' (default 1000).
+            mode: One of SUPPORTED_MODES.
+
+        Returns:
+            The new match id.
+
+        Raises:
+            ValueError: For an unknown mode or a wrong number of players.
+        """
         if mode not in self.SUPPORTED_MODES:
             raise ValueError(f"Unsupported match mode: {mode}")
 
@@ -71,58 +86,11 @@ class MatchManager:
         return match_id
 
     def start_match(self, match_id: int) -> bool:
+        """Mark a match as in progress; returns False if the id is unknown."""
         if match_id in self.matches:
             match = self.matches[match_id]
             match.status = 'in_progress'
             self.active_matches[match_id] = match
-            self.logger.info(f"PES 2018 Match {match_id} ({match.mode}) started")
+            self.logger.info("PES 2018 Match %s (%s) started", match_id, match.mode)
             return True
         return False
-
-    def update_match_state(self, match_id: int, state_update: Dict) -> bool:
-        if match_id in self.active_matches:
-            match = self.active_matches[match_id]
-            if 'score' in state_update:
-                match.score = state_update['score']
-            if 'game_time' in state_update:
-                match.game_time = state_update['game_time']
-            if 'possession' in state_update:
-                match.possession = state_update['possession']
-            return True
-        return False
-
-    def update_formation(self, match_id: int, team: str, formation: str) -> bool:
-        if match_id in self.matches:
-            self.formations[team] = formation
-            self.logger.info(f"Team {team} changed formation to {formation}")
-            return True
-        return False
-
-    def add_match_event(self, match_id: int, event_type: str, event_data: Dict) -> bool:
-        if match_id in self.active_matches:
-            if match_id not in self.match_events:
-                self.match_events[match_id] = []
-            event = {
-                'type': event_type,
-                'time': self.active_matches[match_id].game_time,
-                'data': event_data,
-            }
-            self.match_events[match_id].append(event)
-            return True
-        return False
-
-    def initialize_match(self, match_id: int, settings: Dict) -> bool:
-        if match_id in self.matches:
-            self.match_settings[match_id] = settings
-            self.matches[match_id].status = 'initializing'
-            return True
-        return False
-
-    def synchronize_players(self, match_id: int) -> Optional[Dict]:
-        if match_id in self.matches:
-            return {
-                'type': 'sync_required',
-                'match_id': match_id,
-                'settings': self.match_settings.get(match_id, {}),
-            }
-        return None

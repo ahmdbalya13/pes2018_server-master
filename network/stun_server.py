@@ -1,3 +1,10 @@
+"""
+STUN server for PES 2018 (PS3) on UDP 3478 (pes18-ps3*-stun.cs.konami.net).
+
+Answers Binding Requests so each PS3 learns the address/port other consoles can
+reach it on; exchanges are recorded in logs/stun_requests.jsonl.
+"""
+
 import json
 import logging
 import os
@@ -12,6 +19,9 @@ if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
 from config.config import SERVER_CONFIG
+from config.logging_setup import log_error, setup_logging
+
+logger = logging.getLogger('PES2018_STUN')
 
 MAGIC_COOKIE = b'\x21\x12\xa4\x42'
 
@@ -20,34 +30,38 @@ class STUNServer:
     """
     RFC 5389 / RFC 3489 STUN Server for PES 2018 (PS3) Local LAN (pes18-ps3*-stun.cs.konami.net).
     Responds directly to 0x0001 Binding Requests (including Konami 0xf000 custom attributes)
-    without requiring WordPress/TURN 401 authentication.
+    without TURN authentication.
     """
 
     def __init__(self, host='0.0.0.0', port=None, log_dir='logs'):
+        """
+        Args:
+            host: Bind address.
+            port: UDP port (default SERVER_CONFIG['stun_port'], 3478).
+            log_dir: Directory for stun_requests.jsonl.
+        """
         self.host = host
         self.port = port or SERVER_CONFIG.get('stun_port', 3478)
         self.log_dir = log_dir
         self.sock = None
         self.running = False
         self.lock = threading.Lock()
+        self.logger = logger
 
         os.makedirs(self.log_dir, exist_ok=True)
-        log_filename = os.path.join(self.log_dir, f"stun_server_{datetime.now().strftime('%Y-%m-%d')}.log")
         self.jsonl_path = os.path.join(self.log_dir, 'stun_requests.jsonl')
-
-        self.logger = logging.getLogger('PES2018_STUN')
-        self.logger.setLevel(logging.INFO)
-        if not self.logger.handlers:
-            fh = logging.FileHandler(log_filename, encoding='utf-8')
-            fh.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
-            self.logger.addHandler(fh)
 
     @staticmethod
     def build_binding_response(data: bytes, client_addr) -> bytes:
         """
         Validate a STUN Binding Request (0x0001) and build a 0x0101 Binding Success Response
         containing both XOR-MAPPED-ADDRESS (0x0020) and MAPPED-ADDRESS (0x0001).
-        Returns b'' if the packet is not a valid STUN Binding Request.
+        Args:
+            data: Received UDP payload.
+            client_addr: (ip, port) the packet came from (the mapped address).
+
+        Returns:
+            The response packet, or b'' if data is not a valid Binding Request.
         """
         if len(data) < 20:
             return b''
@@ -73,6 +87,7 @@ class STUNServer:
         return header + attrs
 
     def _log_exchange(self, addr, req_bytes: bytes, resp_bytes: bytes):
+        """Append a request/response pair to stun_requests.jsonl and log it."""
         entry = {
             'timestamp': datetime.now().isoformat(),
             'client_ip': addr[0],
@@ -85,28 +100,36 @@ class STUNServer:
         with self.lock:
             with open(self.jsonl_path, 'a', encoding='utf-8') as f:
                 f.write(json.dumps(entry) + '\n')
-        self.logger.info(f"STUN Binding Success -> {addr[0]}:{addr[1]} (req={len(req_bytes)}B, resp={len(resp_bytes)}B)")
-        print(f"[STUN] {addr[0]}:{addr[1]} -> Binding Success ({len(resp_bytes)}B)")
+        self.logger.info("[STUN] Binding Success -> %s:%s (req=%dB, resp=%dB)",
+                         addr[0], addr[1], len(req_bytes), len(resp_bytes))
 
     def handle_request(self, data: bytes, addr):
+        """Answer one packet if it is a Binding Request; log and ignore anything else."""
         try:
             resp = self.build_binding_response(data, addr)
             if resp and self.sock:
                 self.sock.sendto(resp, addr)
                 self._log_exchange(addr, data, resp)
             else:
-                self.logger.warning(f"Ignored non-binding/malformed STUN packet from {addr}: {data[:32].hex()}")
+                log_error(self.logger, 'STUN-001', "Ignored non-binding/malformed STUN packet from %s:%s: %s",
+                          addr[0], addr[1], data[:32].hex(), level=logging.WARNING)
         except Exception as e:
-            self.logger.error(f"Error handling STUN packet from {addr}: {e}")
+            log_error(self.logger, 'STUN-002', "Error handling STUN packet from %s:%s: %s",
+                      addr[0], addr[1], e, exc_info=True)
 
     def start(self):
+        """
+        Bind and serve until stop() or Ctrl+C.
+
+        Raises:
+            OSError: If the port cannot be bound.
+        """
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind((self.host, self.port))
         self.sock.settimeout(1.0)
         self.running = True
 
-        print(f"[STUN] PES 2018 PS3 STUN Server listening on {self.host}:{self.port}")
-        self.logger.info(f"STUN server started on {self.host}:{self.port}")
+        self.logger.info("[STUN] PES 2018 PS3 STUN Server listening on %s:%s", self.host, self.port)
 
         try:
             while self.running:
@@ -120,11 +143,12 @@ class STUNServer:
                     raise
                 self.handle_request(data, addr)
         except KeyboardInterrupt:
-            print("\nShutting down STUN server...")
+            self.logger.info("Shutting down STUN server...")
         finally:
             self.stop()
 
     def stop(self):
+        """Stop serving and close the socket."""
         self.running = False
         if self.sock:
             try:
@@ -135,6 +159,8 @@ class STUNServer:
 
 
 def run_stun_server(host='0.0.0.0', port=None):
+    """Run the STUN server standalone (without core/server.py)."""
+    setup_logging()
     server = STUNServer(host=host, port=port)
     server.start()
 

@@ -1,87 +1,22 @@
 # Changelog
 
-## [1.0.0] - 2025-01-05
+## [Unreleased] - 2026-12-06
+
+### Removed
+- Sisa proyek PES 2021 (PC/WordPress) yang tidak dipakai server PES 2018: `team_lobby_server.py`, `game_server.py` (dan duplikatnya `core/game_server.py`), `launcher/`, `lobby_room.py`, `match_*.py`, `models.py`, `app.py`, `admin_panel.py`, `auth/` (WordPress login & auth TLS 50137), `core/network_manager.py`, `core/network_monitor.py`, `core/server_emulator.py`, `config/hosts.py`, `setup_certs.py`, `pes_emulator.py`, `package*.json`, `node_modules.zip`, `build/`, `dist/`, dan file catatan/log lama.
+- File hasil runtime yang ikut ter-commit: `__pycache__/`, `logs/`, `pes_packets_detailed.json`, `connection_analysis.txt`.
+- Key TLS dari repo (`certs/`). Catatan: key lama masih ada di riwayat git, jadi buat sertifikat baru bila TLS dipakai.
+- Kode mati: handler `CMD_GET_BLOCKLIST` duplikat yang tidak pernah tereksekusi, `pop_pending_pushes`, `_queue_push`, `save_analysis`, metode `MatchManager`/`SimpleLobby` yang tidak dipanggil, key config yang tidak dibaca (`NETWORK_CONFIG`, `auth_port`, `secret_key`, `positions`, dll.).
 
 ### Added
-- **English**: Initial server implementation with Team Play Lobby functionality
-- **Български**: Първоначална имплементация на сървъра с функционалност за Team Play Lobby
-
-- **English**: WordPress authentication integration
-- **Български**: Интеграция с WordPress за автентикация
-
-- **English**: DNS and STUN server implementations
-- **Български**: Имплементация на DNS и STUN сървъри
+- `config/logging_setup.py`: semua log ke `logs/pes_server.log`, error/warning ke `logs/error.log`, dengan kode error dan lokasi `file:baris fungsi()`; exception tak tertangani dicatat sebagai `SYS-001`.
+- Perintah NCL yang belum punya handler kini dicatat sebagai `NCL-001 UNHANDLED` (balasan ke PS3 tetap sama).
+- Peringatan untuk frame NCL dengan MD5 salah, frame gagal didekripsi, dan data non-NCL di port 12000.
+- `.gitignore`, DocBlock (docstring) di semua modul/kelas/fungsi, 2 tes baru untuk logging.
 
 ### Changed
-- **English**: Improved server architecture documentation
-- **Български**: Подобрена документация за архитектурата на сървъра
-
-- **English**: Updated README.md with detailed component integration
-- **Български**: Обновен README.md с подробна информация за интеграцията на компонентите
-
-### Fixed
-- **English**: Resolved authentication issues with WordPress database
-- **Български**: Решени проблеми с автентикацията към WordPress базата данни
-
-- **English**: Fixed NAT traversal issues in STUN implementation
-- **Български**: Решени проблеми с NAT traversal в STUN имплементацията
-
----
-
-## [0.9.0] - 2025-01-04
-
-### Added
-- **English**: Initial server framework implementation
-- **Български**: Първоначална имплементация на сървърната рамка
-
-- **English**: Basic lobby management system
-- **Български**: Основна система за управление на лобита
-
-### Changed
-- **English**: Improved network packet handling
-- **Български**: Подобрена обработка на мрежовите пакети
-
-### Fixed
-- **English**: Resolved connection stability issues
-- **Български**: Решени проблеми със стабилността на връзките
-
----
-
-## [0.8.0] - 2025-01-03
-
-### Added
-- **English**: Initial authentication system
-- **Български**: Първоначална система за автентикация
-
-- **English**: Basic match coordination system
-- **Български**: Основна система за координация на мачове
-
-### Changed
-- **English**: Improved server logging system
-- **Български**: Подобрена система за логване на сървъра
-
-### Fixed
-- **English**: Resolved memory leaks in network manager
-- **Български**: Решени проблеми с изтичане на памет в мрежовия мениджър
-
----
-
-## [0.7.0] - 2025-01-02
-
-### Added
-- **English**: Initial network infrastructure implementation
-- **Български**: Първоначална имплементация на мрежовата инфраструктура
-
-- **English**: Basic packet decoding system
-- **Български**: Основна система за декодиране на пакети
-
-### Changed
-- **English**: Improved server configuration system
-- **Български**: Подобрена система за конфигурация на сървъра
-
-### Fixed
-- **English**: Resolved DNS resolution issues
-- **Български**: Решени проблеми с DNS резолюцията
-
-
-missing olderer 2024 logs/липсват стари записи от 20240-та...
+- `print()` di server diganti logger agar tercatat di file.
+- Builder push (`_entry_game_push`, `_roomstate_push`, dll.) menggantikan dict yang ditulis ulang di banyak handler. Balasan & push ke PS3 terverifikasi identik byte-per-byte (167 pertukaran RPC).
+- `generate_certificates.py` dipindah ke `tools/`; sertifikat dibuat otomatis saat `--gate-tls` dipakai.
+- `DNS_CONFIG['research_mode']` sekarang benar-benar dibaca oleh DNS server.
+- README & panduan DNS disesuaikan dengan alur yang terverifikasi (port 80 & 12000).

@@ -1,3 +1,16 @@
+"""
+Inspect captured NCL gate frames and test candidate Blowfish keys.
+
+Reads 'packet' events from logs/gate_12000_packets.jsonl, prints the NCL header, MD5 check
+and 8-byte ECB blocks, compares blocks between packets, and tries each candidate key
+(big- and little-endian), flagging plaintexts that look like NCL MessagePack. Useful to
+confirm the key of another region's EBOOT (EU/JP).
+
+    python tools/ncl_inspector.py --key-hex <HEX>
+    python tools/ncl_inspector.py --key-str "<STRING>"
+    python tools/ncl_inspector.py --keys-file keys.txt     # one key per line, 'hex:' prefix for hex
+"""
+
 import argparse
 import hashlib
 import json
@@ -13,7 +26,12 @@ from network.ncl_codec import BlowfishCipher, NCLCodec, ncl_xor, try_extract_inn
 
 
 def probe_extra_md5_modes(wire: bytes, unxored: bytes) -> List[str]:
-    """Check additional slice combinations if standard MD5 modes did not match."""
+    """
+    Try extra MD5 slice combinations when verify_ncl_md5 finds no match.
+
+    Returns:
+        Names of the combinations whose MD5 equals the header MD5.
+    """
     expected = unxored[8:24]
     hits = []
     extra = {
@@ -29,7 +47,13 @@ def probe_extra_md5_modes(wire: bytes, unxored: bytes) -> List[str]:
 
 
 def score_plaintext(pt: bytes) -> dict:
-    """Check whether decrypted bytes look like valid Konami NCL inner payload (MessagePack / ASCII commands)."""
+    """
+    Score a decryption attempt.
+
+    Returns:
+        Dict with ASCII markers found (CMD_, msgid, ...), the decoded MessagePack (or None),
+        the printable ratio, and 'promising' when any of these indicate a correct key.
+    """
     markers = [b'CMD_', b'msgid', b'rqid', b'PES2018', b'SVRLIST', b'URLLIST', b'LOGIN']
     found_markers = [m.decode('ascii') for m in markers if m in pt]
     mp = try_extract_inner_msgpack(pt)
@@ -43,6 +67,7 @@ def score_plaintext(pt: bytes) -> dict:
 
 
 def load_packets(jsonl_path: str) -> List[dict]:
+    """Return the 'packet' events (with full_hex) from a gate JSONL log; [] if the file is missing."""
     packets = []
     if not os.path.exists(jsonl_path):
         return packets
@@ -57,6 +82,13 @@ def load_packets(jsonl_path: str) -> List[dict]:
 
 
 def inspect_packets(jsonl_path: str, candidate_keys: List[tuple]):
+    """
+    Print the frame analysis and key test results.
+
+    Args:
+        jsonl_path: Gate log to read.
+        candidate_keys: [(label, key_bytes), ...] to try against the first packet.
+    """
     packets = load_packets(jsonl_path)
     if not packets:
         print(f"[NCL] No packet entries found in {jsonl_path}")
@@ -122,6 +154,7 @@ def inspect_packets(jsonl_path: str, candidate_keys: List[tuple]):
 
 
 def main():
+    """Parse the command line and run inspect_packets."""
     parser = argparse.ArgumentParser(description="Inspect Konami NCL Gate:12000 packets and test Blowfish keys")
     parser.add_argument('--file', default='logs/gate_12000_packets.jsonl', help="Path to gate_12000_packets.jsonl")
     parser.add_argument('--key-hex', help="Test a candidate Blowfish key given in hex")

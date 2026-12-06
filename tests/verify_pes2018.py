@@ -1,4 +1,15 @@
+"""
+Regression tests for the PES 2018 (PS3) local server.
+
+Run from the repository root:
+    python -m unittest tests.verify_pes2018 -v
+
+The NCL tests replay real PS3 frames captured on the rental LAN and check that the
+replies decode with valid MD5 and the field types the EBOOT.ELF parser expects.
+"""
+
 import json
+import logging
 import os
 import socket
 import struct
@@ -21,18 +32,23 @@ from pes_analyzer import PES2018Stage1Analyzer
 
 
 def build_dns_query(domain: str, qtype: int = 1, tx_id: int = 0x1234) -> bytes:
+    """Build a minimal DNS query packet for domain."""
     header = struct.pack('!HHHHHH', tx_id, 0x0100, 1, 0, 0, 0)
     qname = b''.join(bytes([len(part)]) + part.encode('ascii') for part in domain.split('.')) + b'\x00'
     return header + qname + struct.pack('!HH', qtype, 1)
 
 
 class TestPES2018Server(unittest.TestCase):
+    """End-to-end checks for config, DNS, STUN, HTTP, NCL codec and the RPC dispatcher."""
+
     def test_config_is_pes2018_ps3(self):
+        """Config targets PES 2018 on PS3 with Friendly Match enabled."""
         self.assertEqual(GAME_CONFIG['version'], '2018')
         self.assertEqual(GAME_CONFIG['platform'], 'PS3')
         self.assertTrue(GAME_CONFIG['modes_enabled']['friendly_match'])
 
     def test_dns_intercepts_pes2018_domains(self):
+        """Konami/PES domains resolve to the local server IP."""
         dns = LocalDNS(target_ip='192.168.1.50', research_mode=False)
         for domain in ('pes18-ps3.konamionline.com', 'ntleu.service.konami.net', 'pes18-ps3-gate.cs.konami.net'):
             query = build_dns_query(domain, qtype=1)
@@ -42,6 +58,7 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(socket.inet_ntoa(resp[-4:]), '192.168.1.50')
 
     def test_packet_decoder_tls_and_stun(self):
+        """Decoder recognises a TLS 1.0 ClientHello and a STUN packet."""
         dec = PESPacketDecoder()
         tls_hello = bytes.fromhex('16030100220100001e0303') + b'\x00' * 24
         res = dec.analyze_bytes(tls_hello)
@@ -52,6 +69,7 @@ class TestPES2018Server(unittest.TestCase):
         self.assertEqual(dec.analyze_bytes(stun_req)['type'], 'STUN')
 
     def test_ps3_real_stun_binding_response(self):
+        """A real PS3 STUN request gets a 0x0101 reply with both mapped-address attributes."""
         ps3_stun = bytes.fromhex("0001000c2112a442c17c7f0a6fcca9027c279e14f00000080573000000000002")
         resp = STUNServer.build_binding_response(ps3_stun, ('192.168.1.130', 3658))
         self.assertEqual(len(resp), 44)
@@ -64,6 +82,7 @@ class TestPES2018Server(unittest.TestCase):
         self.assertEqual(socket.inet_ntoa(resp[-4:]), '192.168.1.130')
 
     def test_friendly_match_and_lobby(self):
+        """A 1v1 lobby rejects a third player and a friendly match can start."""
         lm = LobbyManager()
         lobby = lm.create_lobby('room1', 'G442 Friendly', mode='friendly', max_players=2)
         self.assertTrue(lobby.add_player('ps3_unit_1'))
@@ -75,6 +94,7 @@ class TestPES2018Server(unittest.TestCase):
         self.assertTrue(mm.start_match(mid))
 
     def test_sqlite_profile_store(self):
+        """Profiles are saved, counted and exported to a backup file."""
         with tempfile.TemporaryDirectory() as tmp:
             db_path = os.path.join(tmp, 'rental.db')
             store = PlayerProfileStore(db_path=db_path)
@@ -85,6 +105,7 @@ class TestPES2018Server(unittest.TestCase):
             self.assertTrue(os.path.exists(backup_file))
 
     def test_http_server_endpoints(self):
+        """Admin API, legacy lobby API, NTL GateInfo.php and VT088 info endpoints."""
         from core.server import PES2018ServerState, make_handler
         import io
 
@@ -94,6 +115,7 @@ class TestPES2018Server(unittest.TestCase):
             handler_cls = make_handler(state)
 
             def call_handler(method: str, path: str, body_dict=None, raw_body: bytes = None, content_type='application/json'):
+                """Run one request through the handler in-process; returns (status, json_or_text)."""
                 if raw_body is not None:
                     body_bytes = raw_body
                 elif body_dict is not None:
@@ -108,14 +130,20 @@ class TestPES2018Server(unittest.TestCase):
                 ).encode('utf-8') + body_bytes
 
                 class FakeSocket:
+                    """In-memory socket: requests are read from data, responses collected in _wfile."""
+
                     def __init__(self, data):
+                        """Wrap the raw request bytes."""
                         self._rfile = io.BytesIO(data)
                         self._wfile = io.BytesIO()
                     def makefile(self, mode, *args, **kwargs):
+                        """Return the read or write buffer, like socket.makefile."""
                         return self._rfile if 'r' in mode else self._wfile
                     def sendall(self, data):
+                        """Collect response bytes."""
                         self._wfile.write(data)
                     def close(self):
+                        """Nothing to release."""
                         pass
 
                 fsock = FakeSocket(raw_req)
@@ -169,6 +197,7 @@ class TestPES2018Server(unittest.TestCase):
             self.assertIn('G442 Playstation', info_text)
 
     def test_analyzer_report_generation(self):
+        """The Stage 1 analyzer writes a report even with empty logs."""
         with tempfile.TemporaryDirectory() as tmp:
             analyzer = PES2018Stage1Analyzer(log_dir=tmp)
             out = os.path.join(tmp, 'report.txt')
@@ -177,6 +206,7 @@ class TestPES2018Server(unittest.TestCase):
             self.assertTrue(os.path.exists(out))
 
     def test_blowfish_schneier_vectors(self):
+        """Blowfish matches Schneier's published test vectors."""
         bf0 = BlowfishCipher(bytes.fromhex('0000000000000000'))
         ct0 = bf0.encrypt_ecb(bytes.fromhex('0000000000000000'))
         self.assertEqual(ct0.hex(), '4ef997456198dd78')
@@ -188,6 +218,7 @@ class TestPES2018Server(unittest.TestCase):
         self.assertEqual(bf1.decrypt_ecb(ct1), bytes.fromhex('ffffffffffffffff'))
 
     def test_ncl_codec_and_real_ps3_gate_packet(self):
+        """A real PS3 gate frame decrypts to CMD_GET_SVRLIST and replies round-trip."""
         real_ps3_hex = (
             "5bff2ee45b9f2e65862a258c2e572323f5b24fdfac427303"
             "214b2ac45d8523c3adef0d0e3eb0f485118e8f13a3b9d1d5"
@@ -241,6 +272,7 @@ class TestPES2018Server(unittest.TestCase):
         self.assertIn('192.168.1.10', roundtrip['msgpack']['svrlist'][0])
 
     def test_real_ps3_captured_handshake_and_online_flow(self):
+        """Replay real PS3 frames, then a two-console room/lobby flow and the HTTP WEB_API."""
         from core.gate_server import PES2018GateServer
 
         captured_frames = [
@@ -502,6 +534,38 @@ class TestPES2018Server(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+
+    def test_unhandled_rpc_is_logged_with_error_code(self):
+        """Unknown msgids still get NOERR but are logged as NCL-001; verified simple commands are not."""
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = PES2018NCLDispatcher(profiles=PlayerProfileStore(os.path.join(tmp, 'p.db')))
+            with self.assertLogs('PES2018_NCL', level='WARNING') as captured:
+                resp = dispatcher.handle_rpc({'msgid': 'CMD_SOMETHING_NEW', 'rqid': 9}, client_ip='192.168.1.106')
+                dispatcher.handle_rpc({'msgid': 'CMD_SEND_HEARTBEAT', 'rqid': 10}, client_ip='192.168.1.106')
+            self.assertEqual(resp['result'], 'NOERR')
+            self.assertEqual(len(captured.records), 1)
+            record = captured.records[0]
+            self.assertEqual(record.error_code, 'NCL-001')
+            self.assertIn('CMD_SOMETHING_NEW', record.getMessage())
+            self.assertTrue(record.pathname.endswith('ncl_rpc_handlers.py'))
+            self.assertEqual(record.funcName, 'handle_rpc')
+
+    def test_log_format_records_code_and_location(self):
+        """setup_logging's filter adds the error code and 'file:line func()' location."""
+        from config.logging_setup import LOG_FORMAT, _ContextFilter, log_error
+
+        log = logging.getLogger('PES2018_TEST_FORMAT')
+        with self.assertLogs(log, level='WARNING') as captured:
+            log_error(log, 'DNS-001', "bad packet from %s", '1.2.3.4', level=logging.WARNING)
+        record = captured.records[0]
+        _ContextFilter().filter(record)
+        line = logging.Formatter(LOG_FORMAT).format(record)
+        self.assertIn('[DNS-001]', line)
+        self.assertIn('tests/verify_pes2018.py:', line)
+        self.assertIn('test_log_format_records_code_and_location()', line)
 
 
 if __name__ == '__main__':

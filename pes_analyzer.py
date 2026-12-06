@@ -1,5 +1,13 @@
+"""
+Stage 1 research tool (Tahap 1: Riset).
+
+  python pes_analyzer.py --probe    listen on RESEARCH_PROBE_PORTS and record what the PS3 sends
+  python pes_analyzer.py            write connection_analysis.txt from the recorded logs
+"""
+
 import argparse
 import json
+import logging
 import os
 import socket
 import threading
@@ -7,7 +15,10 @@ from collections import defaultdict
 from datetime import datetime
 
 from config.config import RESEARCH_PROBE_PORTS
+from config.logging_setup import log_error, setup_logging
 from network.packet_decoder import PESPacketDecoder
+
+logger = logging.getLogger('PES2018_PROBE')
 
 
 class PES2018Stage1Analyzer:
@@ -18,6 +29,10 @@ class PES2018Stage1Analyzer:
     """
 
     def __init__(self, log_dir='logs'):
+        """
+        Args:
+            log_dir: Directory holding dns_discovery.jsonl and traffic_research.jsonl.
+        """
         self.log_dir = log_dir
         os.makedirs(self.log_dir, exist_ok=True)
         self.dns_log = os.path.join(self.log_dir, 'dns_discovery.jsonl')
@@ -28,6 +43,7 @@ class PES2018Stage1Analyzer:
         self.sockets = []
 
     def _record_traffic(self, proto: str, port: int, client_ip: str, data: bytes):
+        """Classify one payload and append it to traffic_research.jsonl."""
         info = self.decoder.analyze_bytes(data)
         entry = {
             'timestamp': datetime.now().isoformat(),
@@ -45,10 +61,11 @@ class PES2018Stage1Analyzer:
         with self.lock:
             with open(self.traffic_log, 'a', encoding='utf-8') as f:
                 f.write(json.dumps(entry) + '\n')
-        print(f"[PROBE {proto}:{port}] {client_ip} -> {info['type']} ({info['size']}B)"
-              + (f" SNI={info['sni']}" if info['sni'] else ""))
+        logger.info("[PROBE %s:%s] %s -> %s (%sB)%s", proto, port, client_ip, info['type'], info['size'],
+                    f" SNI={info['sni']}" if info['sni'] else "")
 
     def _tcp_listener(self, port: int):
+        """Accept TCP connections on port and record the first 4 KB each client sends."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -56,7 +73,7 @@ class PES2018Stage1Analyzer:
             sock.listen(16)
             sock.settimeout(1.0)
             self.sockets.append(sock)
-            print(f"[PROBE] Listening TCP :{port}")
+            logger.info("[PROBE] Listening TCP :%s", port)
             while self.running:
                 try:
                     client, addr = sock.accept()
@@ -66,20 +83,22 @@ class PES2018Stage1Analyzer:
                     client.settimeout(2.0)
                     data = client.recv(4096)
                     self._record_traffic('TCP', port, addr[0], data)
-                except Exception:
-                    pass
+                except Exception as e:
+                    log_error(logger, 'PROBE-002', "TCP :%s read from %s failed: %s", port, addr[0], e,
+                              level=logging.WARNING)
                 finally:
                     client.close()
         except OSError as e:
-            print(f"[PROBE] Skip TCP :{port} ({e})")
+            log_error(logger, 'PROBE-001', "Skip TCP :%s (%s)", port, e, level=logging.WARNING)
 
     def _udp_listener(self, port: int):
+        """Record every UDP datagram received on port."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             sock.bind(('0.0.0.0', port))
             sock.settimeout(1.0)
             self.sockets.append(sock)
-            print(f"[PROBE] Listening UDP :{port}")
+            logger.info("[PROBE] Listening UDP :%s", port)
             while self.running:
                 try:
                     data, addr = sock.recvfrom(4096)
@@ -89,9 +108,16 @@ class PES2018Stage1Analyzer:
                 except OSError:
                     break
         except OSError as e:
-            print(f"[PROBE] Skip UDP :{port} ({e})")
+            log_error(logger, 'PROBE-001', "Skip UDP :%s (%s)", port, e, level=logging.WARNING)
 
     def start_probe(self, tcp_ports=None, udp_ports=None):
+        """
+        Open all probe ports and block until Ctrl+C, then write the report.
+
+        Args:
+            tcp_ports: TCP ports (default RESEARCH_PROBE_PORTS['tcp']).
+            udp_ports: UDP ports (default RESEARCH_PROBE_PORTS['udp']).
+        """
         tcp_ports = tcp_ports or RESEARCH_PROBE_PORTS['tcp']
         udp_ports = udp_ports or RESEARCH_PROBE_PORTS['udp']
         self.running = True
@@ -105,7 +131,7 @@ class PES2018Stage1Analyzer:
             t.start()
             threads.append(t)
 
-        print("PES 2018 (PS3) Stage 1 Traffic Probe running. Press Ctrl+C to stop and generate report.")
+        logger.info("PES 2018 (PS3) Stage 1 Traffic Probe running. Press Ctrl+C to stop and generate report.")
         try:
             while self.running:
                 threading.Event().wait(0.5)
@@ -114,6 +140,7 @@ class PES2018Stage1Analyzer:
             self.generate_report()
 
     def stop_probe(self):
+        """Stop all listeners and close their sockets."""
         self.running = False
         for s in self.sockets:
             try:
@@ -123,6 +150,15 @@ class PES2018Stage1Analyzer:
         self.sockets.clear()
 
     def generate_report(self, output_file='connection_analysis.txt'):
+        """
+        Summarise discovered domains, ports/protocols, TLS versions and SNI names.
+
+        Args:
+            output_file: Where the text report is written.
+
+        Returns:
+            The report text (also printed).
+        """
         domains = defaultdict(set)
         if os.path.exists(self.dns_log):
             with open(self.dns_log, 'r', encoding='utf-8') as f:
@@ -187,6 +223,7 @@ if __name__ == "__main__":
     parser.add_argument('--analyze', action='store_true', help="Generate connection_analysis.txt from logs")
     args = parser.parse_args()
 
+    setup_logging()
     analyzer = PES2018Stage1Analyzer()
     if args.probe:
         analyzer.start_probe()

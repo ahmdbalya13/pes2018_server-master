@@ -1,3 +1,8 @@
+"""
+Lightweight classifier for raw packets seen by the gate server and the Stage 1 probe:
+HTTP, TLS ClientHello (with version and SNI), STUN, and known ASCII signatures.
+"""
+
 import binascii
 import json
 from datetime import datetime
@@ -13,7 +18,15 @@ TLS_VERSIONS = {
 
 
 def extract_tls_sni(data: bytes):
-    """Extract SNI hostname from a TLS ClientHello if present."""
+    """
+    Extract the SNI hostname from a TLS ClientHello.
+
+    Args:
+        data: Start of a TCP stream.
+
+    Returns:
+        The server name, or None if data is not a ClientHello or has no SNI extension.
+    """
     try:
         if len(data) < 43 or data[0] != 0x16 or data[5] != 0x01:
             return None
@@ -49,7 +62,10 @@ def extract_tls_sni(data: bytes):
 
 
 class PESPacketDecoder:
+    """Classify raw payloads (HTTP / TLS / STUN / Konami signatures) for logging."""
+
     def __init__(self):
+        """Set up the ASCII signatures searched for (case-insensitive)."""
         self.known_patterns = {
             b'PS3': 'PS3 Client Signature',
             b'PES2018': 'PES 2018 Signature',
@@ -63,12 +79,23 @@ class PESPacketDecoder:
         }
 
     def decode_hex(self, hex_string: str):
+        """Convert a hex string (spaces allowed) to bytes; returns None if it is not valid hex."""
         try:
             return binascii.unhexlify(hex_string.replace(' ', '').strip())
         except Exception:
             return None
 
     def analyze_bytes(self, decoded: bytes) -> dict:
+        """
+        Classify a payload.
+
+        Args:
+            decoded: Raw bytes.
+
+        Returns:
+            Dict with timestamp, size, type, tls_version, sni, patterns_found and hex_preview
+            (first 64 bytes). type stays 'Unknown' when nothing matches.
+        """
         results = {
             'timestamp': datetime.now().isoformat(),
             'size': len(decoded),
@@ -112,15 +139,11 @@ class PESPacketDecoder:
         return results
 
     def analyze_packet(self, payload_hex: str):
+        """Hex-string variant of analyze_bytes; returns 'Invalid hex data' for bad input."""
         decoded = self.decode_hex(payload_hex)
         if not decoded:
             return "Invalid hex data"
         return self.analyze_bytes(decoded)
-
-    def save_analysis(self, results, filename='packet_analysis.json'):
-        with open(filename, 'a', encoding='utf-8') as f:
-            json.dump(results, f, indent=2)
-            f.write('\n')
 
 
 if __name__ == "__main__":

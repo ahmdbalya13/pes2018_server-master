@@ -25,10 +25,16 @@ if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
 from config.config import NCL_CONFIG
-from network.ncl_codec import NCLCodec, NCL_HEADER_SIZE, ncl_xor
+from network.ncl_codec import NCL_HEADER_SIZE, NCL_VALID_FLAGS, NCLCodec, ncl_xor
 
 
 def _parse_dns_name(payload: bytes, offset: int) -> Tuple[str, int]:
+    """
+    Read a (possibly compressed) DNS name.
+
+    Returns:
+        (name, offset right after the name in the original position).
+    """
     labels: List[str] = []
     jumped = False
     orig_next = offset
@@ -59,6 +65,7 @@ def _parse_dns_name(payload: bytes, offset: int) -> Tuple[str, int]:
 
 
 def _decode_dns(payload: bytes) -> Optional[Dict]:
+    """Decode a DNS packet into {txid, is_resp, questions, answers}; None if too short."""
     if len(payload) < 12:
         return None
     txid, flags, qdcount, ancount, _, _ = struct.unpack('!HHHHHH', payload[:12])
@@ -96,6 +103,12 @@ def _decode_dns(payload: bytes) -> Optional[Dict]:
 
 
 def _iter_pcap_packets(pcap_path: str):
+    """
+    Yield (index, timestamp, linktype, raw_packet) from a classic .pcap file.
+
+    Raises:
+        ValueError: If the file is not a classic pcap (convert .pcapng first).
+    """
     with open(pcap_path, 'rb') as f:
         data = f.read()
     if len(data) < 24:
@@ -121,6 +134,12 @@ def _iter_pcap_packets(pcap_path: str):
 
 
 def _extract_ip_l4(linktype: int, pkt: bytes) -> Optional[Tuple[int, str, str, bytes]]:
+    """
+    Strip the link layer (Ethernet, Linux SLL, SLL2) and the IPv4 header.
+
+    Returns:
+        (ip_protocol, src_ip, dst_ip, l4_bytes), or None for non-IPv4 packets.
+    """
     if linktype == 1 and len(pkt) >= 14:  # Ethernet
         eth_type = struct.unpack('!H', pkt[12:14])[0]
         if eth_type != 0x0800:
@@ -149,6 +168,10 @@ def _extract_ip_l4(linktype: int, pkt: bytes) -> Optional[Tuple[int, str, str, b
 
 
 def analyze_pcap(pcap_path: str):
+    """
+    Print endpoints, DNS queries/answers, STUN packets, HTTP requests and decrypted NCL
+    RPCs found in a pcap file.
+    """
     bf_hex = NCL_CONFIG.get('blowfish_key_hex')
     codec = NCLCodec(
         blowfish_key=bytes.fromhex(bf_hex) if bf_hex else None,
@@ -233,7 +256,7 @@ def analyze_pcap(pcap_path: str):
             while pos + NCL_HEADER_SIZE <= len(data):
                 unx = ncl_xor(data[pos:pos + 8])
                 flags, plen, _seq = struct.unpack('>HHI', unx)
-                if flags in (0x0060, 0x0000, 0x0020, 0x0040) and pos + NCL_HEADER_SIZE + plen <= len(data):
+                if flags in NCL_VALID_FLAGS and pos + NCL_HEADER_SIZE + plen <= len(data):
                     frame = data[pos:pos + NCL_HEADER_SIZE + plen]
                     pos += NCL_HEADER_SIZE + plen
                     found_app = True

@@ -6,8 +6,9 @@ Panduan ini ditujukan untuk karyawan rental saat melakukan uji coba atau mengope
 
 ## 1. Persiapan di PC Server
 1. Pastikan PC Server dan PS3 terhubung ke **router/switch LAN yang sama**.
-2. Catat IP LAN PC Server (contoh: `192.168.1.10`). IP ini juga tampil di terminal saat `network/dns_server.py` dijalankan.
-3. Pastikan firewall Windows mengizinkan port **UDP 53**, **UDP 3478/5740**, dan **TCP 5739 / 50137**.
+2. Catat IP LAN PC Server (contoh: `192.168.1.10`). IP ini juga tampil di terminal saat `core/server.py` dijalankan.
+3. Pastikan firewall mengizinkan port **UDP 53** (DNS), **UDP 3478** (STUN), **TCP 80** (HTTP NTL), **TCP 12000** (Gate NCL), dan **TCP 5739** (status admin).
+4. Di router, pasang **DHCP reservation** untuk setiap PS3 agar IP-nya tetap (identitas pemain di server diambil dari IP).
 
 ---
 

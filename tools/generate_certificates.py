@@ -1,9 +1,24 @@
+"""
+Generate a self-signed TLS certificate for the optional `core/server.py --gate-tls` mode.
+
+    python tools/generate_certificates.py      # writes certs/server.crt and certs/server.key
+
+The key is created locally and must never be committed (certs/ is in .gitignore).
+Requires pyOpenSSL.
+"""
+
 from pathlib import Path
+
 from OpenSSL import crypto
 
 
 def generate_certificates(cert_dir: Path):
-    """Generate self-signed RSA 2048 cert with SANs for PES 2018 PS3 Konami domains."""
+    """
+    Generate a self-signed RSA-2048 certificate (valid 3 years) with SANs for the Konami domains.
+
+    Args:
+        cert_dir: Output directory; server.crt and server.key are (over)written there.
+    """
     key = crypto.PKey()
     key.generate_key(crypto.TYPE_RSA, 2048)
 

@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 NCL_XOR_MASK = b'\x5b\x9f\x2e\x64'
 NCL_HEADER_SIZE = 24
 NCL_INNER_HEADER_SIZE = 9  # struct '>IIB': (uncompressed_len, body_len, is_zlib_compressed)
+NCL_VALID_FLAGS = (0x0060, 0x0000, 0x0020, 0x0040)  # outer-header flag values seen from PS3
 
 
 # ---------------------------------------------------------------------------
@@ -31,6 +32,18 @@ def ncl_xor(data: bytes, mask: bytes = NCL_XOR_MASK) -> bytes:
 # ---------------------------------------------------------------------------
 
 def _arctan_inv(x: int, scale: int) -> int:
+    """
+    Compute arctan(1/x) * scale with integer arithmetic (Taylor series).
+
+    Used by Machin's formula to derive the hex digits of pi for the Blowfish tables.
+
+    Args:
+        x: Denominator of the arctan argument (5 or 239 for Machin's formula).
+        scale: Fixed-point scale factor (a power of 16).
+
+    Returns:
+        floor(arctan(1/x) * scale), accurate to a few units in the last place.
+    """
     x2 = x * x
     term = scale // x
     total = term
@@ -47,7 +60,15 @@ def _arctan_inv(x: int, scale: int) -> int:
 
 
 def _generate_blowfish_pi_tables() -> Tuple[List[int], List[List[int]]]:
-    """Generate exact initial P-array (18) and S-boxes (4x256) from fractional hex digits of pi."""
+    """
+    Generate the standard Blowfish initial P-array (18 words) and S-boxes (4 x 256 words).
+
+    Schneier's tables are the fractional hex digits of pi, so they are computed here
+    instead of being pasted as ~1000 literal constants.
+
+    Returns:
+        (p_init, s_init) where p_init is a list of 18 ints and s_init is 4 lists of 256 ints.
+    """
     total_words = 18 + 4 * 256  # 1042 32-bit words = 4168 bytes = 8336 hex digits
     hex_digits = total_words * 8
     guard = 24
@@ -69,9 +90,21 @@ class BlowfishCipher:
     """
     Pure-Python Blowfish ECB implementation supporting both standard big-endian ('>II')
     and 32-bit word little-endian ('<II') block packing.
+
+    PES 2018 PS3 uses big-endian with the static 56-byte key from NCL_CONFIG.
     """
 
     def __init__(self, key: bytes, endian: str = 'big'):
+        """
+        Run the Blowfish key schedule.
+
+        Args:
+            key: Raw key bytes, 1 to 72 bytes long.
+            endian: 'big' ('>II', standard) or 'little' ('<II') block word order.
+
+        Raises:
+            ValueError: If the key is empty or longer than 72 bytes.
+        """
         if not key or len(key) > 72:
             raise ValueError("Blowfish key must be between 1 and 72 bytes")
         self.endian = endian
@@ -102,12 +135,14 @@ class BlowfishCipher:
                 box[i + 1] = r_val
 
     def _f(self, x: int) -> int:
+        """Blowfish round function F: ((S0[a] + S1[b]) ^ S2[c]) + S3[d] mod 2^32."""
         s0, s1, s2, s3 = self.S
         h = (s0[(x >> 24) & 0xFF] + s1[(x >> 16) & 0xFF]) & 0xFFFFFFFF
         h ^= s2[(x >> 8) & 0xFF]
         return (h + s3[x & 0xFF]) & 0xFFFFFFFF
 
     def _encrypt_lr(self, l_val: int, r_val: int) -> Tuple[int, int]:
+        """Encrypt one 64-bit block given as two 32-bit halves (16 Feistel rounds)."""
         p = self.P
         for i in range(16):
             l_val ^= p[i]
@@ -119,6 +154,7 @@ class BlowfishCipher:
         return l_val, r_val
 
     def _decrypt_lr(self, l_val: int, r_val: int) -> Tuple[int, int]:
+        """Decrypt one 64-bit block given as two 32-bit halves (P-array applied in reverse)."""
         p = self.P
         for i in range(17, 1, -1):
             l_val ^= p[i]
@@ -130,6 +166,15 @@ class BlowfishCipher:
         return l_val, r_val
 
     def encrypt_ecb(self, data: bytes) -> bytes:
+        """
+        Encrypt data in ECB mode.
+
+        Args:
+            data: Plaintext; zero-padded to a multiple of 8 bytes if needed.
+
+        Returns:
+            Ciphertext with the same (padded) length.
+        """
         if len(data) % 8 != 0:
             pad_len = 8 - (len(data) % 8)
             data = data + (b'\x00' * pad_len)
@@ -142,6 +187,18 @@ class BlowfishCipher:
         return bytes(out)
 
     def decrypt_ecb(self, data: bytes) -> bytes:
+        """
+        Decrypt data in ECB mode.
+
+        Args:
+            data: Ciphertext whose length is a multiple of 8 bytes.
+
+        Returns:
+            Plaintext (any zero padding is kept).
+
+        Raises:
+            ValueError: If the length is not a multiple of 8.
+        """
         if len(data) % 8 != 0:
             raise ValueError("Ciphertext length must be a multiple of 8 bytes")
         out = bytearray(len(data))
@@ -158,7 +215,22 @@ class BlowfishCipher:
 # ---------------------------------------------------------------------------
 
 def msgpack_decode_one(buf: bytes, pos: int = 0) -> Tuple[Any, int]:
-    """Decode one MessagePack value from buf starting at pos. Returns (value, next_pos)."""
+    """
+    Decode one MessagePack value.
+
+    Supports the subset PES 2018 PS3 sends: nil/bool, fixint/int/uint 8-64,
+    fixstr/str8/str16, bin8/bin16, fixarray/array16 and fixmap/map16.
+
+    Args:
+        buf: Buffer containing MessagePack data.
+        pos: Offset of the value to decode.
+
+    Returns:
+        (value, next_pos) where next_pos is the offset right after the value.
+
+    Raises:
+        ValueError: On truncated data or an unsupported type tag.
+    """
     if pos >= len(buf):
         raise ValueError("Unexpected end of MessagePack buffer")
     b = buf[pos]
@@ -259,7 +331,21 @@ def msgpack_decode_one(buf: bytes, pos: int = 0) -> Tuple[Any, int]:
 
 
 def msgpack_encode(obj: Any) -> bytes:
-    """Encode basic Python types (dict, list, str, int, bool, None, bytes) to MessagePack."""
+    """
+    Encode basic Python types to MessagePack in the old (v4 "raw") dialect the PS3 expects.
+
+    str and bytes are both written as raw (0xA0..0xBF / 0xDA / 0xDB); str8 (0xD9) and
+    bin (0xC4..0xC6) are never emitted because the PES 2018 EBOOT parser predates them.
+
+    Args:
+        obj: dict, list/tuple, str, bytes/bytearray, int, bool or None (nested freely).
+
+    Returns:
+        The encoded bytes.
+
+    Raises:
+        TypeError: For any other type.
+    """
     if obj is None:
         return b'\xC0'
     if obj is False:
@@ -352,6 +438,17 @@ def verify_ncl_md5(wire_frame: bytes, unxored_frame: bytes) -> Tuple[bool, Optio
 
 
 def compute_ncl_md5(header8: bytes, ciphertext: bytes, mode: str = 'header8_plus_cipher') -> bytes:
+    """
+    Compute the 16-byte MD5 stored at outer-header offset 8..24.
+
+    Args:
+        header8: The first 8 unXORed header bytes (flags, payload_len, seq).
+        ciphertext: The Blowfish-encrypted payload.
+        mode: One of the modes tried by verify_ncl_md5; PES 2018 uses 'header8_plus_cipher'.
+
+    Returns:
+        The MD5 digest.
+    """
     if mode == 'zeroed_md5_full':
         return hashlib.md5(header8 + (b'\x00' * 16) + ciphertext).digest()
     if mode == 'cipher_only':
@@ -444,7 +541,17 @@ def try_extract_inner_msgpack(plaintext: bytes) -> Optional[Tuple[int, Any]]:
 
 
 class NCLCodec:
+    """
+    Encode/decode complete Konami NCL wire frames (XOR + 24-byte header + MD5 + Blowfish + inner payload).
+    """
+
     def __init__(self, blowfish_key: Optional[bytes] = None, endian: str = 'big', md5_mode: str = 'header8_plus_cipher'):
+        """
+        Args:
+            blowfish_key: Static Blowfish key; None leaves payloads unencrypted (inspection only).
+            endian: Blowfish block word order, 'big' for PES 2018 PS3.
+            md5_mode: MD5 slice used when encoding frames (see compute_ncl_md5).
+        """
         self.blowfish_key = blowfish_key
         self.endian = endian
         self.md5_mode = md5_mode
@@ -452,13 +559,33 @@ class NCLCodec:
 
     @staticmethod
     def is_ncl_wire_frame(data: bytes) -> bool:
+        """
+        Return True if data is exactly one complete NCL frame.
+
+        Args:
+            data: Raw bytes as received from TCP.
+        """
         if len(data) < NCL_HEADER_SIZE:
             return False
         unx = ncl_xor(data[:8])
         flags, payload_len, _seq = struct.unpack('>HHI', unx)
-        return flags in (0x0060, 0x0000, 0x0020, 0x0040) and (NCL_HEADER_SIZE + payload_len == len(data))
+        return flags in NCL_VALID_FLAGS and (NCL_HEADER_SIZE + payload_len == len(data))
 
     def decode_frame(self, wire_data: bytes) -> Dict[str, Any]:
+        """
+        Decode one wire frame into a diagnostic dict.
+
+        Args:
+            wire_data: One complete NCL frame as received from TCP (still XORed).
+
+        Returns:
+            Dict with header fields (flags_hex, payload_len, seq, header_md5_hex, md5_valid,
+            md5_mode), ciphertext_hex, blocks_8b, and - when a key is set - decrypted_hex,
+            inner_offset and msgpack (the decoded RPC map, or None if it did not parse).
+
+        Raises:
+            ValueError: If the frame is shorter than the 24-byte header.
+        """
         if len(wire_data) < NCL_HEADER_SIZE:
             raise ValueError(f"Frame too short ({len(wire_data)}B < 24B)")
 
@@ -493,6 +620,17 @@ class NCLCodec:
         return result
 
     def encode_frame(self, inner_payload: bytes, seq: int = 1, flags: int = 0x0060) -> bytes:
+        """
+        Wrap an inner payload into a complete wire frame.
+
+        Args:
+            inner_payload: 9-byte inner header + MessagePack body (see pack_ncl_inner_payload).
+            seq: Sequence number for the outer header (replies echo the request seq).
+            flags: Outer-header flags.
+
+        Returns:
+            Wire bytes ready to send (encrypted, MD5-signed and XORed).
+        """
         if self.cipher:
             ciphertext = self.cipher.encrypt_ecb(inner_payload)
         else:
@@ -512,10 +650,21 @@ class NCLCodec:
         compress: Optional[bool] = None,
     ) -> bytes:
         """
-        Serialize a MessagePack RPC dict (with nested structs as raw blobs) + 9-byte NCL header + Blowfish/XOR.
-        Auto-compresses MENU/room frames > 800B (matching community server behavior for 2-player
-        CMD_REQWATCHL_ROOMPLAYERLIST_NTL -> ~608B and KeyExchangeEncryptionKey CMD_GET_SERVER_ENV -> ~296B),
-        while keeping GATE bootstrap commands uncompressed.
+        Serialize an RPC dict into a complete wire frame.
+
+        Nested dicts become raw MessagePack blobs (see msgpack_encode_ncl_rpc). Bodies over
+        800 bytes are zlib-compressed (matching the community server for 2-player
+        CMD_REQWATCHL_ROOMPLAYERLIST_NTL -> ~608B and in-room CMD_GET_SERVER_ENV -> ~296B),
+        except the GATE bootstrap replies, which the PS3 expects uncompressed.
+
+        Args:
+            rpc_obj: Top-level RPC map (must contain 'msgid').
+            seq: Outer-header sequence number.
+            flags: Outer-header flags.
+            compress: Force compression on/off; None applies the rule above.
+
+        Returns:
+            Wire bytes ready to send.
         """
         mp_bytes = msgpack_encode_ncl_rpc(rpc_obj)
         if compress is None:

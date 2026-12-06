@@ -1,8 +1,23 @@
+"""
+Central configuration for the PES 2018 (PS3) local rental server - G442 Playstation.
+
+Every runtime module reads its ports, IPs and keys from here, so the LAN setup
+(server IP, upstream DNS, SQLite path) only has to be changed in one place.
+"""
+
 import socket
 
 
 def get_local_lan_ip() -> str:
-    """Detect the PC's local LAN IP address for PS3 DNS redirection."""
+    """
+    Detect this PC's LAN IPv4 address (the address PS3 consoles should reach).
+
+    Opens a UDP socket "towards" a public IP without sending any packet, then reads
+    the local address the OS picked for that route.
+
+    Returns:
+        The LAN IP (e.g. '192.168.1.10'), or '127.0.0.1' when no route exists.
+    """
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("8.8.8.8", 80))
@@ -11,14 +26,13 @@ def get_local_lan_ip() -> str:
         return "127.0.0.1"
 
 
-# Proposal: PES 2018 (PS3) Local Rental Server - G442 Playstation
+# Game identity and phased rollout (Proposal Section 5).
 GAME_CONFIG = {
     'title': 'Pro Evolution Soccer 2018',
     'version': '2018',
     'platform': 'PS3',
     'rental_name': 'G442 Playstation',
     'supported_versions': ['2018'],
-    # Phased rollout per Proposal Section 5
     'modes_enabled': {
         'friendly_match': True,   # Tahap 2 target utama (PvP custom 1v1 antar-PS3)
         'quick_match': True,      # Tahap berikutnya
@@ -28,7 +42,8 @@ GAME_CONFIG = {
     },
 }
 
-# Known and discovered PES 2018 (PS3) / Konami domains to intercept & log
+# PES 2018 (PS3) / Konami domains answered with the local server IP by network/dns_server.py.
+# Subdomains match too (e.g. 'konami.net' also covers 'ntl.service.konami.net').
 PES2018_DOMAINS = [
     'pes18-ps3us-stun.cs.konami.net',
     'pes18-ps3us-gate.cs.konami.net',
@@ -56,64 +71,31 @@ DNS_CONFIG = {
     # IP Ubuntu Server G442 Playstation di jaringan LAN (ubah ke None untuk auto-detect)
     'target_ip': '192.168.1.10',
     'upstream_dns': '8.8.8.8',
-    'research_mode': True,  # Stage 1: log all DNS queries from PS3
+    'research_mode': True,  # Tahap 1: catat semua query DNS PS3 ke logs/dns_discovery.jsonl
 }
 
-# Server Configuration
+# Ports actually served by core/server.py (verified PS3 flow: DNS -> STUN -> HTTP 80 -> TCP 12000).
 SERVER_CONFIG = {
     'host': '0.0.0.0',
-    'port': 5739,               # Main HTTP API / Lobby TCP port
-    'gate_tcp_port': 12000,     # Discovered PES 2018 PS3 Gate TCP port (pes18-ps3us-gate.cs.konami.net:12000)
-    'auth_port': 50137,         # PS3-compatible TLS/Auth port
-    'http_port': 80,            # Konami NTL HTTP port (/ntl/api/GateInfo.php)
-    'https_port': 443,          # Stage 1 HTTPS probe/mock
-    'stun_port': 3478,          # Standard STUN port
-    'pes_stun_port': 5740,      # Konami STUN/Gate port
-    'game_port': 5743,          # Match coordination port
-    'udp_port1': 5730,          # PES PS3 default UDP port
-    'udp_port2': 5731,          # PES PS3 secondary UDP port
-    'p2p_udp_port': 3658,       # PS3 P2P / PSN UDP port
-    'max_players': 2,           # Friendly Match 1v1 default (up to 22 for 11v11)
-    'max_players_per_team': 11,
-    'secret_key': 'g442-pes2018-ps3-local-server',
-    'positions': [
-        'GK', 'LB', 'CB1', 'CB2', 'RB',
-        'LM', 'CM1', 'CM2', 'RM',
-        'CF1', 'CF2'
-    ],
+    'port': 5739,               # Admin/legacy HTTP API (/api/admin/status, /api/profile, ...)
+    'gate_tcp_port': 12000,     # Konami NCL Gate/Account/Menu (pes18-ps3us-gate.cs.konami.net:12000)
+    'http_port': 80,            # Konami NTL HTTP (/ntl/api/GateInfo.php, /VT088-U1/...)
+    'stun_port': 3478,          # STUN Binding (pes18-ps3us-stun.cs.konami.net)
 }
 
-# Network Configuration (PS3 uses TLS 1.0 - 1.2, not TLS 1.3)
-NETWORK_CONFIG = {
-    'buffer_size': 4096,
-    'ssl': {
-        'enabled': True,
-        'certfile': 'certs/server.crt',
-        'keyfile': 'certs/server.key',
-        'min_tls': 'TLSv1',
-        'max_tls': 'TLSv1_2',
-    },
-    'stun_servers': [
-        {'host': '0.0.0.0', 'port': 3478},
-        {'host': '0.0.0.0', 'port': 5740},
-    ],
-    'dns_servers': ['8.8.8.8', '8.8.4.4'],
-}
-
-# Local SQLite Database Configuration (no WordPress/MySQL or PSN credentials)
+# Local SQLite store: rental account name, formation and lineup only.
+# PSN passwords, PSN e-mail and card data are never stored.
 DATABASE_CONFIG = {
-    'engine': 'sqlite',
     'sqlite_path': 'data/pes2018_rental.db',
-    'store_psn_credentials': False,
 }
 
-# Stage 1 & 2 Traffic Probe Ports (for PES 2018 PS3 protocol discovery)
+# Ports opened by the Stage 1 traffic probe (pes_analyzer.py --probe).
 RESEARCH_PROBE_PORTS = {
     'tcp': [443, 5740, 5743, 10000, 12000, 15010, 50137],
     'udp': [3658, 5730, 5731, 5739, 5740],
 }
 
-# Konami NCL (Gate TCP Port 12000) Framing & Blowfish Configuration
+# Konami NCL (Gate TCP 12000) framing & Blowfish settings.
 # Extracted from PES 2018 PS3 EBOOT.ELF (Patch 1.05.02, SHA-256 6a9ad970790983834a1055f8c034776f62fa44a47ba1928fcee8449d0fbb9bbe)
 # Static 56-byte (448-bit) Blowfish key at va=0x02600a14 (file=0x025f0a14), loaded at va=0x00ce3a6c..0x00ce3a78
 NCL_CONFIG = {

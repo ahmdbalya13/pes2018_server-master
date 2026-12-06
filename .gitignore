@@ -1,0 +1,21 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Runtime output (logs, SQLite profiles, Stage 1 report)
+logs/
+data/
+connection_analysis.txt
+
+# TLS keys/certs: generate locally with `python tools/generate_certificates.py`
+certs/
+
+# Packet captures
+*.pcap
+*.pcapng
+
+# Editor / OS
+.vscode/
+*.code-workspace
+.DS_Store
+Thumbs.db

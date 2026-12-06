@@ -4,9 +4,15 @@ Konami NCL RPC Dispatcher & Stateful Session Router for PES 2018 (PS3).
 All field names and MessagePack value types (str vs uint vs int vs list vs dict vs Base64 str)
 are verified directly against the PowerPC64 response deserializers in PES 2018 PS3 EBOOT.ELF
 (Patch 1.05.02, va=0x014f0000..0x01660000) and Online Server Store handlers (va=0x00b7ca44..0x00d10900).
+
+handle_rpc() returns the direct reply for one request; events for other consoles
+(room list, room players, entry, room state, notices, chat, game env) are queued in
+pending_pushes and sent by the gate server right after the reply.
 """
 
 import base64
+import json
+import logging
 import re
 import socket
 import struct
@@ -16,7 +22,57 @@ from typing import Any, Dict, List, Optional
 
 from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
+from config.logging_setup import log_error
 from game.profile_store import PlayerProfileStore
+
+logger = logging.getLogger('PES2018_NCL')
+
+# Server roles returned by CMD_GET_SVRLIST, in order; svrgid = position (1-based).
+_SVRLIST_ROLES = ('GATE', 'ACCOUNT', 'ACCOUNT', 'ACCOUNT', 'MENU', 'MENU')
+
+# Network profiles carried in CMD_GET_SERVER_ENV 'proto_opt'.
+_PROTO_OPT_LEVELS = (
+    'CS', 'P2P', 'CS_HIGH_LEVEL', 'P2P_HIGH_LEVEL', 'CS_LOW_LEVEL', 'P2P_LOW_LEVEL',
+    'CS_GIVE_UP_QUICKLY_LEVEL', 'P2P_GIVE_UP_QUICKLY_LEVEL',
+)
+
+# Commands verified in EBOOT.ELF to need only msgid/rqid/client/result. Anything else that
+# reaches the generic acknowledgement is logged as UNHANDLED so missing handlers are visible.
+_SIMPLE_ACK_COMMANDS = frozenset({
+    'CMD_SEND_PSID',
+    'CMD_CREATE_PLAYER',
+    'CMD_JOIN_ONLINE_MODE',
+    'CMD_SEND_HEARTBEAT',
+    'CMD_SEND_ALIVE',
+    'CMD_SET_GAMETEAM',
+    'CMD_SEND_MATCH_TEAM_INFO',
+    'CMD_SEND_GAME_RESULT',
+})
+
+
+def _build_proto_opt(with_key_exchange: bool) -> str:
+    """
+    Build the compact JSON string for CMD_GET_SERVER_ENV 'proto_opt'.
+
+    Matched to the working community server: at login every profile only enables voice
+    chat; inside a room or Quick Match pair each profile also carries the P2P
+    KeyExchangeEncryptionKey "PESSERVERKEY2018" (as a list of byte values).
+
+    Args:
+        with_key_exchange: True for in-session (room / quick match) replies.
+
+    Returns:
+        JSON text without whitespace, e.g. '{"CS":{"OnlineSystem":{"VoiceChatEnable":true}},...}'.
+    """
+    level: Dict[str, Any] = {}
+    if with_key_exchange:
+        level['Domain'] = {'KeyExchangeEncryptionKey': list(b'PESSERVERKEY2018')}
+    level['OnlineSystem'] = {'VoiceChatEnable': True}
+    return json.dumps({name: level for name in _PROTO_OPT_LEVELS}, separators=(',', ':'))
+
+
+_PROTO_OPT_LOBBY = _build_proto_opt(with_key_exchange=False)
+_PROTO_OPT_IN_SESSION = _build_proto_opt(with_key_exchange=True)
 
 
 def _to_int(value: Any, default: int = 0) -> int:
@@ -45,6 +101,7 @@ def encode_sockaddr_in_b64(ip_str: str, port: int) -> str:
 
 
 def make_addr_dict(ip_str: str, port: int) -> Dict[str, Any]:
+    """Build an IPv4 ntl_sockaddr map {address_family: 1, sa_data: <Base64>} for P2P address fields."""
     return {
         'address_family': 1,
         'sa_data': encode_sockaddr_in_b64(ip_str, port),
@@ -52,6 +109,7 @@ def make_addr_dict(ip_str: str, port: int) -> Dict[str, Any]:
 
 
 def make_empty_addr_dict() -> Dict[str, Any]:
+    """Build an empty ntl_sockaddr map (address_family 0), used for 'relayed_addr' (no TURN relay)."""
     return {
         'address_family': 0,
         'sa_data': 'AAAAAAAAAAAAAAAAAAA=',
@@ -75,7 +133,8 @@ def _extract_addr_dict(raw_val: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-def make_default_psn_user_id(pid: int, name: str) -> Dict[str, Any]:
+def make_default_psn_user_id(name: str) -> Dict[str, Any]:
+    """Build a 'psn_user_id' map with the display name as online_id and no real PSN account."""
     return {
         'account_id': 0,
         'online_id': str(name),
@@ -84,6 +143,7 @@ def make_default_psn_user_id(pid: int, name: str) -> Dict[str, Any]:
 
 
 def make_default_npid(name: str) -> Dict[str, Any]:
+    """Build a placeholder SceNpId map ('npid') for a player name (handle truncated to 16 chars)."""
     return {
         'handler': {
             'data': str(name)[:16],
@@ -96,6 +156,7 @@ def make_default_npid(name: str) -> Dict[str, Any]:
 
 
 def make_default_xsession_info() -> Dict[str, Any]:
+    """Build an empty Xbox 'xsession_info' map; the shared NCL schema requires it even on PS3."""
     return {
         'xnkid_ab': [],
         'xnkey_ab': [],
@@ -108,6 +169,7 @@ def make_default_xsession_info() -> Dict[str, Any]:
 
 
 def make_default_xnaddr() -> Dict[str, Any]:
+    """Build an empty Xbox 'xnaddr' map; the shared NCL schema requires it even on PS3."""
     return {
         'ina': 0,
         'ina_online': 0,
@@ -134,6 +196,15 @@ class PES2018NCLDispatcher:
         lobbies: Optional[LobbyManager] = None,
         matches: Optional[MatchManager] = None,
     ):
+        """
+        Args:
+            lan_ip: Server IP advertised in CMD_GET_SVRLIST, URL lists and game relay info.
+            gate_port: NCL TCP port advertised for GATE/ACCOUNT/MENU (normally 12000).
+            http_port: Port used to build the HTTP URLs in CMD_GET_URLLIST.
+            profiles: Shared SQLite profile store (a default one is created if omitted).
+            lobbies: Shared lobby manager; two Friendly Match lobbies are pre-seeded if empty.
+            matches: Shared match manager.
+        """
         self.lan_ip = lan_ip
         self.gate_port = int(gate_port)
         self.http_port = int(http_port)
@@ -157,21 +228,33 @@ class PES2018NCLDispatcher:
         self.quickmatch_pairs: Dict[int, Dict[str, Any]] = {}
         self.pending_pushes: Dict[str, List[Dict[str, Any]]] = {}
 
-    def _queue_push(self, client_ip: str, msg: Dict[str, Any]) -> None:
-        with self.lock:
-            self.pending_pushes.setdefault(client_ip, []).append(msg)
-
     def _queue_push_pid(self, target_pid: int, msg: Dict[str, Any]) -> None:
+        """Queue a push for the PS3 that owns target_pid (ignored if that pid is unknown)."""
         with self.lock:
             p = self.pid_info.get(int(target_pid))
             if p and p.get('ip'):
                 self.pending_pushes.setdefault(p['ip'], []).append(msg)
 
-    def pop_pending_pushes(self, client_ip: str) -> List[Dict[str, Any]]:
-        with self.lock:
-            return self.pending_pushes.pop(client_ip, [])
+    def _push_to_room_unlocked(self, rm: Dict[str, Any], msg: Dict[str, Any]) -> None:
+        """
+        Queue a copy of msg for every connected member of a room. Caller must hold self.lock.
+
+        Args:
+            rm: Room dict from self.rooms.
+            msg: Push message; each member gets its own shallow copy.
+        """
+        for mpid in rm['players']:
+            peer = self.pid_info.get(mpid)
+            if peer and peer.get('ip'):
+                self.pending_pushes.setdefault(peer['ip'], []).append(dict(msg))
 
     def pop_all_pending_pushes(self) -> Dict[str, List[Dict[str, Any]]]:
+        """
+        Take every queued push and clear the queue.
+
+        Returns:
+            {client_ip: [push_map, ...]} in queue order; {} when nothing is pending.
+        """
         with self.lock:
             if not self.pending_pushes:
                 return {}
@@ -179,7 +262,92 @@ class PES2018NCLDispatcher:
             self.pending_pushes.clear()
             return out
 
+    # ------------------------------------------------------------------
+    # Push message builders (shared by several handlers)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _entry_game_push(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Build a CMD_WATCH_ENTRY_GAME push carrying the room's ready/entry table."""
+        return {
+            'msgid': 'CMD_WATCH_ENTRY_GAME',
+            'rqid': 1,
+            'client': 'NETCLIENT',
+            'result': 'NOERR',
+            'entry_count': len(entries),
+            'entrygame': entries,
+        }
+
+    @staticmethod
+    def _roomstate_push(owner_pid: int, state: str, event: str = 'StateChanged') -> Dict[str, Any]:
+        """Build a CMD_WATCH_ROOMSTATE push (event 'StateChanged' or 'OwnerChanged')."""
+        return {
+            'msgid': 'CMD_WATCH_ROOMSTATE',
+            'rqid': 1,
+            'client': 'NETCLIENT',
+            'result': 'NOERR',
+            'event': event,
+            'owner_pid': int(owner_pid),
+            'state': state,
+        }
+
+    @staticmethod
+    def _roomlist_push(watcher: Dict[str, Any], list_type: str, item: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Build a CMD_REQWATCHL_ROOMLIST push for one room.
+
+        Args:
+            watcher: pid_info of the receiver; its stored watch rqid is echoed.
+            list_type: 'ADD', 'UPDATE' or 'DEL'.
+            item: Room entry from _build_roomlist_item.
+        """
+        return {
+            'msgid': 'CMD_REQWATCHL_ROOMLIST',
+            'rqid': int(watcher.get('roomlist_watch_rqid', 1)),
+            'client': 'NETCLIENT',
+            'result': 'NOERR',
+            'list_type': list_type,
+            'list_num': 1,
+            'list_key_name': 'room_id',
+            'list_data': [item],
+        }
+
+    @staticmethod
+    def _roomplayerlist_push(watcher: Dict[str, Any], list_type: str, item: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Build a CMD_REQWATCHL_ROOMPLAYERLIST_NTL push for one room member.
+
+        Args:
+            watcher: pid_info of the receiver; its stored watch rqid is echoed.
+            list_type: 'ADD' or 'DEL'.
+            item: Player entry from _build_roomplayer_item.
+        """
+        return {
+            'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL',
+            'rqid': int(watcher.get('roomplayerlist_watch_rqid', 1)),
+            'client': 'NETCLIENT',
+            'result': 'NOERR',
+            'list_type': list_type,
+            'list_num': 1,
+            'list_key_name': 'pid',
+            'list_data': [item],
+        }
+
+    @staticmethod
+    def _decide_gameenv_push(game_env: Dict[str, Any]) -> Dict[str, Any]:
+        """Build a CMD_WATCH_DECIDE_GAMEENV push with the room's match settings."""
+        return {
+            'msgid': 'CMD_WATCH_DECIDE_GAMEENV',
+            'rqid': 1,
+            'client': 'NETCLIENT',
+            'result': 'NOERR',
+            'game_env': game_env,
+        }
+
+    # ------------------------------------------------------------------
+    # Room / player list entries
+    # ------------------------------------------------------------------
     def _build_roomlist_item(self, rm: Dict[str, Any]) -> Dict[str, Any]:
+        """Build one CMD_REQWATCHL_ROOMLIST entry (15 keys) from a room dict."""
         gamers = [
             {
                 'game_no': idx,
@@ -208,6 +376,14 @@ class PES2018NCLDispatcher:
         }
 
     def _build_roomplayer_item(self, mp: Dict[str, Any], idx: int, owner_pid: int) -> Dict[str, Any]:
+        """
+        Build one CMD_REQWATCHL_ROOMPLAYERLIST_NTL entry, including the P2P addresses.
+
+        Args:
+            mp: pid_info of the member.
+            idx: Member position in the room (entry number).
+            owner_pid: Current room owner, to set 'is_owner'.
+        """
         return {
             'host_addr': mp['host_addr'],
             'reflexive_addr': mp['reflexive_addr'],
@@ -224,12 +400,19 @@ class PES2018NCLDispatcher:
             'xuid_one': 'NotImplement',
             'is_quality_bad': 'NO',
             'has_guest': 'NO',
-            'psn_user_id': make_default_psn_user_id(mp['pid'], mp['name']),
+            'psn_user_id': make_default_psn_user_id(mp['name']),
             'xnaddr': make_default_xnaddr(),
             'npid': make_default_npid(mp['name']),
         }
 
     def _build_room_entries(self, rm: Optional[Dict[str, Any]], fallback_pid: int) -> List[Dict[str, Any]]:
+        """
+        Build the 'entrygame' table: one row per member, gameNum 1 when that member is ready.
+
+        Args:
+            rm: Room dict, or None when the caller is not in a room.
+            fallback_pid: pid listed alone when rm is None.
+        """
         pids = list(rm['players']) if rm else [fallback_pid]
         entry_map = rm.get('entry_map', {}) if rm else {}
         entries = []
@@ -244,25 +427,39 @@ class PES2018NCLDispatcher:
         return entries
 
     def _push_roomlist_watch_unlocked(self, list_type: str, item: Dict[str, Any], exclude_ips=()) -> None:
+        """
+        Notify every PS3 watching the room list about one room change. Caller must hold self.lock.
+
+        Args:
+            list_type: 'ADD', 'UPDATE' or 'DEL'.
+            item: Room entry from _build_roomlist_item.
+            exclude_ips: IPs that must not receive this push (usually the caller).
+        """
         for p in self.pid_info.values():
             if p.get('watching_roomlist') and p.get('ip') and p['ip'] not in exclude_ips:
-                self.pending_pushes.setdefault(p['ip'], []).append({
-                    'msgid': 'CMD_REQWATCHL_ROOMLIST',
-                    'rqid': int(p.get('roomlist_watch_rqid', 1)),
-                    'client': 'NETCLIENT',
-                    'result': 'NOERR',
-                    'list_type': list_type,
-                    'list_num': 1,
-                    'list_key_name': 'room_id',
-                    'list_data': [item],
-                })
+                self.pending_pushes.setdefault(p['ip'], []).append(self._roomlist_push(p, list_type, item))
 
     def _http_base(self) -> str:
+        """Return the base HTTP URL of this server, e.g. 'http://192.168.1.10'."""
         if self.http_port == 80:
             return f"http://{self.lan_ip}"
         return f"http://{self.lan_ip}:{self.http_port}"
 
     def _get_or_assign_player(self, client_ip: str, hint_name: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Return the session record of the PS3 at client_ip, creating it on first contact.
+
+        Identity comes from the IP: pid = 10000 + last octet (192.168.1.106 -> 10106), so each
+        console needs a fixed IP (DHCP reservation). The SQLite profile 'ps3_<pid>' is created
+        or renamed here as well.
+
+        Args:
+            client_ip: PS3 source IP.
+            hint_name: Display name sent by CMD_CREATE_PLAYER / CMD_SET_CURRENTPLAYER / WEB_API.
+
+        Returns:
+            The mutable pid_info dict (pid, name, ip, P2P addresses, room/lobby state, ...).
+        """
         with self.lock:
             if client_ip in self.ip_to_pid:
                 pid = self.ip_to_pid[client_ip]
@@ -324,8 +521,12 @@ class PES2018NCLDispatcher:
             return pinfo
 
     def build_url_list(self) -> List[Dict[str, str]]:
-        # Keep 12 items (MessagePack fixarray 0x9c) and ~840B (< 1024B) total wire frame
-        # so the response fits cleanly without compression and covers all Friendly Match HTTP lookups.
+        """
+        Build the CMD_GET_URLLIST 'ulist': every HTTP endpoint type pointed at this server.
+
+        Kept at 12 items (MessagePack fixarray 0x9c) and ~840B on the wire (< 1024B) so the
+        reply fits without compression and covers all Friendly Match HTTP lookups.
+        """
         base = self._http_base()
         return [
             {'type': 'EULA_PES', 'url': f'{base}/VT088-U1/eula/eula_pes.txt'},
@@ -343,6 +544,21 @@ class PES2018NCLDispatcher:
         ]
 
     def handle_rpc(self, rpc: Dict[str, Any], client_ip: str = '127.0.0.1') -> Dict[str, Any]:
+        """
+        Handle one decoded NCL (or HTTP WEB_API) RPC and return its reply.
+
+        Sections: 1. GATE bootstrap, 2. account/login/menu, 3. Friendly Match lobby & rooms,
+        4. P2P endpoint exchange & match coordination, 5. Quick Match, 6. generic acknowledgement.
+        Events for other consoles are queued in pending_pushes (see pop_all_pending_pushes).
+
+        Args:
+            rpc: Request map; must contain 'msgid', usually 'rqid'.
+            client_ip: Source IP of the PS3, which determines the caller's identity.
+
+        Returns:
+            Reply map with msgid, rqid (echoed) and result 'NOERR' plus command-specific fields.
+            Unknown commands still get a bare NOERR reply but are logged as UNHANDLED.
+        """
         msgid = str(rpc.get('msgid', ''))
         rqid = _to_int(rpc.get('rqid'), 1)
         now = int(time.time())
@@ -365,53 +581,14 @@ class PES2018NCLDispatcher:
             # for 1-2 frames). Providing 3 ACCOUNT entries (<=5 max) gives it clean retry headroom.
             svrlist = [
                 {
-                    'svrtype': 'GATE',
+                    'svrtype': svrtype,
                     'svraddr': self.lan_ip,
                     'svrport': self.gate_port,
                     'player_num': len(self.pid_info),
                     'max_player_num': 100,
-                    'svrgid': 1,
-                },
-                {
-                    'svrtype': 'ACCOUNT',
-                    'svraddr': self.lan_ip,
-                    'svrport': self.gate_port,
-                    'player_num': len(self.pid_info),
-                    'max_player_num': 100,
-                    'svrgid': 2,
-                },
-                {
-                    'svrtype': 'ACCOUNT',
-                    'svraddr': self.lan_ip,
-                    'svrport': self.gate_port,
-                    'player_num': len(self.pid_info),
-                    'max_player_num': 100,
-                    'svrgid': 3,
-                },
-                {
-                    'svrtype': 'ACCOUNT',
-                    'svraddr': self.lan_ip,
-                    'svrport': self.gate_port,
-                    'player_num': len(self.pid_info),
-                    'max_player_num': 100,
-                    'svrgid': 4,
-                },
-                {
-                    'svrtype': 'MENU',
-                    'svraddr': self.lan_ip,
-                    'svrport': self.gate_port,
-                    'player_num': len(self.pid_info),
-                    'max_player_num': 100,
-                    'svrgid': 5,
-                },
-                {
-                    'svrtype': 'MENU',
-                    'svraddr': self.lan_ip,
-                    'svrport': self.gate_port,
-                    'player_num': len(self.pid_info),
-                    'max_player_num': 100,
-                    'svrgid': 6,
-                },
+                    'svrgid': svrgid,
+                }
+                for svrgid, svrtype in enumerate(_SVRLIST_ROLES, start=1)
             ]
             return {
                 'msgid': 'CMD_GET_SVRLIST',
@@ -504,19 +681,7 @@ class PES2018NCLDispatcher:
             # Matched to working community server (komunitas_live.pcap 584B at login;
             # trafikomunitas.pcap 296B zlib-compressed with PESSERVERKEY2018 inside rooms/matches).
             in_session = bool(player.get('room_id')) or (player['pid'] in self.quickmatch_pairs)
-            if in_session:
-                proto_opt = (
-                    '{"CS":{"Domain":{"KeyExchangeEncryptionKey":[80,69,83,83,69,82,86,69,82,75,69,89,50,48,49,56]},"OnlineSystem":{"VoiceChatEnable":true}},'
-                    '"P2P":{"Domain":{"KeyExchangeEncryptionKey":[80,69,83,83,69,82,86,69,82,75,69,89,50,48,49,56]},"OnlineSystem":{"VoiceChatEnable":true}},'
-                    '"CS_HIGH_LEVEL":{"Domain":{"KeyExchangeEncryptionKey":[80,69,83,83,69,82,86,69,82,75,69,89,50,48,49,56]},"OnlineSystem":{"VoiceChatEnable":true}},'
-                    '"P2P_HIGH_LEVEL":{"Domain":{"KeyExchangeEncryptionKey":[80,69,83,83,69,82,86,69,82,75,69,89,50,48,49,56]},"OnlineSystem":{"VoiceChatEnable":true}},'
-                    '"CS_LOW_LEVEL":{"Domain":{"KeyExchangeEncryptionKey":[80,69,83,83,69,82,86,69,82,75,69,89,50,48,49,56]},"OnlineSystem":{"VoiceChatEnable":true}},'
-                    '"P2P_LOW_LEVEL":{"Domain":{"KeyExchangeEncryptionKey":[80,69,83,83,69,82,86,69,82,75,69,89,50,48,49,56]},"OnlineSystem":{"VoiceChatEnable":true}},'
-                    '"CS_GIVE_UP_QUICKLY_LEVEL":{"Domain":{"KeyExchangeEncryptionKey":[80,69,83,83,69,82,86,69,82,75,69,89,50,48,49,56]},"OnlineSystem":{"VoiceChatEnable":true}},'
-                    '"P2P_GIVE_UP_QUICKLY_LEVEL":{"Domain":{"KeyExchangeEncryptionKey":[80,69,83,83,69,82,86,69,82,75,69,89,50,48,49,56]},"OnlineSystem":{"VoiceChatEnable":true}}}'
-                )
-            else:
-                proto_opt = '{"CS":{"OnlineSystem":{"VoiceChatEnable":true}},"P2P":{"OnlineSystem":{"VoiceChatEnable":true}},"CS_HIGH_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"P2P_HIGH_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"CS_LOW_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"P2P_LOW_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"CS_GIVE_UP_QUICKLY_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"P2P_GIVE_UP_QUICKLY_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}}}'
+            proto_opt = _PROTO_OPT_IN_SESSION if in_session else _PROTO_OPT_LOBBY
             return {
                 'msgid': 'CMD_GET_SERVER_ENV',
                 'rqid': rqid,
@@ -677,6 +842,7 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_GET_BLOCKLIST':
+            # Verified @ va=0x0151da7c..0x0151e220: count + bklist ([{block_id, name, player_num, max_player_num}])
             blocks = [
                 {
                     'block_id': 1,
@@ -900,24 +1066,6 @@ class PES2018NCLDispatcher:
                 'result': 'NOERR',
             }
 
-        if msgid == 'CMD_GET_BLOCKLIST':
-            # Verified @ va=0x0151da7c..0x0151e220: count + bklist ([{block_id, name, player_num, max_player_num}])
-            blocks = [
-                {
-                    'block_id': 1,
-                    'name': 'G442 Block 01',
-                    'player_num': len(self.pid_info),
-                    'max_player_num': 100,
-                }
-            ]
-            return {
-                'msgid': 'CMD_GET_BLOCKLIST',
-                'rqid': rqid,
-                'result': 'NOERR',
-                'count': len(blocks),
-                'bklist': blocks,
-            }
-
         if msgid == 'CMD_JOIN_BLOCK':
             player['block_id'] = _to_int(rpc.get('block_id'), 1) or 1
             return {
@@ -1050,31 +1198,10 @@ class PES2018NCLDispatcher:
                     joiner_pitem = self._build_roomplayer_item(player, joiner_idx, owner_pid)
 
                     # Pushes to joiner (matched to trafikomunitas.pcap rqid=74)
-                    self.pending_pushes.setdefault(client_ip, []).append({
-                        'msgid': 'CMD_WATCH_ENTRY_GAME',
-                        'rqid': 1,
-                        'client': 'NETCLIENT',
-                        'result': 'NOERR',
-                        'entry_count': len(entries),
-                        'entrygame': entries,
-                    })
-                    self.pending_pushes.setdefault(client_ip, []).append({
-                        'msgid': 'CMD_REQWATCHL_ROOMLIST',
-                        'rqid': int(player.get('roomlist_watch_rqid', 1)),
-                        'client': 'NETCLIENT',
-                        'result': 'NOERR',
-                        'list_type': 'UPDATE',
-                        'list_num': 1,
-                        'list_key_name': 'room_id',
-                        'list_data': [room_item],
-                    })
-                    self.pending_pushes.setdefault(client_ip, []).append({
-                        'msgid': 'CMD_WATCH_DECIDE_GAMEENV',
-                        'rqid': 1,
-                        'client': 'NETCLIENT',
-                        'result': 'NOERR',
-                        'game_env': dict(room['gameenv']),
-                    })
+                    joiner_queue = self.pending_pushes.setdefault(client_ip, [])
+                    joiner_queue.append(self._entry_game_push(entries))
+                    joiner_queue.append(self._roomlist_push(player, 'UPDATE', room_item))
+                    joiner_queue.append(self._decide_gameenv_push(dict(room['gameenv'])))
                     player['watching_roomlist'] = False
 
                     # Real-time cross-PS3 pushes to existing room member(s) (e.g. PS3 #1 Room Owner)
@@ -1085,25 +1212,9 @@ class PES2018NCLDispatcher:
                             peer = self.pid_info.get(mpid)
                             if not peer or not peer.get('ip'):
                                 continue
-                            peer_ip = peer['ip']
-                            self.pending_pushes.setdefault(peer_ip, []).append({
-                                'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL',
-                                'rqid': int(peer.get('roomplayerlist_watch_rqid', 1)),
-                                'client': 'NETCLIENT',
-                                'result': 'NOERR',
-                                'list_type': 'ADD',
-                                'list_num': 1,
-                                'list_key_name': 'pid',
-                                'list_data': [joiner_pitem],
-                            })
-                            self.pending_pushes.setdefault(peer_ip, []).append({
-                                'msgid': 'CMD_WATCH_ENTRY_GAME',
-                                'rqid': 1,
-                                'client': 'NETCLIENT',
-                                'result': 'NOERR',
-                                'entry_count': len(entries),
-                                'entrygame': entries,
-                            })
+                            peer_queue = self.pending_pushes.setdefault(peer['ip'], [])
+                            peer_queue.append(self._roomplayerlist_push(peer, 'ADD', joiner_pitem))
+                            peer_queue.append(self._entry_game_push(entries))
 
                     self._push_roomlist_watch_unlocked('UPDATE', room_item, exclude_ips=(client_ip,))
 
@@ -1117,7 +1228,7 @@ class PES2018NCLDispatcher:
                     'pid': int(owner['pid']),
                     'xuid': 0,
                     'xuid_one': 'NotImplement',
-                    'psn_user_id': make_default_psn_user_id(owner['pid'], owner['name']),
+                    'psn_user_id': make_default_psn_user_id(owner['name']),
                     'host_addr': owner['host_addr'],
                     'reflexive_addr': owner['reflexive_addr'],
                     'relayed_addr': owner['relayed_addr'],
@@ -1157,35 +1268,13 @@ class PES2018NCLDispatcher:
                             peer = self.pid_info.get(mpid)
                             if not peer or not peer.get('ip'):
                                 continue
-                            peer_ip = peer['ip']
-                            self.pending_pushes.setdefault(peer_ip, []).append({
-                                'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL',
-                                'rqid': int(peer.get('roomplayerlist_watch_rqid', 1)),
-                                'client': 'NETCLIENT',
-                                'result': 'NOERR',
-                                'list_type': 'DEL',
-                                'list_num': 1,
-                                'list_key_name': 'pid',
-                                'list_data': [leaver_pitem],
-                            })
-                            self.pending_pushes.setdefault(peer_ip, []).append({
-                                'msgid': 'CMD_WATCH_ENTRY_GAME',
-                                'rqid': 1,
-                                'client': 'NETCLIENT',
-                                'result': 'NOERR',
-                                'entry_count': len(entries),
-                                'entrygame': entries,
-                            })
+                            peer_queue = self.pending_pushes.setdefault(peer['ip'], [])
+                            peer_queue.append(self._roomplayerlist_push(peer, 'DEL', leaver_pitem))
+                            peer_queue.append(self._entry_game_push(entries))
                             if owner_changed:
-                                self.pending_pushes.setdefault(peer_ip, []).append({
-                                    'msgid': 'CMD_WATCH_ROOMSTATE',
-                                    'rqid': 1,
-                                    'client': 'NETCLIENT',
-                                    'result': 'NOERR',
-                                    'event': 'OwnerChanged',
-                                    'owner_pid': int(rm['owner_pid']),
-                                    'state': str(rm['status']),
-                                })
+                                peer_queue.append(
+                                    self._roomstate_push(rm['owner_pid'], str(rm['status']), event='OwnerChanged')
+                                )
                         self._push_roomlist_watch_unlocked('UPDATE', upd_item, exclude_ips=(client_ip,))
                 player['room_id'] = 0
             return {
@@ -1245,14 +1334,7 @@ class PES2018NCLDispatcher:
                     # Creator skips CMD_JOIN_ROOM_NTL, so push initial CMD_WATCH_ENTRY_GAME when alone in room
                     if len(pids) == 1:
                         entries = self._build_room_entries(rm, player['pid'])
-                        self.pending_pushes.setdefault(client_ip, []).append({
-                            'msgid': 'CMD_WATCH_ENTRY_GAME',
-                            'rqid': 1,
-                            'client': 'NETCLIENT',
-                            'result': 'NOERR',
-                            'entry_count': len(entries),
-                            'entrygame': entries,
-                        })
+                        self.pending_pushes.setdefault(client_ip, []).append(self._entry_game_push(entries))
 
             return {
                 'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL',
@@ -1338,17 +1420,7 @@ class PES2018NCLDispatcher:
                         'side': side_str,
                     }
                     entries = self._build_room_entries(rm, player['pid'])
-                    for mpid in rm['players']:
-                        peer = self.pid_info.get(mpid)
-                        if peer and peer.get('ip'):
-                            self.pending_pushes.setdefault(peer['ip'], []).append({
-                                'msgid': 'CMD_WATCH_ENTRY_GAME',
-                                'rqid': 1,
-                                'client': 'NETCLIENT',
-                                'result': 'NOERR',
-                                'entry_count': len(entries),
-                                'entrygame': entries,
-                            })
+                    self._push_to_room_unlocked(rm, self._entry_game_push(entries))
             return {
                 'msgid': 'CMD_ENTRY_GAME',
                 'rqid': rqid,
@@ -1449,18 +1521,7 @@ class PES2018NCLDispatcher:
                 rm = self.rooms.get(rid)
                 if rm and rm.get('status') != 'SETENV':
                     rm['status'] = 'SETENV'
-                    for mpid in rm['players']:
-                        peer = self.pid_info.get(mpid)
-                        if peer and peer.get('ip'):
-                            self.pending_pushes.setdefault(peer['ip'], []).append({
-                                'msgid': 'CMD_WATCH_ROOMSTATE',
-                                'rqid': 1,
-                                'client': 'NETCLIENT',
-                                'result': 'NOERR',
-                                'event': 'StateChanged',
-                                'owner_pid': int(rm['owner_pid']),
-                                'state': 'SETENV',
-                            })
+                    self._push_to_room_unlocked(rm, self._roomstate_push(rm['owner_pid'], 'SETENV'))
                     self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(rm))
             return {
                 'msgid': msgid,
@@ -1479,33 +1540,11 @@ class PES2018NCLDispatcher:
                     if player['pid'] == rm['owner_pid']:
                         if phase in ('SETENV', 'DATASYNC') and rm.get('status') != 'SETENV':
                             rm['status'] = 'SETENV'
-                            for mpid in rm['players']:
-                                peer = self.pid_info.get(mpid)
-                                if peer and peer.get('ip'):
-                                    self.pending_pushes.setdefault(peer['ip'], []).append({
-                                        'msgid': 'CMD_WATCH_ROOMSTATE',
-                                        'rqid': 1,
-                                        'client': 'NETCLIENT',
-                                        'result': 'NOERR',
-                                        'event': 'StateChanged',
-                                        'owner_pid': int(rm['owner_pid']),
-                                        'state': 'SETENV',
-                                    })
+                            self._push_to_room_unlocked(rm, self._roomstate_push(rm['owner_pid'], 'SETENV'))
                             self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(rm))
                         elif phase == 'WAIT' and rm.get('status') != 'WAITING':
                             rm['status'] = 'WAITING'
-                            for mpid in rm['players']:
-                                peer = self.pid_info.get(mpid)
-                                if peer and peer.get('ip'):
-                                    self.pending_pushes.setdefault(peer['ip'], []).append({
-                                        'msgid': 'CMD_WATCH_ROOMSTATE',
-                                        'rqid': 1,
-                                        'client': 'NETCLIENT',
-                                        'result': 'NOERR',
-                                        'event': 'StateChanged',
-                                        'owner_pid': int(rm['owner_pid']),
-                                        'state': 'WAITING',
-                                    })
+                            self._push_to_room_unlocked(rm, self._roomstate_push(rm['owner_pid'], 'WAITING'))
                             self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(rm))
             return {
                 'msgid': 'CMD_CHANGE_GAMEPHASE',
@@ -1641,7 +1680,7 @@ class PES2018NCLDispatcher:
                             'xsession_info': make_default_xsession_info(),
                             'xuid': 0,
                             'xuid_one': '0',
-                            'psn_user_id': make_default_psn_user_id(mp['pid'], mp['name']),
+                            'psn_user_id': make_default_psn_user_id(mp['name']),
                             'npid': make_default_npid(mp['name']),
                             'rating': 400,
                             'ml_team_name': '',
@@ -1658,7 +1697,7 @@ class PES2018NCLDispatcher:
                                 'is_platform_guest': 'NO',
                                 'guest_xuid': 0,
                                 'guest_xuid_one': '0',
-                                'guest_psn_user_id': make_default_psn_user_id(0, ''),
+                                'guest_psn_user_id': make_default_psn_user_id(''),
                             },
                             'side': 'HOME' if idx == 0 else 'AWAY',
                             'retry_num': 0,
@@ -1739,13 +1778,9 @@ class PES2018NCLDispatcher:
 
                 for peer in targets:
                     if peer and peer.get('ip'):
-                        self.pending_pushes.setdefault(peer['ip'], []).append({
-                            'msgid': 'CMD_WATCH_DECIDE_GAMEENV',
-                            'rqid': 1,
-                            'client': 'NETCLIENT',
-                            'result': 'NOERR',
-                            'game_env': game_env_update,
-                        })
+                        self.pending_pushes.setdefault(peer['ip'], []).append(
+                            self._decide_gameenv_push(game_env_update)
+                        )
             return {
                 'msgid': 'CMD_SET_GAMEENV',
                 'rqid': rqid,
@@ -1775,11 +1810,18 @@ class PES2018NCLDispatcher:
             }
 
         # ------------------------------------------------------------------
-        # 6. DEFAULT ACKNOWLEDGEMENT FOR SIMPLE COMMANDS
-        #    (Verified @ EBOOT.ELF: CMD_SEND_PSID, CMD_CREATE_PLAYER,
-        #     CMD_JOIN_ONLINE_MODE, CMD_SEND_HEARTBEAT, CMD_SEND_ALIVE,
-        #     CMD_SET_GAMETEAM, CMD_SEND_MATCH_TEAM_INFO, CMD_SEND_GAME_RESULT)
+        # 6. GENERIC ACKNOWLEDGEMENT
+        #    Correct for the verified simple commands in _SIMPLE_ACK_COMMANDS. Any other
+        #    msgid also gets a bare NOERR (so the PS3 does not time out), but is logged as
+        #    UNHANDLED: a PS3 that stalls after such a reply needs a real handler for it.
         # ------------------------------------------------------------------
+        if msgid not in _SIMPLE_ACK_COMMANDS:
+            log_error(
+                logger, 'NCL-001',
+                "UNHANDLED NCL RPC %s (rqid=%s) from %s, fields=%s",
+                msgid or '<empty msgid>', rqid, client_ip, sorted(str(k) for k in rpc.keys()),
+                level=logging.WARNING,
+            )
         return {
             'msgid': msgid,
             'rqid': rqid,
