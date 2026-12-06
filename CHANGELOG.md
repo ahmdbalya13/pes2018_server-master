@@ -13,6 +13,7 @@
 - Perintah NCL yang belum punya handler kini dicatat sebagai `NCL-001 UNHANDLED` (balasan ke PS3 tetap sama).
 - Peringatan untuk frame NCL dengan MD5 salah, frame gagal didekripsi, dan data non-NCL di port 12000.
 - `.gitignore`, DocBlock (docstring) di semua modul/kelas/fungsi, 2 tes baru untuk logging.
+- Handler `CMD_SEND_LOG`, `CMD_CHECK_CHEAT`, `CMD_CHECK_STRING` (muncul sebagai `NCL-001` saat uji PS3 nyata). Parser balasan di EBOOT hanya membaca `msgid`/`rqid`/`result`, jadi balasannya tetap `NOERR`; isi permintaannya (log dari PS3, checksum, teks yang dicek) kini dicatat di `pes_server.log`.
 
 ### Changed
 - `print()` di server diganti logger agar tercatat di file.

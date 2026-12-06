@@ -87,6 +87,25 @@ def _to_int(value: Any, default: int = 0) -> int:
         return default
 
 
+def _clip_text(value: Any, limit: int = 300) -> str:
+    """
+    Render a PS3 request field for a single log line.
+
+    Args:
+        value: Field value (str, bytes from the raw msgpack dialect, number or None).
+        limit: Maximum characters kept; longer text is cut and marked with its full length.
+
+    Returns:
+        repr() of the (decoded) text, with newlines escaped so one record stays on one line.
+    """
+    if isinstance(value, (bytes, bytearray)):
+        value = bytes(value).decode('utf-8', errors='replace')
+    text = '' if value is None else str(value)
+    if len(text) > limit:
+        return repr(text[:limit]) + f'...(+{len(text) - limit} chars)'
+    return repr(text)
+
+
 def encode_sockaddr_in_b64(ip_str: str, port: int) -> str:
     """
     Encode Konami PS3 ntl_sockaddr sa_data (14 bytes: BE port + 2 zero pad + IPv4 + 6 zero pad) as Base64.
@@ -1810,6 +1829,39 @@ class PES2018NCLDispatcher:
             }
 
         # ------------------------------------------------------------------
+        # Client reports and checks. Verified in EBOOT.ELF: each reply parser reads only
+        # msgid, rqid and result, so a bare NOERR is the complete success reply. The
+        # request content is written to the log because it is useful for diagnosis.
+        # ------------------------------------------------------------------
+        if msgid == 'CMD_SEND_LOG':
+            # Verified @ va=0x01aba9c4..0x01abb600 (request: pid, title, log; reply: result only).
+            # Error table @ va=0x02282280 lists only ERR_DATABASE, with no message for the player.
+            logger.info(
+                "[PS3 LOG] from %s (pid %s): title=%s log=%s",
+                client_ip, player['pid'], _clip_text(rpc.get('title'), 120), _clip_text(rpc.get('log'), 2000),
+            )
+            return self._simple_ack(msgid, rqid, rpc)
+
+        if msgid == 'CMD_CHECK_CHEAT':
+            # Verified @ va=0x0150c070..0x0150cc38 (request: pid, dlc_version, dlc_type,
+            # param_check_sum, entry_check_sum; reply: result only). Error table @ va=0x02280bb8:
+            # ERR_DATABASE / ERR_PARAMCHECK_FAILED. NOERR = data accepted (no anti-cheat on LAN).
+            # Different checksums between two PS3s mean different option files/DLC, which can
+            # make a P2P match desync, so they are logged for comparison.
+            logger.info(
+                "[CHECK_CHEAT] %s (pid %s): dlc_version=%s dlc_type=%s param_check_sum=%s entry_check_sum=%s",
+                client_ip, player['pid'], rpc.get('dlc_version'), rpc.get('dlc_type'),
+                rpc.get('param_check_sum'), rpc.get('entry_check_sum'),
+            )
+            return self._simple_ack(msgid, rqid, rpc)
+
+        if msgid == 'CMD_CHECK_STRING':
+            # Verified @ va=0x0150d648..0x0150e1c8 (request: str; reply: result only).
+            # Error table @ va=0x02280bdc: ERR_NGWORD rejects the text. No word filter on LAN: NOERR.
+            logger.info("[CHECK_STRING] %s (pid %s): str=%s", client_ip, player['pid'], _clip_text(rpc.get('str'), 200))
+            return self._simple_ack(msgid, rqid, rpc)
+
+        # ------------------------------------------------------------------
         # 6. GENERIC ACKNOWLEDGEMENT
         #    Correct for the verified simple commands in _SIMPLE_ACK_COMMANDS. Any other
         #    msgid also gets a bare NOERR (so the PS3 does not time out), but is logged as
@@ -1822,6 +1874,21 @@ class PES2018NCLDispatcher:
                 msgid or '<empty msgid>', rqid, client_ip, sorted(str(k) for k in rpc.keys()),
                 level=logging.WARNING,
             )
+        return self._simple_ack(msgid, rqid, rpc)
+
+    @staticmethod
+    def _simple_ack(msgid: str, rqid: int, rpc: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Build the bare success reply: msgid and rqid echoed, the request's client tag, result NOERR.
+
+        Args:
+            msgid: Command name being answered.
+            rqid: Request id to echo.
+            rpc: The request map (its 'client' tag is echoed, default 'NETCLIENT').
+
+        Returns:
+            {'msgid', 'rqid', 'client', 'result': 'NOERR'}.
+        """
         return {
             'msgid': msgid,
             'rqid': rqid,

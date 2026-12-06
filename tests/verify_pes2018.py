@@ -553,6 +553,31 @@ class TestPES2018Server(unittest.TestCase):
             self.assertTrue(record.pathname.endswith('ncl_rpc_handlers.py'))
             self.assertEqual(record.funcName, 'handle_rpc')
 
+    def test_client_report_commands_ack_and_log_content(self):
+        """CMD_SEND_LOG / CMD_CHECK_CHEAT / CMD_CHECK_STRING (seen from a real PS3) get NOERR, no NCL-001, content logged."""
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+
+        requests = [
+            {'msgid': 'CMD_SEND_LOG', 'rqid': 482, 'client': 'NETCLIENT', 'svrtype': 'MENU', 'pid': 10035,
+             'title': 'NetErr', 'log': b'line1\nline2'},
+            {'msgid': 'CMD_CHECK_CHEAT', 'rqid': 486, 'client': 'NETCLIENT', 'svrtype': 'MENU', 'pid': 10035,
+             'dlc_type': 0, 'dlc_version': 5, 'entry_check_sum': 1234, 'param_check_sum': 5678},
+            {'msgid': 'CMD_CHECK_STRING', 'rqid': 496, 'client': 'NETCLIENT', 'svrtype': 'MENU', 'str': 'Room G442'},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = PES2018NCLDispatcher(profiles=PlayerProfileStore(os.path.join(tmp, 'p.db')))
+            with self.assertLogs('PES2018_NCL', level='INFO') as captured:
+                replies = [dispatcher.handle_rpc(req, client_ip='192.168.1.35') for req in requests]
+
+        for req, resp in zip(requests, replies):
+            # The EBOOT reply parsers read only msgid, rqid and result.
+            self.assertEqual(resp, {'msgid': req['msgid'], 'rqid': req['rqid'], 'client': 'NETCLIENT', 'result': 'NOERR'})
+        self.assertFalse([r for r in captured.records if getattr(r, 'error_code', None) == 'NCL-001'])
+        text = '\n'.join(r.getMessage() for r in captured.records)
+        self.assertIn("title='NetErr' log='line1\\nline2'", text)
+        self.assertIn('param_check_sum=5678 entry_check_sum=1234', text)
+        self.assertIn("str='Room G442'", text)
+
     def test_log_format_records_code_and_location(self):
         """setup_logging's filter adds the error code and 'file:line func()' location."""
         from config.logging_setup import LOG_FORMAT, _ContextFilter, log_error
