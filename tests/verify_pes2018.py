@@ -399,7 +399,6 @@ class TestPES2018Server(unittest.TestCase):
 
             # Verify HTTP POST //VT088-U1/webapi/ (CMD_SEND_AUTHORIZATION_CODE)
             import http.client
-            import json
             from core.server import create_server
 
             srv, srv_state = create_server(host='127.0.0.1', port=0, db_path=os.path.join(tmp, 'http.db'), log_dir=tmp)
