@@ -70,9 +70,9 @@ def _extract_addr_dict(raw_val: Any) -> Optional[Dict[str, Any]]:
 
 def make_default_psn_user_id(pid: int, name: str) -> Dict[str, Any]:
     return {
-        'account_id': int(pid),
+        'account_id': 0,
         'online_id': str(name),
-        'is_valid_cache': 'YES',
+        'is_valid_cache': 'NO',
     }
 
 
@@ -1015,32 +1015,25 @@ class PES2018NCLDispatcher:
                         'relayed_addr': mp['relayed_addr'],
                         'ntl_nat_type': int(mp.get('ntl_nat_type', 1)),
                         'pid': int(mp['pid']),
-                        'room_player_id': idx + 1,
-                        'room_entry_no': idx + 1,
+                        'room_player_id': int(mp['pid']),
+                        'room_entry_no': idx,
                         'game_entry_no': idx,
                         'name': str(mp['name']),
                         'lang': str(mp.get('lang', 'US')),
                         'is_owner': 'YES' if mp['pid'] == owner_pid else 'NO',
-                        'side': 'HOME' if idx == 0 else 'AWAY',
-                        'xnaddr': make_default_xnaddr(),
-                        'npid': make_default_npid(mp['name']),
                         'xuid': 0,
-                        'xuid_one': '0',
-                        'psn_user_id': make_default_psn_user_id(mp['pid'], mp['name']),
+                        'xuid_one': 'NotImplement',
                         'is_quality_bad': 'NO',
                         'has_guest': 'NO',
-                        'guest_info': {
-                            'name': '',
-                            'is_platform_guest': 'NO',
-                            'guest_xuid': 0,
-                            'guest_xuid_one': '0',
-                            'guest_psn_user_id': make_default_psn_user_id(0, ''),
-                        },
+                        'psn_user_id': make_default_psn_user_id(mp['pid'], mp['name']),
+                        'xnaddr': make_default_xnaddr(),
+                        'npid': make_default_npid(mp['name']),
                     })
 
             return {
                 'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL',
                 'rqid': rqid,
+                'client': 'NETCLIENT',
                 'result': 'NOERR',
                 'list_type': 'ADD',
                 'list_num': len(plist),
@@ -1113,8 +1106,9 @@ class PES2018NCLDispatcher:
             return {
                 'msgid': 'CMD_ENTRY_GAME',
                 'rqid': rqid,
+                'client': 'NETCLIENT',
                 'result': 'NOERR',
-                'entryflag': 'YES',
+                'entryflag': str(rpc.get('entry') or 'FALSE'),
                 'gameNum': 0,
             }
 
@@ -1123,7 +1117,7 @@ class PES2018NCLDispatcher:
             rm = self.rooms.get(rid)
             pids = list(rm['players']) if rm else [player['pid']]
             entries = [
-                {'pid': int(mpid), 'entryNum': idx + 1, 'gameNum': 0}
+                {'pid': int(mpid), 'entryNum': idx, 'gameNum': 0}
                 for idx, mpid in enumerate(pids)
             ]
             return {
@@ -1312,6 +1306,43 @@ class PES2018NCLDispatcher:
                     'ping': 5,
                     'is_first_rookie_match': 'NO',
                 }
+
+        if msgid == 'CMD_LOGIN':
+            return {
+                'msgid': 'CMD_LOGIN',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'account_id': int(player['pid']),
+            }
+
+        if msgid == 'CMD_GET_PLAYER_PARAMETERLIST':
+            plist_req = rpc.get('player_list') or []
+            return {
+                'msgid': 'CMD_GET_PLAYER_PARAMETERLIST',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'param_playerlist': [''] * len(plist_req),
+            }
+
+        if msgid == 'CMD_WATCH_GAMERELAY_CHECK_RES':
+            return {
+                'msgid': 'CMD_WATCH_GAMERELAY_CHECK_RES',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'error_code': 'NOERR',
+            }
+
+        if msgid == 'CMD_WATCH_DECIDE_GAMEENV':
+            return {
+                'msgid': 'CMD_WATCH_DECIDE_GAMEENV',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'game_env': {'gametime': 10, 'pkOnOff': 'ON'},
+            }
 
         # ------------------------------------------------------------------
         # 6. DEFAULT ACKNOWLEDGEMENT FOR SIMPLE COMMANDS

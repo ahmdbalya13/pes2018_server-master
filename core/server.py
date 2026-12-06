@@ -225,6 +225,17 @@ def make_handler(state: PES2018ServerState):
                 }, status=200)
                 return
 
+            if msgid == 'CMD_GET_AVATAR_HTTP':
+                self._send_json({
+                    'msgid': 'CMD_GET_AVATAR_HTTP',
+                    'rqid': rqid,
+                    'result': 'NOERR',
+                    'avatar_data_size': 0,
+                    'avatar_data': '',
+                    'avatar_md5': '',
+                }, status=200)
+                return
+
             dispatcher = getattr(state, 'ncl_dispatcher', None)
             if dispatcher is not None and msgid:
                 params['rqid'] = rqid
