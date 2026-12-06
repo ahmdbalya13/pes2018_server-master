@@ -441,7 +441,13 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(r_rplist_2p['list_data'][1]['npid']['opt'], b'a0idps3\x00')
             wire_2p = gate.ncl.encode_rpc_frame(r_rplist_2p, seq=75)
             self.assertLess(len(wire_2p), 700)
-            self.assertEqual(gate.ncl.decode_frame(wire_2p)['msgpack']['list_num'], 2)
+            decoded_2p = gate.ncl.decode_frame(wire_2p)
+            self.assertEqual(decoded_2p['msgpack']['list_num'], 2)
+            # Verify EBOOT.ELF inner header order: (body_len, uncompressed_len, comp_flag=1)
+            body_len_2p, uncomp_len_2p, comp_flag_2p = struct.unpack('>IIB', bytes.fromhex(decoded_2p['decrypted_hex'])[:9])
+            self.assertEqual(comp_flag_2p, 1)
+            self.assertLess(body_len_2p, uncomp_len_2p)
+            self.assertGreater(uncomp_len_2p, 1000)
 
             r_env_room = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_SERVER_ENV', 'rqid': 76}, client_ip='192.168.1.107')
             self.assertIn('KeyExchangeEncryptionKey', r_env_room['proto_opt'])
@@ -555,6 +561,57 @@ class TestPES2018Server(unittest.TestCase):
             self.assertNotIn('CMD_SEND_HEARTBEAT', content)
             self.assertIn('[PS3_ABNORMAL_DISCON]', content)
             self.assertIn('[RPC_ERROR_REPLY]', content)
+
+    def test_ncl_compressed_header_order_and_compound_chunking(self):
+        import struct
+        from network.ncl_codec import NCL_MAX_FRAME_PAYLOAD_LEN, NCLCodec, NCLCompoundAssembler
+        from config.config import NCL_CONFIG
+
+        codec = NCLCodec(
+            blowfish_key=bytes.fromhex(NCL_CONFIG['blowfish_key_hex']),
+            endian=NCL_CONFIG['blowfish_endian'],
+            md5_mode=NCL_CONFIG['md5_mode'],
+        )
+
+        # Verify compressed >800B RPC puts body_len BEFORE uncompressed_len in 9-byte '>IIB' header
+        rep_rpc = {
+            'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL',
+            'rqid': 99,
+            'client': 'NETCLIENT',
+            'result': 'NOERR',
+            'blob': 'A' * 1200,
+        }
+        frames_single = codec.encode_rpc_frames(rep_rpc, seq=99)
+        self.assertEqual(len(frames_single), 1)
+        dec = codec.decode_frame(frames_single[0])
+        self.assertLessEqual(dec['payload_len'], NCL_MAX_FRAME_PAYLOAD_LEN)
+        body_len, uncomp_len, comp_flag = struct.unpack('>IIB', bytes.fromhex(dec['decrypted_hex'])[:9])
+        self.assertEqual(comp_flag, 1)
+        self.assertLess(body_len, 100)
+        self.assertGreater(uncomp_len, 1200)
+        self.assertEqual(dec['msgpack']['blob'], 'A' * 1200)
+
+        # Verify >1040B uncompressible RPC splits into COMPOUND 0x0070 -> 0x0071 -> 0x0072, all <= 1040B
+        huge_tokens = [''.join(f"{(i * 37 + j) % 90 + 33:02x}" for j in range(32)) for i in range(50)]
+        huge_rpc = {'msgid': 'CMD_TEST_HUGE', 'rqid': 123, 'client': 'NETCLIENT', 'items': huge_tokens}
+        chunks = codec.encode_rpc_frames(huge_rpc, seq=123, compress=False)
+        self.assertGreaterEqual(len(chunks), 3)
+        decoded_chunks = [codec.decode_frame(c) for c in chunks]
+        for dc in decoded_chunks:
+            self.assertTrue(dc['md5_valid'])
+            self.assertLessEqual(dc['payload_len'], NCL_MAX_FRAME_PAYLOAD_LEN)
+        self.assertEqual(decoded_chunks[0]['flags_hex'], '0x0070')
+        for mid in decoded_chunks[1:-1]:
+            self.assertEqual(mid['flags_hex'], '0x0071')
+        self.assertEqual(decoded_chunks[-1]['flags_hex'], '0x0072')
+
+        assembler = NCLCompoundAssembler()
+        out_rpc = None
+        for dc in decoded_chunks:
+            res = assembler.feed(dc)
+            if res is not None:
+                out_rpc = res
+        self.assertEqual(out_rpc, huge_rpc)
 
 
 if __name__ == '__main__':

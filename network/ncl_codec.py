@@ -13,7 +13,19 @@ from typing import Any, Dict, List, Optional, Tuple
 
 NCL_XOR_MASK = b'\x5b\x9f\x2e\x64'
 NCL_HEADER_SIZE = 24
-NCL_INNER_HEADER_SIZE = 9  # struct '>IIB': (uncompressed_len, body_len, is_zlib_compressed)
+NCL_INNER_HEADER_SIZE = 9  # struct '>IIB': (body_len, uncompressed_len, is_zlib_compressed)
+NCL_MAX_FRAME_PAYLOAD_LEN = 1040  # PS3 EBOOT.ELF rejects >1040B at va=0x01262CD0 & 0x0125C06C (-202)
+NCL_MAX_SINGLE_INNER_LEN = 1024   # Keeps 9B inner header + body padded to 8B <= 1040B
+NCL_MAX_COMPOUND_CHUNK = 980      # Keeps 13B COMPOUND START header + chunk padded to 8B <= 1040B
+NCL_COMPOUND_START_FLAGS = (0x0020, 0x0070, 0x1070)
+NCL_COMPOUND_MID_FLAGS = (0x0021, 0x0071, 0x1071)
+NCL_COMPOUND_END_FLAGS = (0x0022, 0x0072, 0x1072)
+NCL_VALID_FLAGS = (
+    0x0000, 0x0010, 0x0040, 0x0060, 0x1060,
+    *NCL_COMPOUND_START_FLAGS,
+    *NCL_COMPOUND_MID_FLAGS,
+    *NCL_COMPOUND_END_FLAGS,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -359,44 +371,57 @@ def compute_ncl_md5(header8: bytes, ciphertext: bytes, mode: str = 'header8_plus
     return hashlib.md5(header8 + ciphertext).digest()
 
 
-def pack_ncl_inner_payload(mp_bytes: bytes, compress: bool = False) -> bytes:
+def prepare_ncl_body(mp_bytes: bytes, compress: bool = False) -> Tuple[bytes, int, int]:
     """
-    Build the exact 9-byte Konami NCL inner header ('>IIB') + MessagePack payload
-    verified from PES 2018 PS3 EBOOT.ELF (va=0x12637d4..0x1263848):
-      - uint32 BE: uncompressed_len
-      - uint32 BE: body_len (equals uncompressed_len when is_compressed == 0)
-      - uint8    : is_compressed (0 = raw MessagePack, 1 = zlib stream)
+    Prepare (body, uncompressed_len, comp_flag) matching PES 2018 EBOOT.ELF (va=0x012598A8..0x012598E0):
+    only use zlib when compressed output is strictly smaller than raw MessagePack.
     """
     uncomp_len = len(mp_bytes)
     if compress:
-        body = zlib.compress(mp_bytes)
-        flag = 1
-    else:
-        body = mp_bytes
-        flag = 0
-    return struct.pack('>IIB', uncomp_len, len(body), flag) + body
+        comp_body = zlib.compress(mp_bytes)
+        if len(comp_body) < uncomp_len:
+            return comp_body, uncomp_len, 1
+    return mp_bytes, uncomp_len, 0
+
+
+def pack_ncl_inner_payload(mp_bytes: bytes, compress: bool = False) -> bytes:
+    """
+    Build the exact 9-byte Konami NCL inner header ('>IIB') + MessagePack payload
+    verified from PES 2018 PS3 EBOOT.ELF (sender va=0x01263510..0x01263568, receiver va=0x0126408C..0x01264440):
+      - uint32 BE: body_len (compressed chunk size on wire, equals uncompressed_len when is_compressed == 0)
+      - uint32 BE: uncompressed_len (exact decompressed MessagePack size allocated by receiver)
+      - uint8    : is_compressed (0 = raw MessagePack, 1 = zlib stream)
+    """
+    body, uncomp_len, flag = prepare_ncl_body(mp_bytes, compress=compress)
+    return struct.pack('>IIB', len(body), uncomp_len, flag) + body
+
+
+def _decode_ncl_body(body: bytes, uncomp_len: int, comp_flag: int) -> Optional[Dict[str, Any]]:
+    raw_mp = zlib.decompress(body) if comp_flag == 1 else body
+    if len(raw_mp) != uncomp_len:
+        return None
+    obj, _ = msgpack_decode_one(raw_mp, 0)
+    return obj if isinstance(obj, dict) else None
 
 
 def unpack_ncl_inner_payload(plaintext: bytes) -> Optional[Dict[str, Any]]:
     """
-    Parse the canonical 9-byte Konami NCL inner header ('>IIB') at offset 0.
+    Parse the canonical 9-byte Konami NCL inner header ('>IIB') at offset 0:
+    (body_len, uncompressed_len, is_compressed).
     Returns {'inner_offset': 9, 'uncompressed_len': ..., 'body_len': ..., 'compressed': ..., 'msgpack': obj}
     when valid, else None.
     """
     if len(plaintext) < NCL_INNER_HEADER_SIZE + 1:
         return None
-    uncomp_len, body_len, comp_flag = struct.unpack_from('>IIB', plaintext, 0)
+    body_len, uncomp_len, comp_flag = struct.unpack_from('>IIB', plaintext, 0)
     if comp_flag not in (0, 1):
         return None
     if body_len <= 0 or NCL_INNER_HEADER_SIZE + body_len > len(plaintext):
         return None
     body = plaintext[NCL_INNER_HEADER_SIZE:NCL_INNER_HEADER_SIZE + body_len]
     try:
-        raw_mp = zlib.decompress(body) if comp_flag == 1 else body
-        if comp_flag == 0 and uncomp_len != body_len:
-            return None
-        obj, _ = msgpack_decode_one(raw_mp, 0)
-        if isinstance(obj, dict):
+        obj = _decode_ncl_body(body, uncomp_len, comp_flag)
+        if obj is not None:
             return {
                 'inner_offset': NCL_INNER_HEADER_SIZE,
                 'uncompressed_len': uncomp_len,
@@ -443,6 +468,48 @@ def try_extract_inner_msgpack(plaintext: bytes) -> Optional[Tuple[int, Any]]:
     return None
 
 
+class NCLCompoundAssembler:
+    """Reassembles PES 2018 EBOOT.ELF COMPOUND NCL frames (START 0x0070 -> MID 0x0071 -> END 0x0072)."""
+
+    def __init__(self):
+        self._active: Optional[Dict[str, Any]] = None
+
+    def reset(self) -> None:
+        self._active = None
+
+    def feed(self, decoded_frame: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        comp = decoded_frame.get('compound')
+        if not isinstance(comp, dict):
+            return decoded_frame.get('msgpack')
+        role = comp.get('role')
+        chunk = comp.get('chunk', b'')
+        if role == 'start':
+            self._active = {
+                'total_body_len': comp['total_body_len'],
+                'uncompressed_len': comp['uncompressed_len'],
+                'compressed': 1 if comp['compressed'] else 0,
+                'buf': bytearray(chunk),
+            }
+            return None
+        if self._active is None:
+            return None
+        if role == 'mid':
+            self._active['buf'].extend(chunk)
+            return None
+        if role == 'end':
+            state = self._active
+            self._active = None
+            state['buf'].extend(chunk)
+            if len(state['buf']) < state['total_body_len']:
+                return None
+            body = bytes(state['buf'][:state['total_body_len']])
+            try:
+                return _decode_ncl_body(body, state['uncompressed_len'], state['compressed'])
+            except Exception:
+                return None
+        return None
+
+
 class NCLCodec:
     def __init__(self, blowfish_key: Optional[bytes] = None, endian: str = 'big', md5_mode: str = 'header8_plus_cipher'):
         self.blowfish_key = blowfish_key
@@ -456,7 +523,7 @@ class NCLCodec:
             return False
         unx = ncl_xor(data[:8])
         flags, payload_len, _seq = struct.unpack('>HHI', unx)
-        return flags in (0x0060, 0x0000, 0x0020, 0x0040) and (NCL_HEADER_SIZE + payload_len == len(data))
+        return flags in NCL_VALID_FLAGS and (NCL_HEADER_SIZE + payload_len == len(data))
 
     def decode_frame(self, wire_data: bytes) -> Dict[str, Any]:
         if len(wire_data) < NCL_HEADER_SIZE:
@@ -470,6 +537,7 @@ class NCLCodec:
 
         blocks_8b = [ciphertext[i:i + 8].hex() for i in range(0, len(ciphertext), 8)]
         result: Dict[str, Any] = {
+            'flags': flags,
             'flags_hex': f"0x{flags:04x}",
             'payload_len': payload_len,
             'seq': seq,
@@ -481,14 +549,34 @@ class NCLCodec:
             'decrypted_hex': None,
             'inner_offset': None,
             'msgpack': None,
+            'compound': None,
         }
 
         if self.cipher and len(ciphertext) > 0 and len(ciphertext) % 8 == 0:
             pt = self.cipher.decrypt_ecb(ciphertext)
             result['decrypted_hex'] = pt.hex()
-            found = try_extract_inner_msgpack(pt)
-            if found:
-                result['inner_offset'], result['msgpack'] = found
+            if flags in NCL_COMPOUND_START_FLAGS and len(pt) >= 13:
+                chunk_len, total_body_len, uncomp_len, comp_flag = struct.unpack_from('>IIIB', pt, 0)
+                if 13 + chunk_len <= len(pt):
+                    result['compound'] = {
+                        'role': 'start',
+                        'chunk': pt[13:13 + chunk_len],
+                        'total_body_len': total_body_len,
+                        'uncompressed_len': uncomp_len,
+                        'compressed': bool(comp_flag),
+                    }
+            elif flags in NCL_COMPOUND_MID_FLAGS and len(pt) >= 4:
+                (chunk_len,) = struct.unpack_from('>I', pt, 0)
+                if 4 + chunk_len <= len(pt):
+                    result['compound'] = {'role': 'mid', 'chunk': pt[4:4 + chunk_len]}
+            elif flags in NCL_COMPOUND_END_FLAGS and len(pt) >= 4:
+                (chunk_len,) = struct.unpack_from('>I', pt, 0)
+                if 4 + chunk_len <= len(pt):
+                    result['compound'] = {'role': 'end', 'chunk': pt[4:4 + chunk_len]}
+            else:
+                found = try_extract_inner_msgpack(pt)
+                if found:
+                    result['inner_offset'], result['msgpack'] = found
 
         return result
 
@@ -504,18 +592,18 @@ class NCLCodec:
         unxored = header8 + md5_bytes + ciphertext
         return ncl_xor(unxored)
 
-    def encode_rpc_frame(
+    def encode_rpc_frames(
         self,
         rpc_obj: Dict[str, Any],
         seq: int = 1,
         flags: int = 0x0060,
         compress: Optional[bool] = None,
-    ) -> bytes:
+    ) -> List[bytes]:
         """
-        Serialize a MessagePack RPC dict (with nested structs as raw blobs) + 9-byte NCL header + Blowfish/XOR.
-        Auto-compresses MENU/room frames > 800B (matching community server behavior for 2-player
-        CMD_REQWATCHL_ROOMPLAYERLIST_NTL -> ~608B and KeyExchangeEncryptionKey CMD_GET_SERVER_ENV -> ~296B),
-        while keeping GATE bootstrap commands uncompressed.
+        Encode an RPC dictionary into one or more NCL frames, matching EBOOT.ELF (va=0x012597D0):
+        - Auto-compresses frames > 800B (except bootstrap GATE queries).
+        - If payload still exceeds EBOOT.ELF's 1040B single-frame limit (-202), splits into
+          COMPOUND START (0x0070) / MID (0x0071) / END (0x0072) chunks, each <= 1040B.
         """
         mp_bytes = msgpack_encode_ncl_rpc(rpc_obj)
         if compress is None:
@@ -526,5 +614,53 @@ class NCLCodec:
             )
         else:
             use_compress = bool(compress)
-        inner_payload = pack_ncl_inner_payload(mp_bytes, compress=use_compress)
-        return self.encode_frame(inner_payload, seq=seq, flags=flags)
+
+        body, uncomp_len, comp_flag = prepare_ncl_body(mp_bytes, compress=use_compress)
+        if NCL_INNER_HEADER_SIZE + len(body) <= NCL_MAX_SINGLE_INNER_LEN:
+            inner_payload = struct.pack('>IIB', len(body), uncomp_len, comp_flag) + body
+            return [self.encode_frame(inner_payload, seq=seq, flags=flags)]
+
+        f_start, f_mid, f_end = {
+            0x0010: (0x0020, 0x0021, 0x0022),
+            0x1060: (0x1070, 0x1071, 0x1072),
+        }.get(flags, (0x0070, 0x0071, 0x0072))
+
+        chunks = [body[i:i + NCL_MAX_COMPOUND_CHUNK] for i in range(0, len(body), NCL_MAX_COMPOUND_CHUNK)]
+        frames: List[bytes] = []
+        for idx, ch in enumerate(chunks):
+            if idx == 0:
+                hdr = struct.pack('>IIIB', len(ch), len(body), uncomp_len, comp_flag)
+                frames.append(self.encode_frame(hdr + ch, seq=seq, flags=f_start))
+            elif idx + 1 < len(chunks):
+                hdr = struct.pack('>I', len(ch))
+                frames.append(self.encode_frame(hdr + ch, seq=seq, flags=f_mid))
+            else:
+                hdr = struct.pack('>I', len(ch))
+                frames.append(self.encode_frame(hdr + ch, seq=seq, flags=f_end))
+        return frames
+
+    def encode_rpc_frame(
+        self,
+        rpc_obj: Dict[str, Any],
+        seq: int = 1,
+        flags: int = 0x0060,
+        compress: Optional[bool] = None,
+    ) -> bytes:
+        """
+        Encode a Python dict into a Konami NCL TCP wire payload (one frame or concatenated COMPOUND chunks).
+        """
+        return b''.join(self.encode_rpc_frames(rpc_obj, seq=seq, flags=flags, compress=compress))
+
+    def decode_stream_frames(self, stream_bytes: bytes) -> List[Dict[str, Any]]:
+        """Decode one or more concatenated NCL wire frames from a byte stream."""
+        frames: List[Dict[str, Any]] = []
+        off = 0
+        while off + NCL_HEADER_SIZE <= len(stream_bytes):
+            unx = ncl_xor(stream_bytes[off:off + 8])
+            _flags, payload_len, _seq = struct.unpack('>HHI', unx)
+            end = off + NCL_HEADER_SIZE + payload_len
+            if end > len(stream_bytes):
+                break
+            frames.append(self.decode_frame(stream_bytes[off:end]))
+            off = end
+        return frames

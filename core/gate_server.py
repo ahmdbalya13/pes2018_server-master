@@ -16,7 +16,7 @@ if _ROOT_DIR not in sys.path:
 from config.config import DNS_CONFIG, NCL_CONFIG, SERVER_CONFIG, get_local_lan_ip
 from core.error_tracker import ErrorTracker
 from core.ncl_rpc_handlers import PES2018NCLDispatcher
-from network.ncl_codec import NCL_HEADER_SIZE, NCLCodec, ncl_xor
+from network.ncl_codec import NCL_HEADER_SIZE, NCL_VALID_FLAGS, NCLCodec, NCLCompoundAssembler, ncl_xor
 from network.packet_decoder import PESPacketDecoder
 
 
@@ -97,7 +97,7 @@ class PES2018GateServer:
             return None
         unx = ncl_xor(bytes(buf[:8]))
         flags, payload_len, _seq = struct.unpack('>HHI', unx)
-        if flags in (0x0060, 0x0000, 0x0020, 0x0040) and payload_len <= 65535 and (payload_len % 8 == 0):
+        if flags in NCL_VALID_FLAGS and payload_len <= 65535 and (payload_len % 8 == 0):
             return NCL_HEADER_SIZE + payload_len
         return None
 
@@ -172,12 +172,20 @@ class PES2018GateServer:
         send_lock: threading.Lock,
         client_ip: str,
         client_port: int,
+        compound_assembler=None,
     ):
         info = self.decoder.analyze_bytes(data)
         ncl_info = None
+        awaiting_compound = False
         if NCLCodec.is_ncl_wire_frame(data):
             info['type'] = 'Konami NCL Frame'
             ncl_info = self.ncl.decode_frame(data)
+            if compound_assembler is not None and isinstance(ncl_info.get('compound'), dict):
+                assembled = compound_assembler.feed(ncl_info)
+                if assembled is not None:
+                    ncl_info['msgpack'] = assembled
+                elif ncl_info['compound'].get('role') in ('start', 'mid'):
+                    awaiting_compound = True
 
         entry = {
             'timestamp': datetime.now().isoformat(),
@@ -213,7 +221,7 @@ class PES2018GateServer:
                     message=f"Invalid NCL frame MD5 (seq={seq}, size={len(data)}B)",
                     details={'flags': ncl_info.get('flags_hex'), 'payload_len': ncl_info.get('payload_len')},
                 )
-            elif not isinstance(ncl_info.get('msgpack'), dict):
+            elif not awaiting_compound and not isinstance(ncl_info.get('msgpack'), dict):
                 self.error_tracker.log_error(
                     category='NCL_DECODE_ERROR',
                     client_ip=client_ip,
@@ -296,6 +304,7 @@ class PES2018GateServer:
 
             seq = 0
             rx_buf = bytearray()
+            compound_assembler = NCLCompoundAssembler()
             # Keep MENU/LOBBY TCP connections alive across 30s heartbeats while player navigates menus or plays matches
             client_sock.settimeout(10.0)
             idle_seconds = 0
@@ -329,7 +338,8 @@ class PES2018GateServer:
                         frame_bytes = bytes(rx_buf[:expected_len])
                         del rx_buf[:expected_len]
                         should_close = self._process_one_frame(
-                            frame_bytes, seq, client_sock, send_lock, client_ip, client_port
+                            frame_bytes, seq, client_sock, send_lock, client_ip, client_port,
+                            compound_assembler=compound_assembler,
                         )
                         seq += 1
                         if should_close:
