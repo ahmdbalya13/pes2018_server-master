@@ -857,7 +857,7 @@ class PES2018NCLDispatcher:
                     'is_select_gk': str(rpc.get('is_select_gk') or 'YES'),
                     'auto_start_num': _to_int(rpc.get('auto_start_num'), 0),
                     'game_rating_limit': str(rpc.get('game_rating_limit') or 'NONE'),
-                    'status': 'OPEN',
+                    'status': 'WAITING',
                     'game_phase': 'WAIT',
                     'players': [player['pid']],
                     'match_id': self.next_match_id,
@@ -956,7 +956,7 @@ class PES2018NCLDispatcher:
                             'pid': int(mpid),
                             'is_room_owner': 'YES' if mpid == rm['owner_pid'] else 'NO',
                             'side': 'HOME' if idx == 0 else 'AWAY',
-                            'enter_no': idx + 1,
+                            'enter_no': idx,
                             'game_no': idx,
                         })
                     list_data.append({
@@ -979,7 +979,7 @@ class PES2018NCLDispatcher:
                             'owner_pname': str(owner['name']),
                             'npid': make_default_npid(owner['name']),
                             'xuid': 0,
-                            'xuid_one': '0',
+                            'xuid_one': 'NotImplement',
                             'psn_user_id': make_default_psn_user_id(owner['pid'], owner['name']),
                         },
                         'owner_lang': rm['owner_lang'],
