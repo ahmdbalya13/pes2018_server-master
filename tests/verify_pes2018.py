@@ -351,8 +351,19 @@ class TestPES2018Server(unittest.TestCase):
             self.assertTrue(proto_opt['P2P']['OnlineSystem']['VoiceChatEnable'])
             self.assertLess(len(gate.ncl.encode_rpc_frame(r_env, seq=1)), 700)
 
-            r_cur = gate.dispatcher.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 22}, client_ip='192.168.1.106')
+            r_cur = gate.dispatcher.handle_rpc({
+                'msgid': 'CMD_SET_CURRENTPLAYER',
+                'rqid': 22,
+                'name': 'linggar_gaming',
+                'npid': '\ufffd\ufffdhandler\ufffd\u0000%\ufffd\ufffddata\ufffdlinggar_gaming\ufffdterm\u0000\ufffddummy\ufffd\u0000\u0000\u0000\ufffdopt\ufffda5idps3\x00\ufffdreserved\ufffd\u0001\u0000\u0000\u0000\u0000\u0000\u0000\u0000',
+            }, client_ip='192.168.1.106')
             self.assertEqual(r_cur['key_size'], 0)
+            gate.dispatcher.handle_rpc({
+                'msgid': 'CMD_SET_CURRENTPLAYER',
+                'rqid': 18,
+                'name': 'gaming442_',
+                'npid': '\ufffd\ufffdhandler\ufffd\u0000!\ufffd\ufffddata\ufffdgaming442_\ufffdterm\u0000\ufffddummy\ufffd\u0000\u0000\u0000\ufffdopt\ufffda0idps3\x00\ufffdreserved\ufffd\u0001\u0000\u0000\u0000\u0000\u0000\u0000\u0000',
+            }, client_ip='192.168.1.107')
 
             r_pinfo = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_PLAYERINFO', 'rqid': 220, 'pid': 0}, client_ip='192.168.1.106')
             self.assertEqual(r_pinfo['result'], 'NOERR')
@@ -426,6 +437,8 @@ class TestPES2018Server(unittest.TestCase):
                 {'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 75, 'room_id': r_room['room_id']},
                 client_ip='192.168.1.107',
             )
+            self.assertEqual(r_rplist_2p['list_data'][0]['npid']['opt'], b'a5idps3\x00')
+            self.assertEqual(r_rplist_2p['list_data'][1]['npid']['opt'], b'a0idps3\x00')
             wire_2p = gate.ncl.encode_rpc_frame(r_rplist_2p, seq=75)
             self.assertEqual(gate.ncl.decode_frame(wire_2p)['msgpack']['list_num'], 2)
             wire_2p_zlib = gate.ncl.encode_rpc_frame(r_rplist_2p, seq=75, compress=True)

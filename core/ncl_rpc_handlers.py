@@ -83,16 +83,43 @@ def make_default_psn_user_id(pid: int, name: str) -> Dict[str, Any]:
     }
 
 
-def make_default_npid(name: str) -> Dict[str, Any]:
+def make_default_npid(name: str, opt: bytes = b'a5idps3\x00') -> Dict[str, Any]:
     return {
         'handler': {
             'data': str(name)[:16],
             'term': 0,
             'dummy': [0, 0, 0],
         },
-        'opt': b'a5idps3\x00',
+        'opt': bytes(opt),
         'reserved': [1, 0, 0, 0, 0, 0, 0, 0],
     }
+
+
+def _extract_npid_dict(raw_val: Any, fallback_name: str) -> Optional[Dict[str, Any]]:
+    """Extract {handler, opt, reserved} from either a dict or a PS3 raw-MessagePack string/bytes."""
+    if isinstance(raw_val, dict):
+        opt = raw_val.get('opt', b'a5idps3\x00')
+        if isinstance(opt, str):
+            opt = opt.encode('latin1')
+        elif isinstance(opt, (list, bytearray)):
+            opt = bytes(opt)
+        handler = raw_val.get('handler') if isinstance(raw_val.get('handler'), dict) else {}
+        return {
+            'handler': {
+                'data': str(handler.get('data') or fallback_name)[:16],
+                'term': int(handler.get('term', 0)),
+                'dummy': list(handler.get('dummy', [0, 0, 0])),
+            },
+            'opt': bytes(opt),
+            'reserved': list(raw_val.get('reserved', [1, 0, 0, 0, 0, 0, 0, 0])),
+        }
+    if isinstance(raw_val, (bytes, bytearray)):
+        raw_val = raw_val.decode('latin1')
+    if isinstance(raw_val, str) and 'opt' in raw_val:
+        m = re.search(r'opt.?([A-Za-z0-9_]{2,12}\x00)', raw_val)
+        if m:
+            return make_default_npid(fallback_name, opt=m.group(1).encode('ascii'))
+    return None
 
 
 def make_default_xsession_info() -> Dict[str, Any]:
@@ -226,7 +253,7 @@ class PES2018NCLDispatcher:
             'has_guest': 'NO',
             'psn_user_id': make_default_psn_user_id(mp['pid'], mp['name']),
             'xnaddr': make_default_xnaddr(),
-            'npid': make_default_npid(mp['name']),
+            'npid': mp.get('npid') or make_default_npid(mp['name']),
         }
 
     def _build_room_entries(self, rm: Optional[Dict[str, Any]], fallback_pid: int) -> List[Dict[str, Any]]:
@@ -614,6 +641,9 @@ class PES2018NCLDispatcher:
             # Setting key_size=0 and key='' keeps the static 56-byte Blowfish session cipher active!
             if isinstance(rpc.get('lang'), str):
                 player['lang'] = rpc['lang']
+            extracted_npid = _extract_npid_dict(rpc.get('npid'), player['name'])
+            if extracted_npid:
+                player['npid'] = extracted_npid
             return {
                 'msgid': 'CMD_SET_CURRENTPLAYER',
                 'rqid': rqid,
@@ -1121,7 +1151,7 @@ class PES2018NCLDispatcher:
                     'reflexive_addr': owner['reflexive_addr'],
                     'relayed_addr': owner['relayed_addr'],
                     'ntl_nat_type': int(owner.get('ntl_nat_type', 270532785)),
-                    'npid': make_default_npid(owner['name']),
+                    'npid': owner.get('npid') or make_default_npid(owner['name']),
                 },
             }
 
@@ -1641,7 +1671,7 @@ class PES2018NCLDispatcher:
                             'xuid': 0,
                             'xuid_one': '0',
                             'psn_user_id': make_default_psn_user_id(mp['pid'], mp['name']),
-                            'npid': make_default_npid(mp['name']),
+                            'npid': mp.get('npid') or make_default_npid(mp['name']),
                             'rating': 400,
                             'ml_team_name': '',
                             'ml_base_team_id': 0,
