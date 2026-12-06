@@ -1475,7 +1475,12 @@ class PES2018NCLDispatcher:
             rid = _to_int(rpc.get('room_id'), 0) or _to_int(player.get('room_id'), 0)
             with self.lock:
                 rm = self.rooms.get(rid)
-                pids = list(rm['players']) if rm else [player['pid']]
+                if rm is None and rid and player.get('room_id') != rid:
+                    # Room is gone (e.g. its last member left). Seen 2026-12-06 10:19:54: PS3 .35 kept
+                    # asking for deleted room 101 every 3 s and was told it was the room's only member.
+                    pids = []
+                else:
+                    pids = list(rm['players']) if rm else [player['pid']]
                 owner_pid = rm['owner_pid'] if rm else player['pid']
                 plist = [
                     self._build_roomplayer_item(

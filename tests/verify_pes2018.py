@@ -822,6 +822,20 @@ class TestPES2018Server(unittest.TestCase):
         self.assertEqual(wire_npid['opt'], list(b'a0idps3\x00'))
         self.assertEqual(decode_nested_map(wire_npid['handler'])['data'], 'gaming442_')
 
+    def test_player_list_of_deleted_room_is_empty(self):
+        """Uji 5 (10:19:54): after room 101 was deleted, PS3 .35 polled it and was listed as its only member."""
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = PES2018NCLDispatcher(profiles=PlayerProfileStore(os.path.join(tmp, 'p.db')))
+            room = dispatcher.handle_rpc({'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 156, 'name': 'Room gaming442_',
+                                          'max_players': 2}, client_ip='192.168.1.48')
+            dispatcher.handle_rpc({'msgid': 'CMD_LEAVE_ROOM', 'rqid': 166, 'error_code': ''}, client_ip='192.168.1.48')
+            self.assertNotIn(room['room_id'], dispatcher.rooms)
+            resp = dispatcher.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 107,
+                                          'room_id': room['room_id']}, client_ip='192.168.1.35')
+        self.assertEqual((resp['result'], resp['list_num'], resp['list_data']), ('NOERR', 0, []))
+
     def test_log_format_records_code_and_location(self):
         """setup_logging's filter adds the error code and 'file:line func()' location."""
         from config.logging_setup import LOG_FORMAT, _ContextFilter, log_error
