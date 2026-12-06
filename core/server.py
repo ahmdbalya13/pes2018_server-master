@@ -3,6 +3,7 @@ import datetime
 import json
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -438,6 +439,64 @@ def make_handler(state: PES2018ServerState):
     return PES2018RequestHandler
 
 
+class _LinuxGatewayForwarder:
+    """
+    Enables Linux IPv4 forwarding + outbound NAT MASQUERADE (non-LAN destinations only)
+    when PS3 consoles use this Ubuntu server IP (e.g. 192.168.1.10) as their Default Router.
+    Preserves true PS3 LAN source IPs (e.g. 192.168.1.35, 192.168.1.48) for all local traffic.
+    """
+
+    def __init__(self, lan_ip: str, iface: str = None):
+        self.lan_ip = lan_ip
+        parts = lan_ip.strip().split('.')
+        self.lan_cidr = f"{parts[0]}.{parts[1]}.{parts[2]}.0/24" if len(parts) == 4 else "192.168.1.0/24"
+        self.iface = iface or self._detect_default_iface()
+        self.active = False
+
+    @staticmethod
+    def _detect_default_iface() -> str:
+        try:
+            out = subprocess.check_output(['ip', 'route', 'show', 'default'], text=True, stderr=subprocess.DEVNULL)
+            tokens = out.split()
+            if 'dev' in tokens:
+                idx = tokens.index('dev')
+                if idx + 1 < len(tokens):
+                    return tokens[idx + 1]
+        except Exception:
+            pass
+        return 'enp2s0'
+
+    def start(self):
+        if not sys.platform.startswith('linux'):
+            return
+        if hasattr(os, 'geteuid') and os.geteuid() != 0:
+            return
+        cmds = [
+            ['sysctl', '-q', '-w', 'net.ipv4.ip_forward=1'],
+            ['sysctl', '-q', '-w', 'net.ipv4.conf.all.send_redirects=0'],
+            ['sysctl', '-q', '-w', f'net.ipv4.conf.{self.iface}.send_redirects=0'],
+            ['iptables', '-I', 'FORWARD', '1', '-s', self.lan_cidr, '-j', 'ACCEPT'],
+            ['iptables', '-I', 'FORWARD', '1', '-d', self.lan_cidr, '-j', 'ACCEPT'],
+            ['iptables', '-t', 'nat', '-A', 'POSTROUTING', '-s', self.lan_cidr, '!', '-d', self.lan_cidr, '-o', self.iface, '-j', 'MASQUERADE'],
+        ]
+        for c in cmds:
+            subprocess.run(c, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.active = True
+        print(f"[GATEWAY] IPv4 PSN/Internet forwarding active on {self.iface} for {self.lan_cidr} (Default Router = {self.lan_ip} ready)")
+
+    def stop(self):
+        if not self.active:
+            return
+        cmds = [
+            ['iptables', '-t', 'nat', '-D', 'POSTROUTING', '-s', self.lan_cidr, '!', '-d', self.lan_cidr, '-o', self.iface, '-j', 'MASQUERADE'],
+            ['iptables', '-D', 'FORWARD', '-s', self.lan_cidr, '-j', 'ACCEPT'],
+            ['iptables', '-D', 'FORWARD', '-d', self.lan_cidr, '-j', 'ACCEPT'],
+        ]
+        for c in cmds:
+            subprocess.run(c, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.active = False
+
+
 def create_server(host=None, port=None, db_path=None, log_dir='logs', state=None):
     host = host or SERVER_CONFIG.get('host', '0.0.0.0')
     port = port if port is not None else SERVER_CONFIG.get('port', 5739)
@@ -451,6 +510,8 @@ if __name__ == '__main__':
     parser.add_argument('--no-gate', action='store_true', help="Disable binding Gate TCP port 12000")
     parser.add_argument('--no-stun', action='store_true', help="Disable binding STUN UDP port 3478")
     parser.add_argument('--no-dns', action='store_true', help="Disable binding DNS UDP port 53")
+    parser.add_argument('--no-gateway', action='store_true', help="Disable automatic Linux IPv4 gateway forwarding for PS3 Default Router")
+    parser.add_argument('--iface', default=None, help="Linux network interface for gateway forwarding (auto-detected if omitted)")
     parser.add_argument('--gate-tls', action='store_true', help="Enable TLS 1.0-1.2 wrapper on Gate TCP port 12000")
     args = parser.parse_args()
 
@@ -459,6 +520,11 @@ if __name__ == '__main__':
     gate_srv = None
     stun_srv = None
     dns_srv = None
+    gw_fwd = None
+
+    if not args.no_gateway:
+        gw_fwd = _LinuxGatewayForwarder(lan_ip=shared_state.lan_ip, iface=args.iface)
+        gw_fwd.start()
 
     if not args.no_port_80:
         http_port = SERVER_CONFIG.get('http_port', 80)
@@ -511,6 +577,8 @@ if __name__ == '__main__':
         main_srv.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down PES 2018 server...")
+        if gw_fwd:
+            gw_fwd.stop()
         if dns_srv:
             dns_srv.stop()
         if stun_srv:
