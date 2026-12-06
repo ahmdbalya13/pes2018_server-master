@@ -185,6 +185,8 @@ class SimpleDNSServer:
                     data, addr = self.sock.recvfrom(4096)
                 except socket.timeout:
                     continue
+                except OSError:
+                    break
                 threading.Thread(
                     target=self._process,
                     args=(data, addr),
