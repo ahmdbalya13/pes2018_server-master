@@ -347,6 +347,12 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(r_plist['player_count'], 1)
             self.assertIsInstance(r_plist['player_data'][0]['division'], str)
 
+            r_env = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_SERVER_ENV', 'rqid': 21}, client_ip='192.168.1.106')
+            self.assertEqual(r_env['result'], 'NOERR')
+            proto_opt = json.loads(r_env['proto_opt'])
+            self.assertTrue(proto_opt['CS']['OnlineSystem']['VoiceChatEnable'])
+            self.assertTrue(proto_opt['P2P']['OnlineSystem']['VoiceChatEnable'])
+
             r_cur = gate.dispatcher.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 22}, client_ip='192.168.1.106')
             self.assertEqual(r_cur['key_size'], 0)
 
@@ -354,6 +360,8 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(r_pinfo['result'], 'NOERR')
             self.assertIsInstance(r_pinfo['favoriteTeam'], str)
             self.assertIsInstance(r_pinfo['favoritePlayer'], str)
+            self.assertIn('psn_user_id', r_pinfo)
+            self.assertIn('rankmatch_stats', r_pinfo)
             self.assertLess(len(gate.ncl.encode_rpc_frame(r_pinfo, seq=1)), 512)
 
             r_tx = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_STORE_TRANSACTION_STATE', 'rqid': 2201}, client_ip='192.168.1.106')

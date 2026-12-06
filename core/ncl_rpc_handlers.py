@@ -399,7 +399,7 @@ class PES2018NCLDispatcher:
                 'manner_warning_at_result': 'NO',
                 'ntl_allow_rtt_peak': 500,
                 'ntl_allow_rtt_avg': 300,
-                'proto_opt': '0',
+                'proto_opt': '{"CS":{"OnlineSystem":{"VoiceChatEnable":true}},"P2P":{"OnlineSystem":{"VoiceChatEnable":true}},"CS_HIGH_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"P2P_HIGH_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"CS_LOW_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"P2P_LOW_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"CS_GIVE_UP_QUICKLY_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"P2P_GIVE_UP_QUICKLY_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}}}',
                 'max_division': 'D12',
                 'teamlobby_game_rating_border_normal': 400,
                 'teamlobby_game_rating_border_hard': 700,
@@ -644,9 +644,23 @@ class PES2018NCLDispatcher:
                 'rqid': rqid,
                 'result': 'NOERR',
                 'name': str(target['name']),
-                'favoriteTeam': '101',
-                'favoritePlayer': '0',
-                'intro': 'G442 Playstation',
+                'xuid': 0,
+                'xuid_one': 'NotImplement',
+                'psn_user_id': {
+                    'account_id': 0,
+                    'online_id': str(target['name']),
+                    'is_valid_cache': 'NO',
+                },
+                'favoriteTeam': '',
+                'favoritePlayer': '',
+                'intro': '',
+                'rankmatch_stats': {
+                    'division': 'D10',
+                    'rating': 400,
+                    'win': 0,
+                    'lose': 0,
+                    'draw': 0,
+                },
             }
 
         if msgid == 'CMD_GET_STORE_PRODUCT_LIST':
