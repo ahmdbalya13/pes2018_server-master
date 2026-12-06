@@ -18,6 +18,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+import zlib
 
 from config.config import GAME_CONFIG, NCL_CONFIG
 from core.server import create_server
@@ -30,6 +31,7 @@ from network.ncl_codec import (
     NCLCodec,
     msgpack_decode_one,
     msgpack_encode,
+    pack_ncl_inner_payload,
     unpack_ncl_inner_payload,
 )
 from network.packet_decoder import PESPacketDecoder
@@ -605,6 +607,52 @@ class TestPES2018Server(unittest.TestCase):
         self.assertFalse([r for r in captured.records if getattr(r, 'error_code', None) == 'NCL-001'])
         self.assertIn('left online mode FREE', '\n'.join(r.getMessage() for r in captured.records))
 
+    # Decrypted NCL plaintext of a real zlib-compressed CMD_SEND_IPANDPORT_NTL
+    # (PS3 192.168.1.35, 2026-12-06 08:49:09, rqid 435): inner header 0x000000e3 (227) 0x00000168 (360) 01.
+    REAL_COMPRESSED_PLAINTEXT = (
+        '000000e30000016801789ceb5c9a5b9c9e99b2cdd9d7253ed8d5cf25de33c0d1cf25c03f2824de2fc46749516166ca59'
+        'c6cdcb8bcb8a4a2a0b5297f8bafa852e4bcec94ccd2b59e9e71ae2ece3e9ea17b23223bfb8243e3125a5e816835ed33a'
+        '1023b5b8383e2d313733a792717971627c4a6249e21627175f47475fe77cc760200d01b6eb8a52d372522b32cb52c9d3'
+        'bfa6283527b1323505976e06b86e474c60bb26af24273e2fb1241ee4b77302060cc6cb2af22026f9b72ececc4b645805'
+        '24e2f3f37232f352195617e41795c038cb1393e253f3524ba63180c14a20172273874184010b00003761808600000000'
+    )
+
+    def assert_ps3_can_read_compressed_reply(self, reply):
+        """Encode reply like the gate does, then read it the way the PS3 does: body_len first, then uncompressed_len."""
+        codec = NCLCodec(
+            blowfish_key=bytes.fromhex(NCL_CONFIG['blowfish_key_hex']),
+            endian=NCL_CONFIG['blowfish_endian'],
+            md5_mode=NCL_CONFIG['md5_mode'],
+        )
+        plain = bytes.fromhex(codec.decode_frame(codec.encode_rpc_frame(reply, seq=1))['decrypted_hex'])
+        body_len, uncomp_len, flag = struct.unpack_from('>IIB', plain, 0)
+        self.assertEqual(flag, 1)
+        self.assertLessEqual(9 + body_len, len(plain))  # the PS3 must not read past the frame
+        mp = zlib.decompress(plain[9:9 + body_len])
+        self.assertEqual(len(mp), uncomp_len)
+        self.assertEqual(msgpack_decode_one(mp, 0)[0]['msgid'], reply['msgid'])
+
+    def test_compressed_inner_header_matches_ps3_order(self):
+        """
+        The PS3 writes and reads the inner header as (body_len, uncompressed_len, flag): EBOOT frame
+        writer va=0x012637f0 and all 206 compressed PS3 frames of 2026-12-06. With the old swapped order
+        the PS3 dropped the compressed CMD_GET_SERVER_ENV (09:56:03) and stalled until it gave up.
+        """
+        real = unpack_ncl_inner_payload(bytes.fromhex(self.REAL_COMPRESSED_PLAINTEXT))
+        self.assertIsNotNone(real)
+        self.assertEqual((real['body_len'], real['uncompressed_len'], real['compressed']), (227, 360, True))
+        self.assertEqual(real['msgpack']['msgid'], 'CMD_SEND_IPANDPORT_NTL')
+        self.assertEqual(real['msgpack']['rqid'], 435)
+
+        mp = msgpack_encode({'msgid': 'CMD_TEST', 'rqid': 1, 'blob': 'x' * 900})
+        packed = pack_ncl_inner_payload(mp, compress=True)
+        body_len, uncomp_len, flag = struct.unpack_from('>IIB', packed, 0)
+        self.assertEqual((body_len, uncomp_len, flag), (len(packed) - 9, len(mp), 1))
+        self.assertEqual(unpack_ncl_inner_payload(packed)['msgpack']['blob'], 'x' * 900)
+
+        raw = pack_ncl_inner_payload(mp, compress=False)
+        self.assertEqual(struct.unpack_from('>IIB', raw, 0), (len(mp), len(mp), 0))
+
     def test_server_env_carries_p2p_key_after_join_online_mode(self):
         """
         A real PS3 asks CMD_GET_SERVER_ENV only at menu login and right after CMD_JOIN_ONLINE_MODE
@@ -639,6 +687,7 @@ class TestPES2018Server(unittest.TestCase):
             self.assertTrue(all(k == list(b'PESSERVERKEY2018') for k in keys_online.values()), keys_online)
             # Same size class as the community server's 296B compressed reply.
             self.assertLess(len(NCLCodec().encode_rpc_frame(resp_online, seq=1)), 350)
+            self.assert_ps3_can_read_compressed_reply(resp_online)
 
             dispatcher.handle_rpc({'msgid': 'CMD_LEAVE_ONLINE_MODE', 'rqid': 801, 'online_mode': 'FREE'}, client_ip=ip)
             _, keys_left = server_env(dispatcher, 802)

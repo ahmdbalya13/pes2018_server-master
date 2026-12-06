@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 NCL_XOR_MASK = b'\x5b\x9f\x2e\x64'
 NCL_HEADER_SIZE = 24
-NCL_INNER_HEADER_SIZE = 9  # struct '>IIB': (uncompressed_len, body_len, is_zlib_compressed)
+NCL_INNER_HEADER_SIZE = 9  # struct '>IIB': (body_len, uncompressed_len, is_zlib_compressed)
 NCL_VALID_FLAGS = (0x0060, 0x0000, 0x0020, 0x0040)  # outer-header flag values seen from PS3
 
 
@@ -508,11 +508,16 @@ def compute_ncl_md5(header8: bytes, ciphertext: bytes, mode: str = 'header8_plus
 
 def pack_ncl_inner_payload(mp_bytes: bytes, compress: bool = False) -> bytes:
     """
-    Build the exact 9-byte Konami NCL inner header ('>IIB') + MessagePack payload
-    verified from PES 2018 PS3 EBOOT.ELF (va=0x12637d4..0x1263848):
-      - uint32 BE: uncompressed_len
-      - uint32 BE: body_len (equals uncompressed_len when is_compressed == 0)
+    Build the 9-byte Konami NCL inner header ('>IIB') + MessagePack payload:
+      - uint32 BE: body_len (bytes that follow the header: the zlib stream when compressed)
+      - uint32 BE: uncompressed_len (MessagePack length; equals body_len when not compressed)
       - uint8    : is_compressed (0 = raw MessagePack, 1 = zlib stream)
+
+    Field order verified twice: the PS3 frame writer in EBOOT.ELF (va=0x012637f0..0x01263848)
+    writes the compressed buffer's size first, then the original length, then the flag; and all
+    206 compressed frames real PS3s sent on 2026-12-06 have body_len first (e.g. CMD_SEND_IPANDPORT_NTL
+    227 / 360). The order used to be swapped, so the PS3 read past the end of every compressed
+    reply, dropped it and waited for a timeout (CMD_GET_SERVER_ENV:ERR_CLIENT_TIMEOUT).
     """
     uncomp_len = len(mp_bytes)
     if compress:
@@ -521,18 +526,19 @@ def pack_ncl_inner_payload(mp_bytes: bytes, compress: bool = False) -> bytes:
     else:
         body = mp_bytes
         flag = 0
-    return struct.pack('>IIB', uncomp_len, len(body), flag) + body
+    return struct.pack('>IIB', len(body), uncomp_len, flag) + body
 
 
 def unpack_ncl_inner_payload(plaintext: bytes) -> Optional[Dict[str, Any]]:
     """
-    Parse the canonical 9-byte Konami NCL inner header ('>IIB') at offset 0.
+    Parse the canonical 9-byte Konami NCL inner header ('>IIB': body_len, uncompressed_len,
+    is_compressed; see pack_ncl_inner_payload) at offset 0.
     Returns {'inner_offset': 9, 'uncompressed_len': ..., 'body_len': ..., 'compressed': ..., 'msgpack': obj}
     when valid, else None.
     """
     if len(plaintext) < NCL_INNER_HEADER_SIZE + 1:
         return None
-    uncomp_len, body_len, comp_flag = struct.unpack_from('>IIB', plaintext, 0)
+    body_len, uncomp_len, comp_flag = struct.unpack_from('>IIB', plaintext, 0)
     if comp_flag not in (0, 1):
         return None
     if body_len <= 0 or NCL_INNER_HEADER_SIZE + body_len > len(plaintext):
@@ -540,7 +546,7 @@ def unpack_ncl_inner_payload(plaintext: bytes) -> Optional[Dict[str, Any]]:
     body = plaintext[NCL_INNER_HEADER_SIZE:NCL_INNER_HEADER_SIZE + body_len]
     try:
         raw_mp = zlib.decompress(body) if comp_flag == 1 else body
-        if comp_flag == 0 and uncomp_len != body_len:
+        if len(raw_mp) != uncomp_len:
             return None
         obj, _ = msgpack_decode_one(raw_mp, 0)
         if isinstance(obj, dict):
