@@ -358,6 +358,86 @@ class PES2018NCLDispatcher:
             if peer and peer.get('ip'):
                 self.pending_pushes.setdefault(peer['ip'], []).append(dict(msg))
 
+    def _watch_matching_msg(self, pair: Dict[str, Any], rqid: int, fallback: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Build CMD_WATCH_MATCHING (state FOUND) for a Quick Match pair. Caller must hold self.lock.
+
+        Args:
+            pair: quickmatch_pairs entry ({'pids': [owner_pid, other_pid], 'match_id': int}).
+            rqid: rqid to put in the message (the recipient's CMD_START_MATCHING rqid).
+            fallback: Player dict used if a member pid is unknown.
+
+        Returns:
+            The push map with both members (fields read by the parser at va=0x0160f1a8).
+        """
+        members = []
+        for idx, mpid in enumerate(pair['pids']):
+            mp = self.pid_info.get(mpid, fallback)
+            members.append({
+                'matching_order': idx + 1,
+                'is_owner': 'YES' if idx == 0 else 'NO',
+                'pid': int(mp['pid']),
+                'pname': str(mp['name']),
+                'host_addr': mp['host_addr'],
+                'reflexive_addr': mp['reflexive_addr'],
+                'relayed_addr': mp['relayed_addr'],
+                'ntl_nat_type': int(mp.get('ntl_nat_type', 1)),
+                'has_guestplayer': 'NO',
+                'xsession_info': make_default_xsession_info(),
+                'xuid': 0,
+                'xuid_one': '0',
+                'psn_user_id': make_default_psn_user_id(mp['name']),
+                'npid': _player_npid(mp),
+                'rating': 400,
+                'ml_team_name': '',
+                'ml_base_team_id': 0,
+                'manner': 'A',
+                'region': 'REGION_NA',
+                'team_power_lv': 3,
+                'league': 0,
+                'team_power': 1500,
+                'xnaddr': make_default_xnaddr(),
+                'division': 'D12',
+                'guest_info': {
+                    'name': '',
+                    'is_platform_guest': 'NO',
+                    'guest_xuid': 0,
+                    'guest_xuid_one': '0',
+                    'guest_psn_user_id': make_default_psn_user_id(''),
+                },
+                'side': 'HOME' if idx == 0 else 'AWAY',
+                'retry_num': 0,
+                'base_team_id': 101,
+                'team_name': 'FC BARCELONA',
+                'hometown_info': {'area': 0, 'country': 0, 'region': 0, 'city': 0},
+                'game_result_wdl': {'win': 0, 'draw': 0, 'lose': 0},
+                'is_pes_league_mode': 'NO',
+            })
+        return {
+            'msgid': 'CMD_WATCH_MATCHING',
+            'rqid': rqid,
+            'result': 'NOERR',
+            'player_num': len(members),
+            'member': members,
+            'matching_state': 'FOUND',
+            'is_special_match': 'NO',
+            'special_match_rate': 100,
+            'ping': 5,
+            'is_first_rookie_match': 'NO',
+        }
+        return {
+            'msgid': 'CMD_WATCH_MATCHING',
+            'rqid': rqid,
+            'result': 'NOERR',
+            'player_num': len(members),
+            'member': members,
+            'matching_state': 'FOUND',
+            'is_special_match': 'NO',
+            'special_match_rate': 100,
+            'ping': 5,
+            'is_first_rookie_match': 'NO',
+        }
+
     def pop_all_pending_pushes(self) -> Dict[str, List[Dict[str, Any]]]:
         """
         Take every queued push and clear the queue.
@@ -1782,9 +1862,15 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_START_MATCHING':
+            # CMD_WATCH_MATCHING is a push (its parser va=0x0160f1a8 sits with the other WATCH_*
+            # push parsers), so the PS3 never asks for the result: once two PS3s are queued, both
+            # are told here. Each push carries the rqid of that PS3's own CMD_START_MATCHING.
             with self.lock:
+                player['matching_rqid'] = rqid
                 if player['pid'] not in self.quickmatch_queue and player['pid'] not in self.quickmatch_pairs:
                     self.quickmatch_queue.append(player['pid'])
+                logger.info("[QUICKMATCH] %s (pid %s) started matching (type=%s, rqid=%s, queue=%s)",
+                            client_ip, player['pid'], rpc.get('matching_type'), rqid, self.quickmatch_queue)
                 if len(self.quickmatch_queue) >= 2:
                     p1 = self.quickmatch_queue.pop(0)
                     p2 = self.quickmatch_queue.pop(0)
@@ -1792,6 +1878,13 @@ class PES2018NCLDispatcher:
                     self.next_match_id += 1
                     self.quickmatch_pairs[p1] = pair_info
                     self.quickmatch_pairs[p2] = pair_info
+                    for mpid in (p1, p2):
+                        peer = self.pid_info.get(mpid)
+                        if peer and peer.get('ip'):
+                            self.pending_pushes.setdefault(peer['ip'], []).append(
+                                self._watch_matching_msg(pair_info, int(peer.get('matching_rqid', 1)), peer))
+                    logger.info("[QUICKMATCH] paired pid %s (owner) with pid %s, match_id %s",
+                                p1, p2, pair_info['match_id'])
             return {
                 'msgid': 'CMD_START_MATCHING',
                 'rqid': rqid,
@@ -1821,65 +1914,11 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_WATCH_MATCHING':
+            # Normally pushed by CMD_START_MATCHING; answered the same way if a PS3 does ask.
             with self.lock:
                 pair = self.quickmatch_pairs.get(player['pid'])
                 if pair:
-                    members = []
-                    for idx, mpid in enumerate(pair['pids']):
-                        mp = self.pid_info.get(mpid, player)
-                        members.append({
-                            'matching_order': idx + 1,
-                            'is_owner': 'YES' if idx == 0 else 'NO',
-                            'pid': int(mp['pid']),
-                            'pname': str(mp['name']),
-                            'host_addr': mp['host_addr'],
-                            'reflexive_addr': mp['reflexive_addr'],
-                            'relayed_addr': mp['relayed_addr'],
-                            'ntl_nat_type': int(mp.get('ntl_nat_type', 1)),
-                            'has_guestplayer': 'NO',
-                            'xsession_info': make_default_xsession_info(),
-                            'xuid': 0,
-                            'xuid_one': '0',
-                            'psn_user_id': make_default_psn_user_id(mp['name']),
-                            'npid': _player_npid(mp),
-                            'rating': 400,
-                            'ml_team_name': '',
-                            'ml_base_team_id': 0,
-                            'manner': 'A',
-                            'region': 'REGION_NA',
-                            'team_power_lv': 3,
-                            'league': 0,
-                            'team_power': 1500,
-                            'xnaddr': make_default_xnaddr(),
-                            'division': 'D12',
-                            'guest_info': {
-                                'name': '',
-                                'is_platform_guest': 'NO',
-                                'guest_xuid': 0,
-                                'guest_xuid_one': '0',
-                                'guest_psn_user_id': make_default_psn_user_id(''),
-                            },
-                            'side': 'HOME' if idx == 0 else 'AWAY',
-                            'retry_num': 0,
-                            'base_team_id': 101,
-                            'team_name': 'FC BARCELONA',
-                            'hometown_info': {'area': 0, 'country': 0, 'region': 0, 'city': 0},
-                            'game_result_wdl': {'win': 0, 'draw': 0, 'lose': 0},
-                            'is_pes_league_mode': 'NO',
-                        })
-                    return {
-                        'msgid': 'CMD_WATCH_MATCHING',
-                        'rqid': rqid,
-                        'result': 'NOERR',
-                        'player_num': len(members),
-                        'member': members,
-                        'matching_state': 'FOUND',
-                        'is_special_match': 'NO',
-                        'special_match_rate': 100,
-                        'ping': 5,
-                        'is_first_rookie_match': 'NO',
-                    }
-
+                    return self._watch_matching_msg(pair, rqid, player)
                 return {
                     'msgid': 'CMD_WATCH_MATCHING',
                     'rqid': rqid,
@@ -1892,6 +1931,31 @@ class PES2018NCLDispatcher:
                     'ping': 5,
                     'is_first_rookie_match': 'NO',
                 }
+
+        if msgid == 'CMD_SEND_MATCHING_RESULT':
+            # Sent after the P2P attempt with the matched opponent (request va=0x015ca774: member,
+            # vs_member, error_code, game_sycom, gamerelay_ip_addr/port; reply: result only).
+            # A non-empty error_code is already logged as NCL-002 above.
+            vs = rpc.get('vs_member')
+            vs_map = vs if isinstance(vs, dict) else decode_nested_map(vs)
+            vs_pid = vs_map.get('pid') if isinstance(vs_map, dict) else None
+            logger.info("[QUICKMATCH] %s (pid %s) matching result vs pid %s: error_code=%r game_sycom=%r",
+                        client_ip, player['pid'], vs_pid, rpc.get('error_code'), rpc.get('game_sycom'))
+            return self._simple_ack(msgid, rqid, rpc)
+
+        if msgid == 'CMD_REQWATCHL_BLOCK_MATCH_LIST':
+            # Matches being played in the block (reply va=0x015b8bd8: room_name, home, away, score_*,
+            # game_phase, match_id, room_number). This server does not track running matches yet.
+            return {
+                'msgid': msgid,
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'list_type': 'ADD',
+                'list_num': 0,
+                'list_key_name': 'match_id',
+                'list_data': [],
+            }
 
         if msgid == 'CMD_LOGIN':
             # A fresh login is back at the menu: no P2P key until CMD_JOIN_ONLINE_MODE again
@@ -1998,6 +2062,7 @@ class PES2018NCLDispatcher:
             with self.lock:
                 if player['pid'] in self.quickmatch_queue:
                     self.quickmatch_queue.remove(player['pid'])
+                self.quickmatch_pairs.pop(player['pid'], None)
             lid = player.get('lobby_id')
             lob = self.lobbies.get_lobby(str(lid)) if lid else None
             if lob:

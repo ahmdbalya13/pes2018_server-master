@@ -822,6 +822,32 @@ class TestPES2018Server(unittest.TestCase):
         self.assertEqual(wire_npid['opt'], list(b'a0idps3\x00'))
         self.assertEqual(decode_nested_map(wire_npid['handler'])['data'], 'gaming442_')
 
+    def test_quick_match_pushes_found_to_both_ps3s(self):
+        """CMD_WATCH_MATCHING is a push: both queued PS3s must be told, each with its own START_MATCHING rqid."""
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = PES2018NCLDispatcher(profiles=PlayerProfileStore(os.path.join(tmp, 'p.db')))
+            first = dispatcher.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 40, 'matching_type': 'FREE'},
+                                          client_ip='192.168.1.48')
+            self.assertEqual(first['result'], 'NOERR')
+            self.assertEqual(dispatcher.pop_all_pending_pushes(), {})
+            dispatcher.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 77, 'matching_type': 'FREE'},
+                                  client_ip='192.168.1.35')
+            pushes = dispatcher.pop_all_pending_pushes()
+            for ip, own_rqid in (('192.168.1.48', 40), ('192.168.1.35', 77)):
+                (push,) = pushes[ip]
+                self.assertEqual((push['msgid'], push['rqid'], push['player_num']), ('CMD_WATCH_MATCHING', own_rqid, 2))
+                self.assertEqual([(m['pid'], m['is_owner'], m['side']) for m in push['member']],
+                                 [(10048, 'YES', 'HOME'), (10035, 'NO', 'AWAY')])
+                self.assert_ps3_can_read_compressed_reply(push)
+            result = dispatcher.handle_rpc({'msgid': 'CMD_SEND_MATCHING_RESULT', 'rqid': 78, 'error_code': '',
+                                            'vs_member': {'pid': 10048}}, client_ip='192.168.1.35')
+            self.assertEqual(result['result'], 'NOERR')
+            blocks = dispatcher.handle_rpc({'msgid': 'CMD_REQWATCHL_BLOCK_MATCH_LIST', 'rqid': 79},
+                                           client_ip='192.168.1.35')
+            self.assertEqual((blocks['list_num'], blocks['list_data']), (0, []))
+
     def test_player_list_of_deleted_room_is_empty(self):
         """Uji 5 (10:19:54): after room 101 was deleted, PS3 .35 polled it and was listed as its only member."""
         from core.ncl_rpc_handlers import PES2018NCLDispatcher
