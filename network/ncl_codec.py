@@ -521,7 +521,7 @@ class NCLCodec:
         if compress is None:
             msgid = rpc_obj.get('msgid', '')
             use_compress = (
-                len(mp_bytes) > 4096
+                len(mp_bytes) > 800
                 and msgid not in ('CMD_GET_SVRLIST', 'CMD_GET_URLLIST', 'CMD_GET_TRIAL_URLLIST')
             )
         else:

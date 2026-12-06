@@ -432,7 +432,7 @@ class TestPES2018Server(unittest.TestCase):
             self.assertIn('CMD_WATCH_ENTRY_GAME', owner_push_ids)
             self.assertIn('CMD_WATCH_DECIDE_GAMEENV', joiner_push_ids)
 
-            # 2-player CMD_REQWATCHL_ROOMPLAYERLIST_NTL & in-room CMD_GET_SERVER_ENV default to comp_flag=0 (< 4096B)
+            # 2-player CMD_REQWATCHL_ROOMPLAYERLIST_NTL & in-room CMD_GET_SERVER_ENV auto-compress (< 700B / < 350B)
             r_rplist_2p = gate.dispatcher.handle_rpc(
                 {'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 75, 'room_id': r_room['room_id']},
                 client_ip='192.168.1.107',
@@ -440,17 +440,14 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(r_rplist_2p['list_data'][0]['npid']['opt'], b'a5idps3\x00')
             self.assertEqual(r_rplist_2p['list_data'][1]['npid']['opt'], b'a0idps3\x00')
             wire_2p = gate.ncl.encode_rpc_frame(r_rplist_2p, seq=75)
+            self.assertLess(len(wire_2p), 700)
             self.assertEqual(gate.ncl.decode_frame(wire_2p)['msgpack']['list_num'], 2)
-            wire_2p_zlib = gate.ncl.encode_rpc_frame(r_rplist_2p, seq=75, compress=True)
-            self.assertLess(len(wire_2p_zlib), 700)
-            self.assertEqual(gate.ncl.decode_frame(wire_2p_zlib)['msgpack']['list_num'], 2)
 
             r_env_room = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_SERVER_ENV', 'rqid': 76}, client_ip='192.168.1.107')
             self.assertIn('KeyExchangeEncryptionKey', r_env_room['proto_opt'])
             wire_env_room = gate.ncl.encode_rpc_frame(r_env_room, seq=76)
+            self.assertLess(len(wire_env_room), 350)
             self.assertIn('KeyExchangeEncryptionKey', gate.ncl.decode_frame(wire_env_room)['msgpack']['proto_opt'])
-            wire_env_room_zlib = gate.ncl.encode_rpc_frame(r_env_room, seq=76, compress=True)
-            self.assertLess(len(wire_env_room_zlib), 350)
 
             # Cross-PS3 System Notice, Room Notice, and SETENV RoomState transitions
             gate.dispatcher.handle_rpc(
