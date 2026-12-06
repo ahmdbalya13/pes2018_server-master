@@ -345,7 +345,8 @@ class TestPES2018Server(unittest.TestCase):
 
             r_plist = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_PLAYERLIST', 'rqid': 21}, client_ip='192.168.1.106')
             self.assertEqual(r_plist['player_count'], 1)
-            self.assertIsInstance(r_plist['player_data'][0]['division'], str)
+            self.assertIsInstance(r_plist['player_data'], dict)
+            self.assertIsInstance(r_plist['player_data']['division'], int)
 
             r_env = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_SERVER_ENV', 'rqid': 21}, client_ip='192.168.1.106')
             self.assertEqual(r_env['result'], 'NOERR')
@@ -428,7 +429,7 @@ class TestPES2018Server(unittest.TestCase):
                 self.assertEqual(data['msgid'], 'CMD_SEND_AUTHORIZATION_CODE')
                 self.assertEqual(data['rqid'], 0)
                 self.assertEqual(data['result'], 'NOERR')
-                self.assertIsInstance(data['account_id'], str)
+                self.assertIsInstance(data['account_id'], int)
 
                 # Verify HTTP POST /VT088-U1/flow/ (CMD_GET_DLC_FILELIST)
                 flow_body = 'msgid=CMD_GET_DLC_FILELIST&rqid=1&urltype=FLOW&file_type=LIVEDATA&region=REGION_NA&pid=10106'

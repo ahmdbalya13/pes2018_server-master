@@ -210,13 +210,13 @@ def make_handler(state: PES2018ServerState):
                 dispatcher = getattr(state, 'ncl_dispatcher', None)
                 if dispatcher is not None:
                     player = dispatcher._get_or_assign_player(client_ip, hint_name=online_id)
-                    account_id = str(player['account_id'])
+                    account_id = int(player['account_id'])
                 else:
                     try:
                         last_octet = int(client_ip.strip().split('.')[-1])
                     except (ValueError, IndexError):
                         last_octet = 1
-                    account_id = str(10000 + last_octet)
+                    account_id = 10000 + last_octet
                 self._send_json({
                     'msgid': 'CMD_SEND_AUTHORIZATION_CODE',
                     'rqid': rqid,

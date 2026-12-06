@@ -462,23 +462,23 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_GET_PLAYERLIST':
-            # Verified @ va=0x01594090: division & name are STR; pid, date, point, match_num, rating are INT
-            pdata = [
-                {
-                    'pid': int(player['pid']),
-                    'date': now,
-                    'point': 1000,
-                    'name': str(player['name']),
-                    'match_num': 0,
-                    'division': 'D12',
-                    'rating': 400,
-                }
-            ]
+            # Matched to working community server (komunitas_room.pcap, 208B):
+            # player_data is a single map (not a list) and division is an int.
+            pdata = {
+                'pid': int(player['pid']),
+                'date': now,
+                'match_num': 0,
+                'point': 1000,
+                'division': 1,
+                'name': str(player['name']),
+                'rating': 400,
+            }
             return {
                 'msgid': 'CMD_GET_PLAYERLIST',
                 'rqid': rqid,
+                'client': 'NETCLIENT',
                 'result': 'NOERR',
-                'player_count': len(pdata),
+                'player_count': 1,
                 'player_data': pdata,
             }
 
