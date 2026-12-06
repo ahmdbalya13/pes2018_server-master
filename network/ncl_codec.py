@@ -504,9 +504,10 @@ class NCLCodec:
         rpc_obj: Dict[str, Any],
         seq: int = 1,
         flags: int = 0x0060,
-        compress: bool = False,
+        compress: Optional[bool] = None,
     ) -> bytes:
         """Serialize a MessagePack RPC dict (with nested structs as raw blobs) + 9-byte NCL header + Blowfish/XOR."""
         mp_bytes = msgpack_encode_ncl_rpc(rpc_obj)
-        inner_payload = pack_ncl_inner_payload(mp_bytes, compress=compress)
+        use_compress = (len(mp_bytes) > 512) if compress is None else bool(compress)
+        inner_payload = pack_ncl_inner_payload(mp_bytes, compress=use_compress)
         return self.encode_frame(inner_payload, seq=seq, flags=flags)
