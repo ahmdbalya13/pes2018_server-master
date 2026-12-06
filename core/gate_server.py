@@ -14,6 +14,7 @@ if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
 from config.config import DNS_CONFIG, NCL_CONFIG, SERVER_CONFIG, get_local_lan_ip
+from core.error_tracker import ErrorTracker
 from core.ncl_rpc_handlers import PES2018NCLDispatcher
 from network.ncl_codec import NCL_HEADER_SIZE, NCLCodec, ncl_xor
 from network.packet_decoder import PESPacketDecoder
@@ -34,6 +35,7 @@ class PES2018GateServer:
         use_tls=False,
         dispatcher=None,
         state=None,
+        error_tracker=None,
     ):
         self.host = host
         self.port = port or SERVER_CONFIG.get('gate_tcp_port', 12000)
@@ -70,6 +72,7 @@ class PES2018GateServer:
         self.running = False
         self.server_sock = None
         self.logger = logging.getLogger('PES2018_GATE_12000')
+        self.error_tracker = error_tracker or getattr(state, 'error_tracker', None) or ErrorTracker(log_dir=self.log_dir)
         self.ssl_ctx = self._build_ssl_context() if self.use_tls else None
 
     def _build_ssl_context(self):
@@ -137,7 +140,14 @@ class PES2018GateServer:
                         target_sock.sendall(push_bytes)
                 except OSError as exc:
                     self.logger.warning(f"Failed sending push {push_map.get('msgid')} to {target_ip}: {exc}")
+                    self.error_tracker.log_error(
+                        category='PUSH_SEND_ERROR',
+                        client_ip=target_ip,
+                        message=f"Failed sending push {push_map.get('msgid')} (rqid={push_map.get('rqid')}): {exc}",
+                        exc=exc,
+                    )
                     break
+                self.error_tracker.inspect_outgoing_rpc(target_ip, push_map, len(push_bytes), is_push=True)
                 self._log_event({
                     'timestamp': datetime.now().isoformat(),
                     'event': 'rpc_push',
@@ -195,16 +205,51 @@ class PES2018GateServer:
             + f"\n  HEX: {data.hex()}"
         )
 
+        if ncl_info is not None:
+            if not ncl_info.get('md5_valid'):
+                self.error_tracker.log_error(
+                    category='NCL_MD5_ERROR',
+                    client_ip=client_ip,
+                    message=f"Invalid NCL frame MD5 (seq={seq}, size={len(data)}B)",
+                    details={'flags': ncl_info.get('flags_hex'), 'payload_len': ncl_info.get('payload_len')},
+                )
+            elif not isinstance(ncl_info.get('msgpack'), dict):
+                self.error_tracker.log_error(
+                    category='NCL_DECODE_ERROR',
+                    client_ip=client_ip,
+                    message=f"Could not decode MessagePack inside NCL frame (seq={seq}, size={len(data)}B)",
+                    details={'decrypted_hex': ncl_info.get('decrypted_hex')},
+                )
+        elif info['type'] == 'Unknown PES Data':
+            self.error_tracker.log_error(
+                category='NON_NCL_PACKET',
+                client_ip=client_ip,
+                message=f"Unexpected non-NCL packet on Gate port {self.port} ({len(data)}B)",
+                details={'hex_prefix': data[:64].hex()},
+            )
+
         if ncl_info and isinstance(ncl_info.get('msgpack'), dict):
             rpc = ncl_info['msgpack']
+            self.error_tracker.inspect_incoming_rpc(client_ip, rpc, len(data))
             is_disconnect = rpc.get('msgid') == 'CMD_DISCONNECT'
             if not is_disconnect:
                 self._register_active_client(client_ip, client_sock, send_lock)
             print(f"[GATE:{self.port}] Decrypted RPC: {json.dumps(rpc, default=str)}")
-            resp_map, reply_bytes = self._build_rpc_response_with_map(ncl_info, client_ip=client_ip)
+            try:
+                resp_map, reply_bytes = self._build_rpc_response_with_map(ncl_info, client_ip=client_ip)
+            except Exception as exc:
+                self.error_tracker.log_error(
+                    category='RPC_DISPATCH_ERROR',
+                    client_ip=client_ip,
+                    message=f"Exception handling {rpc.get('msgid')} (rqid={rpc.get('rqid')}): {exc}",
+                    details={'rpc': rpc},
+                    exc=exc,
+                )
+                raise
             if reply_bytes:
                 with send_lock:
                     client_sock.sendall(reply_bytes)
+                self.error_tracker.inspect_outgoing_rpc(client_ip, resp_map, len(reply_bytes), is_push=False)
                 self._log_event({
                     'timestamp': datetime.now().isoformat(),
                     'event': 'rpc_reply',
@@ -302,6 +347,12 @@ class PES2018GateServer:
 
         except ssl.SSLError as e:
             print(f"[GATE:{self.port}] TLS Handshake error from {client_ip}:{client_port}: {e}")
+            self.error_tracker.log_error(
+                category='TLS_ERROR',
+                client_ip=client_ip,
+                message=f"TLS handshake error on port {client_port}: {e}",
+                exc=e,
+            )
             self._log_event({
                 'timestamp': datetime.now().isoformat(),
                 'event': 'tls_error',
@@ -311,6 +362,12 @@ class PES2018GateServer:
             })
         except Exception as e:
             self.logger.error(f"Gate client error {addr}: {e}")
+            self.error_tracker.log_error(
+                category='GATE_CLIENT_ERROR',
+                client_ip=client_ip,
+                message=f"Unhandled Gate exception from {client_ip}:{client_port}: {e}",
+                exc=e,
+            )
         finally:
             self._unregister_active_client(client_ip, client_sock)
             try:

@@ -16,6 +16,7 @@ if base_dir not in sys.path:
     sys.path.insert(0, base_dir)
 
 from config.config import DNS_CONFIG, GAME_CONFIG, SERVER_CONFIG, get_local_lan_ip
+from core.error_tracker import ErrorTracker
 from core.gate_server import PES2018GateServer
 from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
@@ -44,6 +45,7 @@ class PES2018ServerState:
         self.gate_port = SERVER_CONFIG.get('gate_tcp_port', 15010)
         self.log_dir = log_dir
         os.makedirs(self.log_dir, exist_ok=True)
+        self.error_tracker = ErrorTracker(log_dir=self.log_dir)
         self.ntl_log_path = os.path.join(self.log_dir, 'ntl_http_requests.jsonl')
         self.log_lock = threading.Lock()
 
@@ -118,6 +120,15 @@ def make_handler(state: PES2018ServerState):
             logger.info("%s - %s", self.address_string(), format % args)
 
         def _send_json(self, payload: dict, status: int = 200):
+            if status >= 400:
+                client_ip = self.client_address[0] if self.client_address else 'unknown'
+                state.error_tracker.log_error(
+                    category='HTTP_ERROR',
+                    client_ip=client_ip,
+                    message=f"HTTP {status} on {self.command} {self.path}",
+                    details=payload,
+                    include_context=False,
+                )
             body = json.dumps(payload).encode('utf-8')
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -127,6 +138,14 @@ def make_handler(state: PES2018ServerState):
             self.wfile.write(body)
 
         def _send_text(self, text: str, status: int = 200):
+            if status >= 400:
+                client_ip = self.client_address[0] if self.client_address else 'unknown'
+                state.error_tracker.log_error(
+                    category='HTTP_ERROR',
+                    client_ip=client_ip,
+                    message=f"HTTP {status} on {self.command} {self.path}: {text[:200]}",
+                    include_context=False,
+                )
             body = text.encode('utf-8')
             self.send_response(status)
             self.send_header('Content-Type', 'text/plain; charset=utf-8')
@@ -516,6 +535,12 @@ if __name__ == '__main__':
     args = parser.parse_args()
 
     main_srv, shared_state = create_server()
+    shared_state.error_tracker.install_global_hooks()
+    shared_state.error_tracker.log_session_start(
+        f"lan_ip={shared_state.lan_ip} http={SERVER_CONFIG.get('http_port', 80)} "
+        f"api={main_srv.server_port} gate={shared_state.gate_port}"
+    )
+    print(f"[ERROR_TRACKER] Live single-file error log active at: {shared_state.error_tracker.log_path}")
     http80_srv = None
     gate_srv = None
     stun_srv = None
@@ -532,10 +557,12 @@ if __name__ == '__main__':
             http80_srv, _ = create_server(port=http_port, state=shared_state)
             threading.Thread(target=http80_srv.serve_forever, daemon=True).start()
             print(f"[NTL HTTP] Listening on 0.0.0.0:{http_port} for POST /ntl/api/GateInfo.php -> Gate {shared_state.lan_ip}:{shared_state.gate_port}")
-        except PermissionError:
+        except PermissionError as e:
             print(f"[WARN] Cannot bind port {http_port} without root! Run with: sudo python3 core/server.py")
+            shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Cannot bind HTTP port {http_port} without root", exc=e, include_context=False)
         except OSError as e:
             print(f"[WARN] Could not bind port {http_port}: {e}")
+            shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind HTTP port {http_port}: {e}", exc=e, include_context=False)
 
     if not args.no_gate:
         try:
@@ -547,6 +574,7 @@ if __name__ == '__main__':
             threading.Thread(target=gate_srv.start, daemon=True).start()
         except OSError as e:
             print(f"[WARN] Could not bind Gate port {shared_state.gate_port}: {e}")
+            shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind Gate port {shared_state.gate_port}: {e}", exc=e, include_context=False)
 
     if not args.no_stun:
         stun_port = SERVER_CONFIG.get('stun_port', 3478)
@@ -555,6 +583,7 @@ if __name__ == '__main__':
                 stun_srv.start()
             except OSError as e:
                 print(f"[WARN] Could not bind STUN port {stun_port}: {e}")
+                shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind STUN port {stun_port}: {e}", exc=e, include_context=False)
         stun_srv = STUNServer(port=stun_port, log_dir=shared_state.log_dir)
         threading.Thread(target=_run_stun, daemon=True).start()
 
@@ -566,10 +595,12 @@ if __name__ == '__main__':
         def _run_dns():
             try:
                 dns_srv.start()
-            except PermissionError:
+            except PermissionError as e:
                 print(f"[WARN] Cannot bind DNS port {dns_port} without root! Run with: sudo python3 core/server.py")
+                shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Cannot bind DNS port {dns_port} without root", exc=e, include_context=False)
             except OSError as e:
                 print(f"[WARN] Could not bind DNS port {dns_port}: {e}")
+                shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind DNS port {dns_port}: {e}", exc=e, include_context=False)
         threading.Thread(target=_run_dns, daemon=True).start()
 
     print(f"[SERVER] PES 2018 (PS3) API Server - {GAME_CONFIG['rental_name']} running on {shared_state.lan_ip}:{main_srv.server_port}")
@@ -577,6 +608,7 @@ if __name__ == '__main__':
         main_srv.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down PES 2018 server...")
+        shared_state.error_tracker.log_session_stop()
         if gw_fwd:
             gw_fwd.stop()
         if dns_srv:
