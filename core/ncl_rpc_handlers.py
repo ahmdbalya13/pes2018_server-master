@@ -324,7 +324,7 @@ class PES2018NCLDispatcher:
             return pinfo
 
     def build_url_list(self) -> List[Dict[str, str]]:
-        # Keep <= 15 items (MessagePack fixarray 0x9x) and < 800B total wire frame
+        # Keep 12 items (MessagePack fixarray 0x9c) and ~840B (< 1024B) total wire frame
         # so the response fits cleanly without compression and covers all Friendly Match HTTP lookups.
         base = self._http_base()
         return [
@@ -334,9 +334,6 @@ class PES2018NCLDispatcher:
             {'type': 'HTTP_TEST', 'url': f'{base}/VT088-U1/http_test'},
             {'type': 'WEB_API', 'url': f'{base}/VT088-U1/webapi/'},
             {'type': 'AVATAR', 'url': f'{base}/VT088-U1/webapi/'},
-            {'type': 'ONLINEID', 'url': f'{base}/VT088-U1/webapi/'},
-            {'type': 'P2PMATCH', 'url': f'{base}/VT088-U1/webapi/'},
-            {'type': 'RECORD', 'url': f'{base}/VT088-U1/webapi/'},
             {'type': 'FLOW', 'url': f'{base}/VT088-U1/flow/'},
             {'type': 'LIVE_UPDATE', 'url': f'{base}/VT088-U1/liveupdate/'},
             {'type': 'TOPMENU', 'url': f'{base}/VT088-U1/topmenu/'},
