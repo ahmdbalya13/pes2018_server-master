@@ -81,22 +81,22 @@ def make_default_npid(name: str) -> Dict[str, Any]:
         'handler': {
             'data': str(name)[:16],
             'term': 0,
-            'dummy': [0, 0, 0],
+            'dummy': b'\x00\x00\x00',
         },
-        'opt': [0] * 8,
-        'reserved': [0] * 8,
+        'opt': b'a5idps3\x00',
+        'reserved': b'\x01\x00\x00\x00\x00\x00\x00\x00',
     }
 
 
 def make_default_xsession_info() -> Dict[str, Any]:
     return {
-        'xnkid_ab': [0] * 8,
-        'xnkey_ab': [0] * 16,
+        'xnkid_ab': b'\x00' * 8,
+        'xnkey_ab': b'\x00' * 16,
         'ina': 0,
         'ina_online': 0,
         'port_online': 0,
-        'ab_enet': [0] * 6,
-        'ab_online': [0] * 20,
+        'ab_enet': b'\x00' * 6,
+        'ab_online': b'\x00' * 20,
     }
 
 
@@ -105,8 +105,8 @@ def make_default_xnaddr() -> Dict[str, Any]:
         'ina': 0,
         'ina_online': 0,
         'port_online': 0,
-        'ab_enet': [0] * 6,
-        'ab_online': [0] * 20,
+        'ab_enet': b'\x00' * 6,
+        'ab_online': b'\x00' * 20,
     }
 
 

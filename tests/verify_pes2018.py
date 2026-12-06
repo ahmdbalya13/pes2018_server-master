@@ -385,6 +385,15 @@ class TestPES2018Server(unittest.TestCase):
                 {'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 23, 'name': 'G442 Match 1'},
                 client_ip='192.168.1.106',
             )
+            r_rplist = gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 232, 'room_id': r_room['room_id']},
+                client_ip='192.168.1.106',
+            )
+            self.assertEqual(r_rplist['result'], 'NOERR')
+            self.assertEqual(r_rplist['list_num'], 1)
+            self.assertIsInstance(r_rplist['list_data'][0]['npid']['opt'], bytes)
+            self.assertIsInstance(r_rplist['list_data'][0]['xnaddr']['ab_enet'], bytes)
+            self.assertGreater(len(gate.ncl.encode_rpc_frame(r_rplist, seq=1)), 200)
             r_blist = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_BLOCKLIST', 'rqid': 230}, client_ip='192.168.1.106')
             self.assertEqual(r_blist['count'], 1)
             self.assertEqual(r_blist['bklist'][0]['block_id'], 1)
