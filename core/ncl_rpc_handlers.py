@@ -223,6 +223,48 @@ def make_default_npid(name: str) -> Dict[str, Any]:
     }
 
 
+def _parse_npid(value: Any) -> Optional[Dict[str, Any]]:
+    """
+    Read the PS3's own SceNpId from CMD_SET_CURRENTPLAYER 'npid' (nested blob, with 'handler'
+    nested again) into the same shape make_default_npid() returns, so it can be echoed back.
+
+    Real example (PS3 192.168.1.48): handler {data 'gaming442_', term 0, dummy [0,0,0]},
+    opt = bytes of 'a0idps3' + 0x00, reserved [1,0,0,0,0,0,0,0]. 'opt' differs per console
+    (192.168.1.35 sends 'a5idps3' + 0x00), so a fixed default is wrong for other consoles.
+
+    Returns:
+        The npid map, or None when the value is missing or not in that shape.
+    """
+    npid = decode_nested_map(value)
+    handler = decode_nested_map(npid.get('handler')) if npid else None
+    if not npid or not handler:
+        return None
+
+    def int_list(v: Any, size: int) -> Optional[List[int]]:
+        ok = isinstance(v, list) and len(v) == size and all(isinstance(x, int) and 0 <= x <= 255 for x in v)
+        return list(v) if ok else None
+
+    data, term = handler.get('data'), handler.get('term')
+    dummy = int_list(handler.get('dummy'), 3)
+    opt, reserved = int_list(npid.get('opt'), 8), int_list(npid.get('reserved'), 8)
+    if not isinstance(data, str) or not isinstance(term, int) or None in (dummy, opt, reserved):
+        return None
+    return {
+        'handler': {'data': str(data), 'term': term, 'dummy': dummy},
+        'opt': opt,
+        'reserved': reserved,
+    }
+
+
+def _player_npid(p: Dict[str, Any]) -> Dict[str, Any]:
+    """The npid to send for a player: its own (from CMD_SET_CURRENTPLAYER) if known, else the default."""
+    own = p.get('npid')
+    if own:
+        return {'handler': dict(own['handler'], dummy=list(own['handler']['dummy'])),
+                'opt': list(own['opt']), 'reserved': list(own['reserved'])}
+    return make_default_npid(p['name'])
+
+
 def make_default_xsession_info() -> Dict[str, Any]:
     """Build an empty Xbox 'xsession_info' map; the shared NCL schema requires it even on PS3."""
     return {
@@ -484,7 +526,7 @@ class PES2018NCLDispatcher:
             'has_guest': 'NO',
             'psn_user_id': make_default_psn_user_id(mp['name']),
             'xnaddr': make_default_xnaddr(),
-            'npid': make_default_npid(mp['name']),
+            'npid': _player_npid(mp),
         }
 
     def _build_room_entries(self, rm: Optional[Dict[str, Any]], fallback_pid: int) -> List[Dict[str, Any]]:
@@ -881,6 +923,9 @@ class PES2018NCLDispatcher:
             # Setting key_size=0 and key='' keeps the static 56-byte Blowfish session cipher active!
             if isinstance(rpc.get('lang'), str):
                 player['lang'] = rpc['lang']
+            own_npid = _parse_npid(rpc.get('npid'))
+            if own_npid:
+                player['npid'] = own_npid
             return {
                 'msgid': 'CMD_SET_CURRENTPLAYER',
                 'rqid': rqid,
@@ -1264,8 +1309,13 @@ class PES2018NCLDispatcher:
                 self.next_match_id += 1
                 self.rooms[room_id] = room
                 player['room_id'] = room_id
-                player['watching_roomlist'] = False
                 room_item = self._build_roomlist_item(room)
+                # The creator is still watching the room list (CMD_REQWATCHL_ROOMLIST just before),
+                # so it gets its own new room too, like a joiner gets the room-list UPDATE for the
+                # room it joins (community server, trafikomunitas.pcap rqid=74).
+                if player.get('watching_roomlist'):
+                    self.pending_pushes.setdefault(client_ip, []).append(self._roomlist_push(player, 'ADD', room_item))
+                player['watching_roomlist'] = False
                 self._push_roomlist_watch_unlocked('ADD', room_item, exclude_ips=(client_ip,))
 
             return {
@@ -1334,7 +1384,7 @@ class PES2018NCLDispatcher:
                     'reflexive_addr': owner['reflexive_addr'],
                     'relayed_addr': owner['relayed_addr'],
                     'ntl_nat_type': int(owner.get('ntl_nat_type', 270532785)),
-                    'npid': make_default_npid(owner['name']),
+                    'npid': _player_npid(owner),
                 },
             }
 
@@ -1786,7 +1836,7 @@ class PES2018NCLDispatcher:
                             'xuid': 0,
                             'xuid_one': '0',
                             'psn_user_id': make_default_psn_user_id(mp['name']),
-                            'npid': make_default_npid(mp['name']),
+                            'npid': _player_npid(mp),
                             'rating': 400,
                             'ml_team_name': '',
                             'ml_base_team_id': 0,

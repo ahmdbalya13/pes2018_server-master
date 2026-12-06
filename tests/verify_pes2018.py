@@ -763,6 +763,65 @@ class TestPES2018Server(unittest.TestCase):
         self.assertEqual([r.error_code for r in captured.records], ['NCL-002'])
         self.assertIn('VZLN128', captured.records[0].getMessage())
 
+    # Decrypted NCL plaintext of a real CMD_SET_CURRENTPLAYER (PS3 192.168.1.48, 2026-12-06 10:06:05, rqid 18).
+    # Its npid.opt is 'a0idps3' + 0x00; the old fixed default sent 'a5idps3' + 0x00 (the value of 192.168.1.35).
+    REAL_SET_CURRENTPLAYER_48_PLAINTEXT = (
+        '00000176000001df01789c4d8e414e233110453d5760cb8a1b8c800b44490ba2096ed449349a55c9d8456361978ded8e'
+        'c29a0b8c341b9623c6a413081a3688bbb0e02c748005b5f8fa557afabf5ed9f6ad8db5564ffda3018c8b09f4a75555f0'
+        'c9f1a8f7aba872b8d06aab8db3902e3de6a3824f17d268a4b4e2c5a43f1a76643682ea9be97811b0d68e565571302c39'
+        'f0dec2cbe851e6c3e1c16126afd50b1b5db5678294c1f0c276aeb21249dcd5c26aaaf7f77721270c96ddaac6dacb3f8c'
+        'b17fcea76bf15d2b1ff7d83260c4304375fd8d7dcc03791052ba861268c5f2bce974b95170846beed2d07a83b6fb3693'
+        'b0f8b5e9448bc8d611cd2990037926d20d2f1f9491a00cc4245213ef790983f2271f95bdc17f71422e586140e9e82475'
+        'f063e7a423e84211ac53d84ef90fdef1adb40a3084bff79fc4b926b5eac2aaa2372ef932a404d4d8c8de9d45416cbd71'
+        '3311b42089ac7dbf6bfa3462ce9e3f9208658226496848cf93b6c8d6cac3a9360846c7f4fbf1ebb6e9606ff56ebe3700'
+    )
+
+    def test_room_creator_gets_own_room_and_real_npid(self):
+        """
+        Uji 4 (2026-12-06 10:06): PS3 .48 still left its new room with VZLN128. The creator watches the
+        room list right before CMD_CREATEJOIN_ROOM and must get its own room as an ADD push (a joiner
+        gets the UPDATE for the room it joins), and the room player list must carry its real npid.
+        """
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from network.ncl_codec import decode_nested_map
+
+        ip = '192.168.1.48'
+        set_current = unpack_ncl_inner_payload(bytes.fromhex(self.REAL_SET_CURRENTPLAYER_48_PLAINTEXT))
+        self.assertIsNotNone(set_current)
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = PES2018NCLDispatcher(profiles=PlayerProfileStore(os.path.join(tmp, 'p.db')))
+            dispatcher.handle_rpc(set_current['msgpack'], client_ip=ip)
+            dispatcher.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMLIST', 'rqid': 52}, client_ip=ip)
+            dispatcher.pending_pushes.clear()
+            room = dispatcher.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 55, 'name': 'Room gaming442_', 'match_type': 'OC_FREE',
+                'lang': 'US', 'max_players': 2, 'password': '', 'vs_com': 'PL_VS_PL',
+            }, client_ip=ip)
+
+            own = [p for p in dispatcher.pending_pushes.get(ip, []) if p['msgid'] == 'CMD_REQWATCHL_ROOMLIST']
+            self.assertEqual(len(own), 1)
+            self.assertEqual((own[0]['rqid'], own[0]['list_type'], own[0]['list_num']), (52, 'ADD', 1))
+            self.assertEqual(own[0]['list_data'][0]['room_id'], room['room_id'])
+
+            plist = dispatcher.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 57,
+                                           'room_id': room['room_id']}, client_ip=ip)
+        npid = plist['list_data'][0]['npid']
+        self.assertEqual(npid['opt'], list(b'a0idps3\x00'))
+        self.assertEqual(npid['handler'], {'data': 'gaming442_', 'term': 0, 'dummy': [0, 0, 0]})
+        self.assertEqual(npid['reserved'], [1, 0, 0, 0, 0, 0, 0, 0])
+
+        # On the wire npid is a nested blob; the PS3 must read back exactly its own value.
+        codec = NCLCodec(
+            blowfish_key=bytes.fromhex(NCL_CONFIG['blowfish_key_hex']),
+            endian=NCL_CONFIG['blowfish_endian'],
+            md5_mode=NCL_CONFIG['md5_mode'],
+        )
+        wire_item = codec.decode_frame(codec.encode_rpc_frame(plist, seq=57))['msgpack']['list_data'][0]
+        wire_item = decode_nested_map(wire_item)  # each list item is itself a nested blob
+        wire_npid = decode_nested_map(wire_item['npid'])
+        self.assertEqual(wire_npid['opt'], list(b'a0idps3\x00'))
+        self.assertEqual(decode_nested_map(wire_npid['handler'])['data'], 'gaming442_')
+
     def test_log_format_records_code_and_location(self):
         """setup_logging's filter adds the error code and 'file:line func()' location."""
         from config.logging_setup import LOG_FORMAT, _ContextFilter, log_error
