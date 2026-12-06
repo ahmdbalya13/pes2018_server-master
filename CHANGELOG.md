@@ -14,6 +14,7 @@
 - Peringatan untuk frame NCL dengan MD5 salah, frame gagal didekripsi, dan data non-NCL di port 12000.
 - `.gitignore`, DocBlock (docstring) di semua modul/kelas/fungsi, 2 tes baru untuk logging.
 - Handler `CMD_SEND_LOG`, `CMD_CHECK_CHEAT`, `CMD_CHECK_STRING` (muncul sebagai `NCL-001` saat uji PS3 nyata). Parser balasan di EBOOT hanya membaca `msgid`/`rqid`/`result`, jadi balasannya tetap `NOERR`; isi permintaannya (log dari PS3, checksum, teks yang dicek) kini dicatat di `pes_server.log`.
+- Handler `CMD_LEAVE_ONLINE_MODE` (parser balasan EBOOT `va=0x015ae9f8` hanya membaca `msgid`/`rqid`/`result`): balas `NOERR`, keluarkan PS3 dari antrean Quick Match dan lobby, catat `[ONLINE] ... left online mode`.
 
 ### Changed
 - `print()` di server diganti logger agar tercatat di file.

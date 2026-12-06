@@ -578,6 +578,27 @@ class TestPES2018Server(unittest.TestCase):
         self.assertIn('param_check_sum=5678 entry_check_sum=1234', text)
         self.assertIn("str='Room G442'", text)
 
+    def test_leave_online_mode_acks_and_leaves_quickmatch_queue(self):
+        """CMD_LEAVE_ONLINE_MODE (seen from a real PS3) gets NOERR, no NCL-001, and drops the PS3 from the Quick Match queue."""
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+
+        req = {'msgid': 'CMD_LEAVE_ONLINE_MODE', 'rqid': 662, 'client': 'NETCLIENT', 'svrtype': 'MENU',
+               'pid': 10035, 'online_mode': 'FREE'}
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = PES2018NCLDispatcher(profiles=PlayerProfileStore(os.path.join(tmp, 'p.db')))
+            dispatcher.handle_rpc({'msgid': 'CMD_SEND_HEARTBEAT', 'rqid': 1}, client_ip='192.168.1.35')
+            pid = dispatcher.ip_to_pid['192.168.1.35']
+            self.assertEqual(pid, 10035)
+            dispatcher.quickmatch_queue.append(pid)
+            with self.assertLogs('PES2018_NCL', level='INFO') as captured:
+                resp = dispatcher.handle_rpc(req, client_ip='192.168.1.35')
+
+        # The EBOOT reply parser reads only msgid, rqid and result.
+        self.assertEqual(resp, {'msgid': 'CMD_LEAVE_ONLINE_MODE', 'rqid': 662, 'client': 'NETCLIENT', 'result': 'NOERR'})
+        self.assertNotIn(pid, dispatcher.quickmatch_queue)
+        self.assertFalse([r for r in captured.records if getattr(r, 'error_code', None) == 'NCL-001'])
+        self.assertIn('left online mode FREE', '\n'.join(r.getMessage() for r in captured.records))
+
     def test_log_format_records_code_and_location(self):
         """setup_logging's filter adds the error code and 'file:line func()' location."""
         from config.logging_setup import LOG_FORMAT, _ContextFilter, log_error

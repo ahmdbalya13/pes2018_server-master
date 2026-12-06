@@ -1828,6 +1828,25 @@ class PES2018NCLDispatcher:
                 'result': 'NOERR',
             }
 
+        if msgid == 'CMD_LEAVE_ONLINE_MODE':
+            # Verified @ va=0x015ae9f8..0x015af368 (request: pid, online_mode; reply: result only).
+            # No entry in the command error table, so NOERR is the only reply. A real PS3 sends it
+            # after CMD_LEAVE_BLOCK + CMD_LEAVE_LOBBY when backing out of the online menu.
+            # Safety net: a PS3 that left online mode must not stay in the Quick Match queue or a
+            # lobby, or another console could be paired with (or see) a player who is gone.
+            with self.lock:
+                if player['pid'] in self.quickmatch_queue:
+                    self.quickmatch_queue.remove(player['pid'])
+            lid = player.get('lobby_id')
+            lob = self.lobbies.get_lobby(str(lid)) if lid else None
+            if lob:
+                lob.remove_player(str(player['pid']))
+            logger.info(
+                "[ONLINE] %s (pid %s) left online mode %s (room_id=%s)",
+                client_ip, player['pid'], rpc.get('online_mode'), player.get('room_id', 0),
+            )
+            return self._simple_ack(msgid, rqid, rpc)
+
         # ------------------------------------------------------------------
         # Client reports and checks. Verified in EBOOT.ELF: each reply parser reads only
         # msgid, rqid and result, so a bare NOERR is the complete success reply. The
