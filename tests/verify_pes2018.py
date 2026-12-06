@@ -391,7 +391,7 @@ class TestPES2018Server(unittest.TestCase):
             )
             self.assertEqual(r_rplist['result'], 'NOERR')
             self.assertEqual(r_rplist['list_num'], 1)
-            self.assertIsInstance(r_rplist['list_data'][0]['npid']['opt'], list)
+            self.assertIsInstance(r_rplist['list_data'][0]['npid']['opt'], bytes)
             self.assertIsInstance(r_rplist['list_data'][0]['xnaddr']['ab_enet'], list)
             wire_1p = gate.ncl.encode_rpc_frame(r_rplist, seq=1)
             self.assertGreater(len(wire_1p), 700)

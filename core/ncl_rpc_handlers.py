@@ -90,7 +90,7 @@ def make_default_npid(name: str) -> Dict[str, Any]:
             'term': 0,
             'dummy': [0, 0, 0],
         },
-        'opt': list(b'a5idps3\x00'),
+        'opt': b'a5idps3\x00',
         'reserved': [1, 0, 0, 0, 0, 0, 0, 0],
     }
 
@@ -1017,9 +1017,8 @@ class PES2018NCLDispatcher:
                 self.next_match_id += 1
                 self.rooms[room_id] = room
                 player['room_id'] = room_id
-                player['watching_roomlist'] = False
                 room_item = self._build_roomlist_item(room)
-                self._push_roomlist_watch_unlocked('ADD', room_item, exclude_ips=(client_ip,))
+                self._push_roomlist_watch_unlocked('ADD', room_item)
 
             return {
                 'msgid': 'CMD_CREATEJOIN_ROOM',
@@ -1733,6 +1732,7 @@ class PES2018NCLDispatcher:
                     if isinstance(rpc.get('pkOnOff'), str):
                         rm['gameenv']['pkOnOff'] = str(rpc['pkOnOff'])
                     game_env_update = dict(rm['gameenv'])
+                    self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(rm))
                     targets = [self.pid_info.get(mpid) for mpid in rm['players']]
                 else:
                     targets = [player]
