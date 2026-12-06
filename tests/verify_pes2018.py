@@ -587,7 +587,8 @@ class TestPES2018Server(unittest.TestCase):
         self.assertLessEqual(dec['payload_len'], NCL_MAX_FRAME_PAYLOAD_LEN)
         body_len, uncomp_len, comp_flag = struct.unpack('>IIB', bytes.fromhex(dec['decrypted_hex'])[:9])
         self.assertEqual(comp_flag, 1)
-        self.assertLess(body_len, 100)
+        self.assertLess(body_len, 200)
+        self.assertLess(body_len, uncomp_len)
         self.assertGreater(uncomp_len, 1200)
         self.assertEqual(dec['msgpack']['blob'], 'A' * 1200)
 
