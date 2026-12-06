@@ -605,6 +605,50 @@ class TestPES2018Server(unittest.TestCase):
         self.assertFalse([r for r in captured.records if getattr(r, 'error_code', None) == 'NCL-001'])
         self.assertIn('left online mode FREE', '\n'.join(r.getMessage() for r in captured.records))
 
+    def test_server_env_carries_p2p_key_after_join_online_mode(self):
+        """
+        A real PS3 asks CMD_GET_SERVER_ENV only at menu login and right after CMD_JOIN_ONLINE_MODE
+        (2026-12-06 logs, rqid 785 and 800), never inside a room. The P2P key must be in the second
+        reply, as on the community server, and gone again after leaving online mode or a new login.
+        """
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+
+        ip = '192.168.1.35'
+
+        def server_env(dispatcher, rqid):
+            resp = dispatcher.handle_rpc({'msgid': 'CMD_GET_SERVER_ENV', 'rqid': rqid}, client_ip=ip)
+            self.assertEqual(resp['result'], 'NOERR')
+            profiles = json.loads(resp['proto_opt'])
+            keys = {name: (p.get('Domain') or {}).get('KeyExchangeEncryptionKey') for name, p in profiles.items()}
+            return resp, keys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = PES2018NCLDispatcher(profiles=PlayerProfileStore(os.path.join(tmp, 'p.db')))
+            dispatcher.handle_rpc({'msgid': 'CMD_LOGIN', 'rqid': 769, 'username': '2733'}, client_ip=ip)
+            _, keys_login = server_env(dispatcher, 785)
+            self.assertTrue(all(k is None for k in keys_login.values()), keys_login)
+
+            join = dispatcher.handle_rpc(
+                {'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 796, 'client': 'NETCLIENT', 'pid': 10035,
+                 'online_mode': 'FREE', 'patch_version': '1.05.02', 'dlc_version': '0.00', 'livedata_version': '0'},
+                client_ip=ip,
+            )
+            self.assertEqual(join, {'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 796, 'client': 'NETCLIENT', 'result': 'NOERR'})
+            resp_online, keys_online = server_env(dispatcher, 800)
+            self.assertEqual(len(keys_online), 8)
+            self.assertTrue(all(k == list(b'PESSERVERKEY2018') for k in keys_online.values()), keys_online)
+            # Same size class as the community server's 296B compressed reply.
+            self.assertLess(len(NCLCodec().encode_rpc_frame(resp_online, seq=1)), 350)
+
+            dispatcher.handle_rpc({'msgid': 'CMD_LEAVE_ONLINE_MODE', 'rqid': 801, 'online_mode': 'FREE'}, client_ip=ip)
+            _, keys_left = server_env(dispatcher, 802)
+            self.assertTrue(all(k is None for k in keys_left.values()), keys_left)
+
+            dispatcher.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 803, 'online_mode': 'FREE'}, client_ip=ip)
+            dispatcher.handle_rpc({'msgid': 'CMD_LOGIN', 'rqid': 804, 'username': '2733'}, client_ip=ip)
+            _, keys_relogin = server_env(dispatcher, 805)
+            self.assertTrue(all(k is None for k in keys_relogin.values()), keys_relogin)
+
     # Decrypted NCL plaintext of a real CMD_SET_GAMEENV (PS3 192.168.1.48, 2026-12-06 09:24:04, rqid 527).
     REAL_SET_GAMEENV_PLAINTEXT = (
         '000000ae000000af01789c258c4d0a82401840a3766d5a7422d10f137484b4a095f833ca57339339a3e40182ce51e6'

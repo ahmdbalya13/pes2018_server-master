@@ -42,7 +42,6 @@ _PROTO_OPT_LEVELS = (
 _SIMPLE_ACK_COMMANDS = frozenset({
     'CMD_SEND_PSID',
     'CMD_CREATE_PLAYER',
-    'CMD_JOIN_ONLINE_MODE',
     'CMD_SEND_HEARTBEAT',
     'CMD_SEND_ALIVE',
     'CMD_SET_GAMETEAM',
@@ -83,11 +82,12 @@ def _build_proto_opt(with_key_exchange: bool) -> str:
     Build the compact JSON string for CMD_GET_SERVER_ENV 'proto_opt'.
 
     Matched to the working community server: at login every profile only enables voice
-    chat; inside a room or Quick Match pair each profile also carries the P2P
-    KeyExchangeEncryptionKey "PESSERVERKEY2018" (as a list of byte values).
+    chat; once the PS3 is in online mode (Friendly Match / Quick Match) each profile also
+    carries the P2P KeyExchangeEncryptionKey "PESSERVERKEY2018" (as a list of byte values).
+    The EBOOT reads it into each profile's 'Domain' settings (va=0x00c8ad04..0x00c8f994).
 
     Args:
-        with_key_exchange: True for in-session (room / quick match) replies.
+        with_key_exchange: True after CMD_JOIN_ONLINE_MODE, or in a room / Quick Match pair.
 
     Returns:
         JSON text without whitespace, e.g. '{"CS":{"OnlineSystem":{"VoiceChatEnable":true}},...}'.
@@ -773,8 +773,16 @@ class PES2018NCLDispatcher:
         # ------------------------------------------------------------------
         if msgid == 'CMD_GET_SERVER_ENV':
             # Matched to working community server (komunitas_live.pcap 584B at login;
-            # trafikomunitas.pcap 296B zlib-compressed with PESSERVERKEY2018 inside rooms/matches).
-            in_session = bool(player.get('room_id')) or (player['pid'] in self.quickmatch_pairs)
+            # trafikomunitas.pcap 296B zlib-compressed with PESSERVERKEY2018 for online play).
+            # A real PS3 asks for the server env only twice: at menu login and right after
+            # CMD_JOIN_ONLINE_MODE, never again before creating/joining a room. So the P2P key
+            # must already be in the reply after CMD_JOIN_ONLINE_MODE; keying it on room_id
+            # alone meant the PS3 never got it (and left every new room with VZLN128).
+            in_session = (
+                bool(player.get('online_mode'))
+                or bool(player.get('room_id'))
+                or (player['pid'] in self.quickmatch_pairs)
+            )
             proto_opt = _PROTO_OPT_IN_SESSION if in_session else _PROTO_OPT_LOBBY
             return {
                 'msgid': 'CMD_GET_SERVER_ENV',
@@ -1831,6 +1839,9 @@ class PES2018NCLDispatcher:
                 }
 
         if msgid == 'CMD_LOGIN':
+            # A fresh login is back at the menu: no P2P key until CMD_JOIN_ONLINE_MODE again
+            # (also clears the mode of a PS3 that was switched off without leaving online mode).
+            player.pop('online_mode', None)
             return {
                 'msgid': 'CMD_LOGIN',
                 'rqid': rqid,
@@ -1915,12 +1926,20 @@ class PES2018NCLDispatcher:
                 'result': 'NOERR',
             }
 
+        if msgid == 'CMD_JOIN_ONLINE_MODE':
+            # Reply is a bare NOERR (verified simple command). Remember the mode: from now on
+            # CMD_GET_SERVER_ENV carries the P2P KeyExchangeEncryptionKey (see that handler).
+            player['online_mode'] = str(rpc.get('online_mode') or 'FREE')
+            logger.info("[ONLINE] %s (pid %s) joined online mode %s", client_ip, player['pid'], player['online_mode'])
+            return self._simple_ack(msgid, rqid, rpc)
+
         if msgid == 'CMD_LEAVE_ONLINE_MODE':
             # Verified @ va=0x015ae9f8..0x015af368 (request: pid, online_mode; reply: result only).
             # No entry in the command error table, so NOERR is the only reply. A real PS3 sends it
             # after CMD_LEAVE_BLOCK + CMD_LEAVE_LOBBY when backing out of the online menu.
             # Safety net: a PS3 that left online mode must not stay in the Quick Match queue or a
             # lobby, or another console could be paired with (or see) a player who is gone.
+            player.pop('online_mode', None)
             with self.lock:
                 if player['pid'] in self.quickmatch_queue:
                     self.quickmatch_queue.remove(player['pid'])
