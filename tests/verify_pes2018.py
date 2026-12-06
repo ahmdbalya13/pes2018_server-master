@@ -520,6 +520,45 @@ class TestPES2018Server(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_single_file_error_tracker(self):
+        import tempfile
+        from core.error_tracker import ErrorTracker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tracker = ErrorTracker(log_dir=tmp)
+            tracker.log_session_start('unit-test')
+            tracker.inspect_incoming_rpc('192.168.1.48', {'msgid': 'CMD_SEND_HEARTBEAT', 'rqid': 1}, 104)
+            tracker.inspect_incoming_rpc('192.168.1.48', {'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 71, 'room_id': 101}, 128)
+            tracker.inspect_outgoing_rpc('192.168.1.48', {'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 71, 'result': 'NOERR'}, 528)
+            tracker.inspect_incoming_rpc(
+                '192.168.1.48',
+                {'msgid': 'CMD_LEAVE_ROOM', 'rqid': 73, 'error_code': 'UQOW108'},
+                112,
+            )
+            tracker.inspect_incoming_rpc(
+                '192.168.1.48',
+                {
+                    'msgid': 'CMD_SET_CURRENTPLAYER',
+                    'rqid': 18,
+                    'name': 'gaming442_',
+                    'abnormal_disocn': 'YES',
+                    'cmd_err': 'CMD_GET_SERVER_ENV:ERR_CLIENT_TIMEOUT',
+                    'discon_kind': 'MENU_SERVER_DISCONNECT_CLIENT',
+                    'discon_game_mode': 'ONLINE_LOBBY',
+                },
+                472,
+            )
+            tracker.inspect_outgoing_rpc('192.168.1.48', {'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 99, 'result': 'ERR_FAIL'}, 96)
+
+            content = open(tracker.log_path, 'r', encoding='utf-8').read()
+            self.assertIn('SERVER START', content)
+            self.assertIn('[PS3_CLIENT_ERROR]', content)
+            self.assertIn('UQOW108', content)
+            self.assertIn('CMD_JOIN_ROOM_NTL rqid=71', content)
+            self.assertNotIn('CMD_SEND_HEARTBEAT', content)
+            self.assertIn('[PS3_ABNORMAL_DISCON]', content)
+            self.assertIn('[RPC_ERROR_REPLY]', content)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

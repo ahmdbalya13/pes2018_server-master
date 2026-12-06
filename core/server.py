@@ -516,11 +516,16 @@ class _LinuxGatewayForwarder:
         self.active = False
 
 
+class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def create_server(host=None, port=None, db_path=None, log_dir='logs', state=None):
     host = host or SERVER_CONFIG.get('host', '0.0.0.0')
     port = port if port is not None else SERVER_CONFIG.get('port', 5739)
     state = state or PES2018ServerState(db_path=db_path, log_dir=log_dir)
-    return ThreadingHTTPServer((host, port), make_handler(state)), state
+    return _ReusableThreadingHTTPServer((host, port), make_handler(state)), state
 
 
 if __name__ == '__main__':
