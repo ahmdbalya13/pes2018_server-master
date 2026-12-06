@@ -81,22 +81,22 @@ def make_default_npid(name: str) -> Dict[str, Any]:
         'handler': {
             'data': str(name)[:16],
             'term': 0,
-            'dummy': b'\x00\x00\x00',
+            'dummy': [0, 0, 0],
         },
-        'opt': b'a5idps3\x00',
-        'reserved': b'\x01\x00\x00\x00\x00\x00\x00\x00',
+        'opt': list(b'a5idps3\x00'),
+        'reserved': [1, 0, 0, 0, 0, 0, 0, 0],
     }
 
 
 def make_default_xsession_info() -> Dict[str, Any]:
     return {
-        'xnkid_ab': b'\x00' * 8,
-        'xnkey_ab': b'\x00' * 16,
+        'xnkid_ab': [],
+        'xnkey_ab': [],
         'ina': 0,
         'ina_online': 0,
         'port_online': 0,
-        'ab_enet': b'\x00' * 6,
-        'ab_online': b'\x00' * 20,
+        'ab_enet': [],
+        'ab_online': [],
     }
 
 
@@ -105,8 +105,8 @@ def make_default_xnaddr() -> Dict[str, Any]:
         'ina': 0,
         'ina_online': 0,
         'port_online': 0,
-        'ab_enet': b'\x00' * 6,
-        'ab_online': b'\x00' * 20,
+        'ab_enet': [0] * 6,
+        'ab_online': [0] * 20,
     }
 
 
@@ -148,6 +148,15 @@ class PES2018NCLDispatcher:
         self.next_match_id: int = 1001
         self.quickmatch_queue: List[int] = []
         self.quickmatch_pairs: Dict[int, Dict[str, Any]] = {}
+        self.pending_pushes: Dict[str, List[Dict[str, Any]]] = {}
+
+    def _queue_push(self, client_ip: str, msg: Dict[str, Any]) -> None:
+        with self.lock:
+            self.pending_pushes.setdefault(client_ip, []).append(msg)
+
+    def pop_pending_pushes(self, client_ip: str) -> List[Dict[str, Any]]:
+        with self.lock:
+            return self.pending_pushes.pop(client_ip, [])
 
     def _http_base(self) -> str:
         if self.http_port == 80:
@@ -1030,6 +1039,20 @@ class PES2018NCLDispatcher:
                         'npid': make_default_npid(mp['name']),
                     })
 
+                entries = [
+                    {'pid': int(mpid), 'entryNum': idx, 'gameNum': 0}
+                    for idx, mpid in enumerate(pids)
+                ]
+
+            self._queue_push(client_ip, {
+                'msgid': 'CMD_WATCH_ENTRY_GAME',
+                'rqid': 1,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'entry_count': len(entries),
+                'entrygame': entries,
+            })
+
             return {
                 'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL',
                 'rqid': rqid,
@@ -1333,6 +1356,21 @@ class PES2018NCLDispatcher:
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
                 'error_code': 'NOERR',
+            }
+
+        if msgid == 'CMD_SET_GAMEENV':
+            self._queue_push(client_ip, {
+                'msgid': 'CMD_WATCH_DECIDE_GAMEENV',
+                'rqid': 1,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'game_env': {'gametime': 10, 'pkOnOff': 'ON'},
+            })
+            return {
+                'msgid': 'CMD_SET_GAMEENV',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
             }
 
         if msgid == 'CMD_WATCH_DECIDE_GAMEENV':

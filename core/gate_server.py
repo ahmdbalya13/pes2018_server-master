@@ -151,6 +151,25 @@ class PES2018GateServer:
                     f"[GATE:{self.port}] Sent NCL RPC reply ({len(reply_bytes)}B) -> "
                     f"{resp_map.get('msgid')} (rqid={resp_map.get('rqid')}, result={resp_map.get('result')})"
                 )
+            for push_map in self.dispatcher.pop_pending_pushes(client_ip):
+                push_bytes = self.ncl.encode_rpc_frame(push_map, seq=int(ncl_info.get('seq', 1)))
+                client_sock.sendall(push_bytes)
+                self._log_event({
+                    'timestamp': datetime.now().isoformat(),
+                    'event': 'rpc_push',
+                    'seq': seq,
+                    'client_ip': client_ip,
+                    'client_port': client_port,
+                    'size': len(push_bytes),
+                    'msgid': push_map.get('msgid'),
+                    'rqid': push_map.get('rqid'),
+                    'result': push_map.get('result'),
+                    'reply_obj': push_map,
+                })
+                print(
+                    f"[GATE:{self.port}] Sent NCL RPC push ({len(push_bytes)}B) -> "
+                    f"{push_map.get('msgid')} (rqid={push_map.get('rqid')}, result={push_map.get('result')})"
+                )
             return rpc.get('msgid') == 'CMD_DISCONNECT'
         return False
 

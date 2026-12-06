@@ -283,14 +283,19 @@ def msgpack_encode(obj: Any) -> bytes:
         n = len(raw)
         if n <= 31:
             return bytes([0xA0 | n]) + raw
-        if n <= 0xFF:
-            return b'\xD9' + bytes([n]) + raw
-        return b'\xDA' + struct.pack('>H', n) + raw
+        if n <= 0xFFFF:
+            return b'\xDA' + struct.pack('>H', n) + raw
+        return b'\xDB' + struct.pack('>I', n) + raw
     if isinstance(obj, (bytes, bytearray)):
-        n = len(obj)
-        if n <= 0xFF:
-            return b'\xC4' + bytes([n]) + bytes(obj)
-        return b'\xC5' + struct.pack('>H', n) + bytes(obj)
+        # Konami PS3 EBOOT.ELF uses MessagePack v4 RAW (fixraw 0xA0..0xBF, raw16 0xDA, raw32 0xDB),
+        # NOT MessagePack v5 BIN (0xC4/0xC5) or STR8 (0xD9).
+        raw = bytes(obj)
+        n = len(raw)
+        if n <= 31:
+            return bytes([0xA0 | n]) + raw
+        if n <= 0xFFFF:
+            return b'\xDA' + struct.pack('>H', n) + raw
+        return b'\xDB' + struct.pack('>I', n) + raw
     if isinstance(obj, (list, tuple)):
         n = len(obj)
         head = bytes([0x90 | n]) if n <= 15 else (b'\xDC' + struct.pack('>H', n))

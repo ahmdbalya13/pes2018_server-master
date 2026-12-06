@@ -237,9 +237,8 @@ class TestPES2018Server(unittest.TestCase):
         roundtrip = codec.decode_frame(encoded_wire)
         self.assertTrue(roundtrip['md5_valid'])
         self.assertEqual(roundtrip['inner_offset'], 9)
-        self.assertIsInstance(roundtrip['msgpack']['svrlist'][0], bytes)
-        decoded_entry, _ = msgpack_decode_one(roundtrip['msgpack']['svrlist'][0], 0)
-        self.assertEqual(decoded_entry, rpc_reply['svrlist'][0])
+        self.assertIsInstance(roundtrip['msgpack']['svrlist'][0], str)
+        self.assertIn('192.168.1.10', roundtrip['msgpack']['svrlist'][0])
 
     def test_real_ps3_captured_handshake_and_online_flow(self):
         from core.gate_server import PES2018GateServer
@@ -392,8 +391,8 @@ class TestPES2018Server(unittest.TestCase):
             )
             self.assertEqual(r_rplist['result'], 'NOERR')
             self.assertEqual(r_rplist['list_num'], 1)
-            self.assertIsInstance(r_rplist['list_data'][0]['npid']['opt'], bytes)
-            self.assertIsInstance(r_rplist['list_data'][0]['xnaddr']['ab_enet'], bytes)
+            self.assertIsInstance(r_rplist['list_data'][0]['npid']['opt'], list)
+            self.assertIsInstance(r_rplist['list_data'][0]['xnaddr']['ab_enet'], list)
             self.assertGreater(len(gate.ncl.encode_rpc_frame(r_rplist, seq=1)), 200)
             r_blist = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_BLOCKLIST', 'rqid': 230}, client_ip='192.168.1.106')
             self.assertEqual(r_blist['count'], 1)
