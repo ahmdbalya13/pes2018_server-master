@@ -24,6 +24,7 @@ from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from config.logging_setup import log_error
 from game.profile_store import PlayerProfileStore
+from network.ncl_codec import decode_nested_map
 
 logger = logging.getLogger('PES2018_NCL')
 
@@ -48,6 +49,33 @@ _SIMPLE_ACK_COMMANDS = frozenset({
     'CMD_SEND_MATCH_TEAM_INFO',
     'CMD_SEND_GAME_RESULT',
 })
+
+# Match settings carried as the nested 'game_env' map by CMD_SET_GAMEENV (va=0x015d8fd4),
+# CMD_WATCH_DECIDE_GAMEENV (va=0x0160b1c8) and the room list 'gameenv' (va=0x015bbf04).
+# All three EBOOT parsers read these 8 fields; field -> type.
+_GAMEENV_FIELDS = {
+    'cpuLevel': str,
+    'gametime': int,
+    'injury': str,
+    'ball_type': int,
+    'exGame': str,
+    'pkOnOff': str,
+    'substitution': int,
+    'limitTime': str,
+}
+
+# Room settings until the owner sends CMD_SET_GAMEENV: exactly what both rental PS3s sent
+# (5 real CMD_SET_GAMEENV requests on 2026-12-06 all carried these values).
+_DEFAULT_GAMEENV = {
+    'cpuLevel': 'HARDEST',
+    'gametime': 10,
+    'injury': 'YES',
+    'ball_type': 19,
+    'exGame': 'NO',
+    'pkOnOff': 'NO',
+    'substitution': 3,
+    'limitTime': 'MIDDLE',
+}
 
 
 def _build_proto_opt(with_key_exchange: bool) -> str:
@@ -85,6 +113,27 @@ def _to_int(value: Any, default: int = 0) -> int:
         return int(str(value).strip())
     except (TypeError, ValueError):
         return default
+
+
+def _parse_game_env(value: Any) -> Dict[str, Any]:
+    """
+    Read the nested 'game_env' struct of a PS3 request.
+
+    Args:
+        value: The request's 'game_env' field (raw MessagePack blob or dict).
+
+    Returns:
+        Only the known _GAMEENV_FIELDS that have the expected type (may be fewer than 8).
+    """
+    parsed = decode_nested_map(value) or {}
+    out: Dict[str, Any] = {}
+    for key, typ in _GAMEENV_FIELDS.items():
+        val = parsed.get(key)
+        if typ is int and isinstance(val, int) and not isinstance(val, bool):
+            out[key] = val
+        elif typ is str and isinstance(val, str):
+            out[key] = str(val)
+    return out
 
 
 def _clip_text(value: Any, limit: int = 300) -> str:
@@ -372,6 +421,7 @@ class PES2018NCLDispatcher:
                 'game_no': idx,
                 'pid': int(mpid),
                 'is_room_owner': 'YES' if mpid == rm['owner_pid'] else 'NO',
+                'side': self._member_side(rm, mpid, idx),
                 'enter_no': idx,
             }
             for idx, mpid in enumerate(rm['players'])
@@ -394,14 +444,26 @@ class PES2018NCLDispatcher:
             'gameenv': dict(rm['gameenv']),
         }
 
-    def _build_roomplayer_item(self, mp: Dict[str, Any], idx: int, owner_pid: int) -> Dict[str, Any]:
+    @staticmethod
+    def _member_side(rm: Optional[Dict[str, Any]], pid: int, idx: int) -> str:
+        """Team side of a room member: from CMD_ENTRY_GAME if known, else owner HOME / others AWAY."""
+        side = ((rm or {}).get('entry_map', {}).get(pid) or {}).get('side')
+        return str(side) if side else ('HOME' if idx == 0 else 'AWAY')
+
+    def _build_roomplayer_item(
+        self, mp: Dict[str, Any], idx: int, owner_pid: int, side: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
         Build one CMD_REQWATCHL_ROOMPLAYERLIST_NTL entry, including the P2P addresses.
+
+        Verified @ va=0x015bdac4..0x015bf21c: the reply parser reads 'side' right after
+        'is_owner', so it is always sent.
 
         Args:
             mp: pid_info of the member.
             idx: Member position in the room (entry number).
             owner_pid: Current room owner, to set 'is_owner'.
+            side: 'HOME' / 'AWAY'; default owner (idx 0) HOME, others AWAY.
         """
         return {
             'host_addr': mp['host_addr'],
@@ -415,6 +477,7 @@ class PES2018NCLDispatcher:
             'name': str(mp['name']),
             'lang': str(mp.get('lang', 'US')),
             'is_owner': 'YES' if mp['pid'] == owner_pid else 'NO',
+            'side': side or ('HOME' if idx == 0 else 'AWAY'),
             'xuid': 0,
             'xuid_one': 'NotImplement',
             'is_quality_bad': 'NO',
@@ -589,6 +652,18 @@ class PES2018NCLDispatcher:
         # A 'pid' field inside a request may refer to the opponent (e.g. CMD_GET_IPANDPORT_NTL),
         # so it must never switch the caller's identity.
         player = self._get_or_assign_player(client_ip, hint_name=hint_name)
+
+        # The PS3 attaches its own error code when it gives up on something the server sent
+        # (seen: CMD_LEAVE_ROOM error_code=VZLN128 right after entering a new room).
+        client_error = rpc.get('error_code')
+        if isinstance(client_error, str) and client_error.strip() and client_error != 'NotImplement':
+            log_error(
+                logger, 'NCL-002',
+                "PS3 %s (pid %s) reported error %s in %s (rqid=%s, room_id=%s): it rejected a reply "
+                "or push sent to it just before",
+                client_ip, player['pid'], client_error, msgid, rqid, player.get('room_id', 0),
+                level=logging.WARNING,
+            )
 
         # ------------------------------------------------------------------
         # 1. GATE & BOOTSTRAP COMMANDS
@@ -1176,10 +1251,7 @@ class PES2018NCLDispatcher:
                     'players': [player['pid']],
                     'entry_map': {player['pid']: {'entry': 'FALSE', 'side': 'HOME'}},
                     'match_id': self.next_match_id,
-                    'gameenv': {
-                        'gametime': 10,
-                        'pkOnOff': 'ON',
-                    },
+                    'gameenv': dict(_DEFAULT_GAMEENV),
                 }
                 self.next_match_id += 1
                 self.rooms[room_id] = room
@@ -1214,7 +1286,9 @@ class PES2018NCLDispatcher:
                     entries = self._build_room_entries(room, player['pid'])
                     room_item = self._build_roomlist_item(room)
                     joiner_idx = room['players'].index(player['pid'])
-                    joiner_pitem = self._build_roomplayer_item(player, joiner_idx, owner_pid)
+                    joiner_pitem = self._build_roomplayer_item(
+                        player, joiner_idx, owner_pid, self._member_side(room, player['pid'], joiner_idx),
+                    )
 
                     # Pushes to joiner (matched to trafikomunitas.pcap rqid=74)
                     joiner_queue = self.pending_pushes.setdefault(client_ip, [])
@@ -1263,7 +1337,9 @@ class PES2018NCLDispatcher:
                     rm = self.rooms[rid]
                     old_owner_pid = rm['owner_pid']
                     leaver_idx = rm['players'].index(player['pid']) if player['pid'] in rm['players'] else 0
-                    leaver_pitem = self._build_roomplayer_item(player, leaver_idx, old_owner_pid)
+                    leaver_pitem = self._build_roomplayer_item(
+                        player, leaver_idx, old_owner_pid, self._member_side(rm, player['pid'], leaver_idx),
+                    )
                     if player['pid'] in rm['players']:
                         rm['players'].remove(player['pid'])
                     rm.get('entry_map', {}).pop(player['pid'], None)
@@ -1344,7 +1420,9 @@ class PES2018NCLDispatcher:
                 pids = list(rm['players']) if rm else [player['pid']]
                 owner_pid = rm['owner_pid'] if rm else player['pid']
                 plist = [
-                    self._build_roomplayer_item(self.pid_info.get(mpid, player), idx, owner_pid)
+                    self._build_roomplayer_item(
+                        self.pid_info.get(mpid, player), idx, owner_pid, self._member_side(rm, mpid, idx),
+                    )
                     for idx, mpid in enumerate(pids)
                 ]
                 in_this_room = (player.get('room_id') == rid and rid != 0)
@@ -1781,18 +1859,27 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_SET_GAMEENV':
-            game_env_update = {'gametime': 10, 'pkOnOff': 'ON'}
+            # Verified @ va=0x015d8fd4..0x015d9d28: the settings arrive nested in 'game_env'
+            # (the 8 _GAMEENV_FIELDS). They are stored on the room and pushed back in full,
+            # because CMD_WATCH_DECIDE_GAMEENV (va=0x0160b1c8) reads the same 8 fields.
+            # Sending only some of them made the PS3 leave its new room with VZLN128.
+            game_env = _parse_game_env(rpc.get('game_env'))
+            if len(game_env) < len(_GAMEENV_FIELDS):
+                log_error(
+                    logger, 'NCL-003',
+                    "CMD_SET_GAMEENV from %s: game_env has %d of %d fields (%s); missing ones keep the room value",
+                    client_ip, len(game_env), len(_GAMEENV_FIELDS), sorted(game_env), level=logging.WARNING,
+                )
+            game_env_update = dict(_DEFAULT_GAMEENV)
             with self.lock:
                 rid = player.get('room_id', 0)
                 rm = self.rooms.get(rid)
                 if rm:
-                    if isinstance(rpc.get('gametime'), int):
-                        rm['gameenv']['gametime'] = int(rpc['gametime'])
-                    if isinstance(rpc.get('pkOnOff'), str):
-                        rm['gameenv']['pkOnOff'] = str(rpc['pkOnOff'])
+                    rm['gameenv'].update(game_env)
                     game_env_update = dict(rm['gameenv'])
                     targets = [self.pid_info.get(mpid) for mpid in rm['players']]
                 else:
+                    game_env_update.update(game_env)
                     targets = [player]
 
                 for peer in targets:
@@ -1815,7 +1902,7 @@ class PES2018NCLDispatcher:
                 'rqid': rqid,
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
-                'game_env': dict(rm['gameenv']) if rm else {'gametime': 10, 'pkOnOff': 'ON'},
+                'game_env': dict(rm['gameenv']) if rm else dict(_DEFAULT_GAMEENV),
             }
 
         if msgid == 'CMD_SET_LANGUAGE':

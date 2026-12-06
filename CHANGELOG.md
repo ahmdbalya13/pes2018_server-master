@@ -14,6 +14,8 @@
 - Peringatan untuk frame NCL dengan MD5 salah, frame gagal didekripsi, dan data non-NCL di port 12000.
 - `.gitignore`, DocBlock (docstring) di semua modul/kelas/fungsi, 2 tes baru untuk logging.
 - Handler `CMD_SEND_LOG`, `CMD_CHECK_CHEAT`, `CMD_CHECK_STRING` (muncul sebagai `NCL-001` saat uji PS3 nyata). Parser balasan di EBOOT hanya membaca `msgid`/`rqid`/`result`, jadi balasannya tetap `NOERR`; isi permintaannya (log dari PS3, checksum, teks yang dicek) kini dicatat di `pes_server.log`.
+- **Perbaikan buat room Friendly Match (VZLN128).** Server hanya mengirim 2 dari 8 field `game_env` (`CMD_WATCH_DECIDE_GAMEENV` dan `gameenv` di daftar room) karena `game_env` dari PS3 (blob MessagePack bersarang) tidak terbaca, dan `side` tidak ada di `CMD_REQWATCHL_ROOMPLAYERLIST_NTL`. Akibatnya PS3 keluar dari room baru dengan `error_code=VZLN128`. Sekarang codec menyimpan byte asli blob bersarang (`RawStr` + `decode_nested_map`), `game_env` 8 field disimpan per room dan dikirim balik utuh, dan `side` dikirim (diverifikasi di parser EBOOT `va=0x015d8fd4`, `0x0160b1c8`, `0x015bbf04`, `0x015bdac4`).
+- Kode error baru `NCL-002` (PS3 melaporkan `error_code` sendiri, mis. `VZLN128`) dan `NCL-003` (struct bersarang tidak lengkap), supaya masalah seperti ini masuk `error.log`.
 - Handler `CMD_LEAVE_ONLINE_MODE` (parser balasan EBOOT `va=0x015ae9f8` hanya membaca `msgid`/`rqid`/`result`): balas `NOERR`, keluarkan PS3 dari antrean Quick Match dan lobby, catat `[ONLINE] ... left online mode`.
 
 ### Changed

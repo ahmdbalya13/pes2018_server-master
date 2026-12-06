@@ -88,6 +88,8 @@ Jika ada exception, lokasi asal error ditambahkan (`<- raised at file:baris`) be
 | `HTTP-001..003` | Body JSON rusak, path tidak dikenal (404), WEB_API tanpa dispatcher |
 | `GATE-001..006` | Error koneksi, TLS, push gagal, MD5 salah, frame gagal didekripsi, data non-NCL |
 | `NCL-001` | **Perintah RPC belum ditangani** (dijawab NOERR generik; kandidat handler baru) |
+| `NCL-002` | **PS3 melaporkan kode error-nya sendiri** (mis. `CMD_LEAVE_ROOM` `error_code=VZLN128`): PS3 menolak balasan/push yang baru dikirim server |
+| `NCL-003` | Struct bersarang di permintaan PS3 (mis. `game_env`) tidak lengkap; field yang hilang memakai nilai lama |
 | `DNS-001..003` | Paket DNS rusak, upstream gagal, balasan gagal dikirim |
 | `STUN-001..002` | Paket bukan Binding Request, error saat memproses |
 | `PROBE-001..002` | Probe gagal membuka port / membaca data |

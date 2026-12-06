@@ -25,7 +25,13 @@ from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
 from network.dns_server import LocalDNS, parse_dns_question
-from network.ncl_codec import BlowfishCipher, NCLCodec, msgpack_decode_one, msgpack_encode
+from network.ncl_codec import (
+    BlowfishCipher,
+    NCLCodec,
+    msgpack_decode_one,
+    msgpack_encode,
+    unpack_ncl_inner_payload,
+)
 from network.packet_decoder import PESPacketDecoder
 from network.stun_server import STUNServer
 from pes_analyzer import PES2018Stage1Analyzer
@@ -598,6 +604,71 @@ class TestPES2018Server(unittest.TestCase):
         self.assertNotIn(pid, dispatcher.quickmatch_queue)
         self.assertFalse([r for r in captured.records if getattr(r, 'error_code', None) == 'NCL-001'])
         self.assertIn('left online mode FREE', '\n'.join(r.getMessage() for r in captured.records))
+
+    # Decrypted NCL plaintext of a real CMD_SET_GAMEENV (PS3 192.168.1.48, 2026-12-06 09:24:04, rqid 527).
+    REAL_SET_GAMEENV_PLAINTEXT = (
+        '000000ae000000af01789c258c4d0a82401840a3766d5a7422d10f137484b4a095f833ca57339339a3e40182ce51e6'
+        '0f049da40b749a8c760fdee35d1e5c6698bc74c7083cf003537300c8b6294e98bca78b4e5685aa73da3840366dcc90'
+        '0a3510f075db02e2f759c8694045f599a4d73ece4b9b5694752b6d6d80f7b70a399db728f66551df77e00d51c858f0'
+        '5b2e5b7a36c7e246dc2e3fb8c24dd3119fb28ca442552a3c8ad9c090a3f2c747eb588661c31731f646b900'
+    )
+
+    def test_nested_raw_struct_is_kept_and_decodable(self):
+        """A nested blob (game_env) decodes to RawStr: same lossy text as before, original bytes kept."""
+        from network.ncl_codec import RawStr, decode_nested_map
+
+        rpc = unpack_ncl_inner_payload(bytes.fromhex(self.REAL_SET_GAMEENV_PLAINTEXT))['msgpack']
+        game_env = rpc['game_env']
+        self.assertIsInstance(game_env, RawStr)
+        self.assertIn('�', game_env)  # text value unchanged for logs/JSON
+        self.assertEqual(decode_nested_map(game_env), {
+            'cpuLevel': 'HARDEST', 'gametime': 10, 'injury': 'YES', 'ball_type': 19,
+            'exGame': 'NO', 'pkOnOff': 'NO', 'substitution': 3, 'limitTime': 'MIDDLE',
+        })
+        # Re-encoding a RawStr writes the PS3's original bytes back.
+        self.assertEqual(msgpack_decode_one(msgpack_encode(game_env))[0].raw, game_env.raw)
+        # Valid UTF-8 strings stay plain str.
+        self.assertIs(type(rpc['msgid']), str)
+
+    def test_room_creation_echoes_full_game_env_and_side(self):
+        """Replay of the flow that ended in LEAVE_ROOM VZLN128: full game_env pushed, side sent, NCL-002 logged."""
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from network.ncl_codec import decode_nested_map
+
+        ip = '192.168.1.48'
+        set_gameenv = unpack_ncl_inner_payload(bytes.fromhex(self.REAL_SET_GAMEENV_PLAINTEXT))['msgpack']
+        expected_env = decode_nested_map(set_gameenv['game_env'])
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = PES2018NCLDispatcher(profiles=PlayerProfileStore(os.path.join(tmp, 'p.db')))
+            room = dispatcher.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 526, 'svrtype': 'MENU', 'client': 'NETCLIENT',
+                'name': 'Room gaming442_', 'match_type': 'OC_FREE', 'lang': 'US', 'max_players': 2,
+                'is_invite_limit': 'NO', 'password': '', 'enable_guest': 'YES', 'vs_com': 'PL_VS_PL',
+                'use_original_player': 'NO', 'is_anyplayers': 'NO', 'is_select_gk': 'NO',
+                'auto_start_num': 0, 'game_rating_limit': 'NONE',
+            }, client_ip=ip)
+            dispatcher.pending_pushes.clear()
+
+            with self.assertLogs('PES2018_NCL', level='INFO') as set_logs:
+                dispatcher.handle_rpc(set_gameenv, client_ip=ip)
+                logging.getLogger('PES2018_NCL').info('marker')  # assertLogs needs >= 1 record
+            self.assertFalse([r for r in set_logs.records if r.levelno >= logging.WARNING])
+            decide = [p for p in dispatcher.pending_pushes[ip] if p['msgid'] == 'CMD_WATCH_DECIDE_GAMEENV']
+            self.assertEqual(len(decide), 1)
+            self.assertEqual(decide[0]['game_env'], expected_env)
+
+            plist = dispatcher.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 528,
+                                           'room_id': room['room_id']}, client_ip=ip)
+            self.assertEqual(plist['list_data'][0]['side'], 'HOME')
+            self.assertEqual(plist['list_data'][0]['is_owner'], 'YES')
+            item = dispatcher._build_roomlist_item(dispatcher.rooms[room['room_id']])
+            self.assertEqual(item['gameenv'], expected_env)
+            self.assertEqual(item['gamer'][0]['side'], 'HOME')
+
+            with self.assertLogs('PES2018_NCL', level='WARNING') as captured:
+                dispatcher.handle_rpc({'msgid': 'CMD_LEAVE_ROOM', 'rqid': 529, 'error_code': 'VZLN128'}, client_ip=ip)
+        self.assertEqual([r.error_code for r in captured.records], ['NCL-002'])
+        self.assertIn('VZLN128', captured.records[0].getMessage())
 
     def test_log_format_records_code_and_location(self):
         """setup_logging's filter adds the error code and 'file:line func()' location."""

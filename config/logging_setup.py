@@ -51,6 +51,9 @@ ERROR_CODES = {
     'GATE-006': 'Non-NCL data received on the gate port (TLS/HTTP probe or garbage).',
     # NCL RPC dispatcher (core/ncl_rpc_handlers.py)
     'NCL-001': 'Unhandled RPC msgid: replied with a generic NOERR, a real handler may be needed.',
+    'NCL-002': 'The PS3 reported its own error code (e.g. CMD_LEAVE_ROOM error_code VZLN128): '
+               'it rejected a reply or push sent to it just before.',
+    'NCL-003': 'A nested struct in a PS3 request (e.g. game_env) was incomplete; missing fields kept old values.',
     # DNS (network/dns_server.py)
     'DNS-001': 'Malformed DNS packet received.',
     'DNS-002': 'Upstream DNS forward failed (timeout or network error).',

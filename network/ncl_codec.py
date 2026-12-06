@@ -214,6 +214,57 @@ class BlowfishCipher:
 # 3. Minimal Pure-Python MessagePack Encoder / Decoder
 # ---------------------------------------------------------------------------
 
+class RawStr(str):
+    """
+    A MessagePack raw string that is not valid UTF-8, usually a nested PS3 struct.
+
+    The PS3 sends nested structs (game_env, host_addr, npid, ...) as raw MessagePack blobs.
+    The text value is the same lossy UTF-8 text as before (invalid bytes shown as U+FFFD),
+    so logs, JSON output and comparisons do not change, but the original bytes are kept
+    in .raw so the struct can still be read with decode_nested_map().
+    """
+
+    raw: bytes
+
+    def __new__(cls, raw: bytes) -> 'RawStr':
+        """Build the lossy text value and keep the original bytes."""
+        obj = super().__new__(cls, raw.decode('utf-8', errors='replace'))
+        obj.raw = bytes(raw)
+        return obj
+
+
+def _decode_raw(data: bytes) -> str:
+    """Decode a MessagePack raw string: plain str if valid UTF-8, otherwise RawStr (keeps bytes)."""
+    try:
+        return data.decode('utf-8')
+    except UnicodeDecodeError:
+        return RawStr(data)
+
+
+def decode_nested_map(value: Any) -> Optional[Dict[str, Any]]:
+    """
+    Read a nested PS3 struct that arrived as a raw MessagePack blob inside a request.
+
+    Args:
+        value: The request field: a dict (already decoded), a RawStr from the decoder, or bytes.
+
+    Returns:
+        The decoded map, or None when the value is not a MessagePack map.
+    """
+    if isinstance(value, dict):
+        return value
+    raw = getattr(value, 'raw', None)
+    if raw is None and isinstance(value, (bytes, bytearray)):
+        raw = bytes(value)
+    if not raw:
+        return None
+    try:
+        obj, _ = msgpack_decode_one(raw, 0)
+    except (ValueError, IndexError, struct.error):
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
 def msgpack_decode_one(buf: bytes, pos: int = 0) -> Tuple[Any, int]:
     """
     Decode one MessagePack value.
@@ -261,8 +312,7 @@ def msgpack_decode_one(buf: bytes, pos: int = 0) -> Tuple[Any, int]:
         n = b & 0x1F
         if pos + n > len(buf):
             raise ValueError("Truncated fixstr")
-        s = buf[pos:pos + n].decode('utf-8', errors='replace')
-        return s, pos + n
+        return _decode_raw(buf[pos:pos + n]), pos + n
     # negative fixint
     if b >= 0xE0:
         return b - 256, pos
@@ -302,13 +352,13 @@ def msgpack_decode_one(buf: bytes, pos: int = 0) -> Tuple[Any, int]:
         pos += 1
         if pos + n > len(buf):
             raise ValueError("Truncated str8")
-        return buf[pos:pos + n].decode('utf-8', errors='replace'), pos + n
+        return _decode_raw(buf[pos:pos + n]), pos + n
     if b == 0xDA:  # str 16
         n = struct.unpack_from('>H', buf, pos)[0]
         pos += 2
         if pos + n > len(buf):
             raise ValueError("Truncated str16")
-        return buf[pos:pos + n].decode('utf-8', errors='replace'), pos + n
+        return _decode_raw(buf[pos:pos + n]), pos + n
     if b == 0xDC:  # array 16
         n = struct.unpack_from('>H', buf, pos)[0]
         pos += 2
@@ -365,7 +415,7 @@ def msgpack_encode(obj: Any) -> bytes:
             return b'\xCE' + struct.pack('>I', obj)
         return b'\xD3' + struct.pack('>q', obj)
     if isinstance(obj, str):
-        raw = obj.encode('utf-8')
+        raw = obj.raw if isinstance(obj, RawStr) else obj.encode('utf-8')
         n = len(raw)
         if n <= 31:
             return bytes([0xA0 | n]) + raw
