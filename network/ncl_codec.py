@@ -509,9 +509,22 @@ class NCLCodec:
         rpc_obj: Dict[str, Any],
         seq: int = 1,
         flags: int = 0x0060,
-        compress: bool = False,
+        compress: Optional[bool] = None,
     ) -> bytes:
-        """Serialize a MessagePack RPC dict (with nested structs as raw blobs) + 9-byte NCL header + Blowfish/XOR."""
+        """
+        Serialize a MessagePack RPC dict (with nested structs as raw blobs) + 9-byte NCL header + Blowfish/XOR.
+        Auto-compresses MENU/room frames > 800B (matching community server behavior for 2-player
+        CMD_REQWATCHL_ROOMPLAYERLIST_NTL -> ~608B and KeyExchangeEncryptionKey CMD_GET_SERVER_ENV -> ~296B),
+        while keeping GATE bootstrap commands uncompressed.
+        """
         mp_bytes = msgpack_encode_ncl_rpc(rpc_obj)
-        inner_payload = pack_ncl_inner_payload(mp_bytes, compress=compress)
+        if compress is None:
+            msgid = rpc_obj.get('msgid', '')
+            use_compress = (
+                len(mp_bytes) > 800
+                and msgid not in ('CMD_GET_SVRLIST', 'CMD_GET_URLLIST', 'CMD_GET_TRIAL_URLLIST')
+            )
+        else:
+            use_compress = bool(compress)
+        inner_payload = pack_ncl_inner_payload(mp_bytes, compress=use_compress)
         return self.encode_frame(inner_payload, seq=seq, flags=flags)

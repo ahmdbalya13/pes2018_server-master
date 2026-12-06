@@ -339,10 +339,21 @@ def make_handler(state: PES2018ServerState):
                 self._handle_konami_id_api('POST', raw_body)
                 return
 
-            # Konami WEB_API endpoint (e.g. POST //VT088-U1/webapi/ CMD_SEND_AUTHORIZATION_CODE)
+            # Konami WEB_API endpoint (e.g. POST //VT088-U1/webapi/ or POST // with msgid=...)
             if low_path.startswith('/vt088-') or '/webapi' in low_path:
                 self._handle_webapi('POST', raw_body)
                 return
+
+            if path == '/':
+                if b'msgid=' in raw_body:
+                    self._handle_webapi('POST', raw_body)
+                    return
+                ctype = (self.headers.get('Content-Type') or '').lower()
+                if 'application/x-www-form-urlencoded' in ctype or (raw_body and not raw_body.lstrip().startswith(b'{')):
+                    client_ip = self.client_address[0] if self.client_address else 'unknown'
+                    state.record_ntl_request(client_ip, 'POST', self.path, self._headers_dict(), raw_body[:512])
+                    self._send_json({'status': 'ok'}, status=200)
+                    return
 
             try:
                 data = json.loads(raw_body.decode('utf-8')) if raw_body else {}

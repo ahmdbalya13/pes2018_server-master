@@ -313,22 +313,19 @@ class TestPES2018Server(unittest.TestCase):
                 self.assertEqual(resp['result'], 'NOERR')
 
                 if expected_cmd == 'CMD_GET_SVRLIST':
-                    self.assertTrue(all(isinstance(s, bytes) for s in resp['svrlist']))
-                    svr_objs = [msgpack_decode_one(s, 0)[0] for s in resp['svrlist']]
-                    svrtypes = {s['svrtype'] for s in svr_objs}
-                    self.assertEqual(svrtypes, {'GATE', 'ACCOUNT', 'MENU'})
+                    self.assertTrue(all(isinstance(s, str) for s in resp['svrlist']))
+                    joined_svrs = ' '.join(resp['svrlist'])
+                    for role in ('GATE', 'ACCOUNT', 'MENU'):
+                        self.assertIn(role, joined_svrs)
                 elif expected_cmd == 'CMD_GET_URLLIST':
                     self.assertGreater(resp['url_num'], 0)
                     self.assertLessEqual(resp['url_num'], 15)
                     self.assertLess(len(reply_wire), 1024)
                     self.assertEqual(resp['url_num'], len(resp['ulist']))
-                    self.assertTrue(all(isinstance(u, bytes) for u in resp['ulist']))
-                    url_objs = [msgpack_decode_one(u, 0)[0] for u in resp['ulist']]
-                    url_types = {u['type'] for u in url_objs}
-                    self.assertIn('EULA_PES', url_types)
-                    self.assertIn('EULA_MYCLUB', url_types)
-                    self.assertIn('HTTP_TEST', url_types)
-                    self.assertIn('FLOW', url_types)
+                    self.assertTrue(all(isinstance(u, str) for u in resp['ulist']))
+                    joined_urls = ' '.join(resp['ulist'])
+                    for utype in ('EULA_PES', 'EULA_MYCLUB', 'HTTP_TEST', 'FLOW', 'AVATAR'):
+                        self.assertIn(utype, joined_urls)
                 elif expected_cmd == 'CMD_GET_SVRVERSION':
                     for key in ('version', 'patch_version', 'dlc_version', 'livedata_version', 'eula_version', 'eula_myclub_version'):
                         self.assertIsInstance(resp[key], str)
@@ -381,6 +378,9 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(r_ip['result'], 'NOERR')
             self.assertEqual(gate.dispatcher.pid_info[10106]['host_addr']['sa_data'], 'Qe8AAMCoAa4AAAAAAAA=')
 
+            from core.ncl_rpc_handlers import encode_sockaddr_in_b64
+            self.assertEqual(encode_sockaddr_in_b64('192.168.1.35', 1392), 'BXAAAMCoASMAAAAAAAA=')
+
             r_room = gate.dispatcher.handle_rpc(
                 {'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 23, 'name': 'G442 Match 1'},
                 client_ip='192.168.1.106',
@@ -393,18 +393,63 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(r_rplist['list_num'], 1)
             self.assertIsInstance(r_rplist['list_data'][0]['npid']['opt'], list)
             self.assertIsInstance(r_rplist['list_data'][0]['xnaddr']['ab_enet'], list)
-            self.assertGreater(len(gate.ncl.encode_rpc_frame(r_rplist, seq=1)), 200)
-            r_blist = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_BLOCKLIST', 'rqid': 230}, client_ip='192.168.1.106')
+            wire_1p = gate.ncl.encode_rpc_frame(r_rplist, seq=1)
+            self.assertGreater(len(wire_1p), 700)
+            self.assertLess(len(wire_1p), 820)
+            gate.dispatcher.pop_all_pending_pushes()
+
+            r_blist = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_BLOCKLIST', 'rqid': 230}, client_ip='192.168.1.107')
             self.assertEqual(r_blist['count'], 1)
             self.assertEqual(r_blist['bklist'][0]['block_id'], 1)
-            r_jblk = gate.dispatcher.handle_rpc({'msgid': 'CMD_JOIN_BLOCK', 'rqid': 231, 'block_id': 1}, client_ip='192.168.1.106')
+            r_jblk = gate.dispatcher.handle_rpc({'msgid': 'CMD_JOIN_BLOCK', 'rqid': 231, 'block_id': 1}, client_ip='192.168.1.107')
             self.assertEqual(r_jblk['result'], 'NOERR')
+            r_rlist = gate.dispatcher.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMLIST', 'rqid': 71}, client_ip='192.168.1.107')
+            self.assertEqual(r_rlist['list_num'], 1)
+            self.assertEqual(len(r_rlist['list_data'][0].keys()), 15)
+
             r_join = gate.dispatcher.handle_rpc(
-                {'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 24, 'room_id': r_room['room_id']},
+                {'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 74, 'room_id': r_room['room_id']},
                 client_ip='192.168.1.107',
             )
             self.assertEqual(r_join['result'], 'NOERR')
             self.assertEqual(r_join['room_owner']['pid'], 10106)
+            self.assertEqual(r_join['room_owner']['xuid_one'], 'NotImplement')
+            pushes_join = gate.dispatcher.pop_all_pending_pushes()
+            owner_push_ids = [p['msgid'] for p in pushes_join.get('192.168.1.106', [])]
+            joiner_push_ids = [p['msgid'] for p in pushes_join.get('192.168.1.107', [])]
+            self.assertIn('CMD_REQWATCHL_ROOMPLAYERLIST_NTL', owner_push_ids)
+            self.assertIn('CMD_WATCH_ENTRY_GAME', owner_push_ids)
+            self.assertIn('CMD_WATCH_DECIDE_GAMEENV', joiner_push_ids)
+
+            # 2-player CMD_REQWATCHL_ROOMPLAYERLIST_NTL & in-room CMD_GET_SERVER_ENV must auto-compress (< 700B / < 350B)
+            r_rplist_2p = gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 75, 'room_id': r_room['room_id']},
+                client_ip='192.168.1.107',
+            )
+            wire_2p = gate.ncl.encode_rpc_frame(r_rplist_2p, seq=75)
+            self.assertLess(len(wire_2p), 700)
+            self.assertEqual(gate.ncl.decode_frame(wire_2p)['msgpack']['list_num'], 2)
+
+            r_env_room = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_SERVER_ENV', 'rqid': 76}, client_ip='192.168.1.107')
+            self.assertIn('KeyExchangeEncryptionKey', r_env_room['proto_opt'])
+            wire_env_room = gate.ncl.encode_rpc_frame(r_env_room, seq=76)
+            self.assertLess(len(wire_env_room), 350)
+
+            # Cross-PS3 System Notice, Room Notice, and SETENV RoomState transitions
+            gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_SEND_SYSTEM_NOTICE', 'rqid': 77, 'pid_list': [10106], 'data': 'START:pid=10107;'},
+                client_ip='192.168.1.107',
+            )
+            p_sys = gate.dispatcher.pop_all_pending_pushes()
+            self.assertEqual(p_sys['192.168.1.106'][0]['msgid'], 'CMD_WATCH_SYSTEM_NOTICE')
+
+            gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_CHANGE_GAMEPHASE', 'rqid': 82, 'phase': 'DATASYNC', 'gtimer': 0},
+                client_ip='192.168.1.106',
+            )
+            p_phase = gate.dispatcher.pop_all_pending_pushes()
+            self.assertEqual(p_phase['192.168.1.107'][0]['msgid'], 'CMD_WATCH_ROOMSTATE')
+            self.assertEqual(p_phase['192.168.1.107'][0]['state'], 'SETENV')
 
             # Verify HTTP POST //VT088-U1/webapi/ (CMD_SEND_AUTHORIZATION_CODE)
             import http.client
@@ -430,7 +475,7 @@ class TestPES2018Server(unittest.TestCase):
                 self.assertEqual(data['result'], 'NOERR')
                 self.assertIsInstance(data['account_id'], int)
 
-                # Verify HTTP POST /VT088-U1/flow/ (CMD_GET_DLC_FILELIST)
+                # Verify HTTP POST /VT088-U1/flow/ (CMD_GET_DLC_FILELIST), POST // (CMD_GET_AVATAR_HTTP), and POST / telemetry
                 flow_body = 'msgid=CMD_GET_DLC_FILELIST&rqid=1&urltype=FLOW&file_type=LIVEDATA&region=REGION_NA&pid=10106'
                 conn.request('POST', '/VT088-U1/flow/', body=flow_body, headers={'Content-Type': 'application/x-www-form-urlencoded'})
                 flow_resp = conn.getresponse()
@@ -439,6 +484,20 @@ class TestPES2018Server(unittest.TestCase):
                 self.assertEqual(flow_data['msgid'], 'CMD_GET_DLC_FILELIST')
                 self.assertEqual(flow_data['result'], 'NOERR')
                 self.assertEqual(flow_data['dlcfile_list_count'], 0)
+
+                avatar_body = 'msgid=CMD_GET_AVATAR_HTTP&rqid=0&urltype=AVATAR&client=NotImplement&pid=10106'
+                conn.request('POST', '//', body=avatar_body, headers={'Content-Type': 'application/x-www-form-urlencoded'})
+                av_resp = conn.getresponse()
+                self.assertEqual(av_resp.status, 200)
+                av_data = json.loads(av_resp.read().decode('utf-8'))
+                self.assertEqual(av_data['msgid'], 'CMD_GET_AVATAR_HTTP')
+                self.assertEqual(av_data['result'], 'NOERR')
+
+                telem_body = 'pid=10106&use_team_id_exhibition=387,4200'
+                conn.request('POST', '/', body=telem_body, headers={'Content-Type': 'application/x-www-form-urlencoded'})
+                tel_resp = conn.getresponse()
+                self.assertEqual(tel_resp.status, 200)
+                self.assertEqual(json.loads(tel_resp.read().decode('utf-8'))['status'], 'ok')
                 conn.close()
             finally:
                 srv.shutdown()

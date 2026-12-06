@@ -65,6 +65,8 @@ class PES2018GateServer:
         if state is not None:
             state.ncl_dispatcher = self.dispatcher
         self.lock = threading.Lock()
+        self.clients_lock = threading.Lock()
+        self.active_clients = {}
         self.running = False
         self.server_sock = None
         self.logger = logging.getLogger('PES2018_GATE_12000')
@@ -96,7 +98,71 @@ class PES2018GateServer:
             return NCL_HEADER_SIZE + payload_len
         return None
 
-    def _process_one_frame(self, data: bytes, seq: int, client_sock: socket.socket, client_ip: str, client_port: int):
+    def _register_active_client(self, client_ip: str, client_sock: socket.socket, send_lock: threading.Lock):
+        with self.clients_lock:
+            self.active_clients[client_ip] = (client_sock, send_lock)
+
+    def _unregister_active_client(self, client_ip: str, client_sock: socket.socket):
+        with self.clients_lock:
+            cur = self.active_clients.get(client_ip)
+            if cur is not None and cur[0] is client_sock:
+                del self.active_clients[client_ip]
+
+    def _flush_all_pending_pushes(self, caller_ip: str, caller_sock: socket.socket, caller_lock: threading.Lock, seq: int):
+        all_pushes = self.dispatcher.pop_all_pending_pushes()
+        if not all_pushes:
+            return
+
+        # Deliver pushes queued for caller first on the current socket, then cross-PS3 pushes on peer MENU sockets
+        ordered_targets = []
+        if caller_ip in all_pushes:
+            ordered_targets.append((caller_ip, all_pushes.pop(caller_ip)))
+        ordered_targets.extend(all_pushes.items())
+
+        for target_ip, push_list in ordered_targets:
+            if target_ip == caller_ip:
+                target_sock, target_lock = caller_sock, caller_lock
+            else:
+                with self.clients_lock:
+                    entry = self.active_clients.get(target_ip)
+                if entry is None:
+                    continue
+                target_sock, target_lock = entry
+
+            for push_map in push_list:
+                push_seq = int(push_map.get('rqid') or 1)
+                push_bytes = self.ncl.encode_rpc_frame(push_map, seq=push_seq)
+                try:
+                    with target_lock:
+                        target_sock.sendall(push_bytes)
+                except OSError as exc:
+                    self.logger.warning(f"Failed sending push {push_map.get('msgid')} to {target_ip}: {exc}")
+                    break
+                self._log_event({
+                    'timestamp': datetime.now().isoformat(),
+                    'event': 'rpc_push',
+                    'seq': seq,
+                    'client_ip': target_ip,
+                    'size': len(push_bytes),
+                    'msgid': push_map.get('msgid'),
+                    'rqid': push_map.get('rqid'),
+                    'result': push_map.get('result'),
+                    'reply_obj': push_map,
+                })
+                print(
+                    f"[GATE:{self.port}] Sent NCL RPC push ({len(push_bytes)}B) to {target_ip} -> "
+                    f"{push_map.get('msgid')} (rqid={push_map.get('rqid')}, result={push_map.get('result')})"
+                )
+
+    def _process_one_frame(
+        self,
+        data: bytes,
+        seq: int,
+        client_sock: socket.socket,
+        send_lock: threading.Lock,
+        client_ip: str,
+        client_port: int,
+    ):
         info = self.decoder.analyze_bytes(data)
         ncl_info = None
         if NCLCodec.is_ncl_wire_frame(data):
@@ -131,10 +197,14 @@ class PES2018GateServer:
 
         if ncl_info and isinstance(ncl_info.get('msgpack'), dict):
             rpc = ncl_info['msgpack']
+            is_disconnect = rpc.get('msgid') == 'CMD_DISCONNECT'
+            if not is_disconnect:
+                self._register_active_client(client_ip, client_sock, send_lock)
             print(f"[GATE:{self.port}] Decrypted RPC: {json.dumps(rpc, default=str)}")
             resp_map, reply_bytes = self._build_rpc_response_with_map(ncl_info, client_ip=client_ip)
             if reply_bytes:
-                client_sock.sendall(reply_bytes)
+                with send_lock:
+                    client_sock.sendall(reply_bytes)
                 self._log_event({
                     'timestamp': datetime.now().isoformat(),
                     'event': 'rpc_reply',
@@ -151,26 +221,15 @@ class PES2018GateServer:
                     f"[GATE:{self.port}] Sent NCL RPC reply ({len(reply_bytes)}B) -> "
                     f"{resp_map.get('msgid')} (rqid={resp_map.get('rqid')}, result={resp_map.get('result')})"
                 )
-            for push_map in self.dispatcher.pop_pending_pushes(client_ip):
-                push_bytes = self.ncl.encode_rpc_frame(push_map, seq=int(ncl_info.get('seq', 1)))
-                client_sock.sendall(push_bytes)
-                self._log_event({
-                    'timestamp': datetime.now().isoformat(),
-                    'event': 'rpc_push',
-                    'seq': seq,
-                    'client_ip': client_ip,
-                    'client_port': client_port,
-                    'size': len(push_bytes),
-                    'msgid': push_map.get('msgid'),
-                    'rqid': push_map.get('rqid'),
-                    'result': push_map.get('result'),
-                    'reply_obj': push_map,
-                })
-                print(
-                    f"[GATE:{self.port}] Sent NCL RPC push ({len(push_bytes)}B) -> "
-                    f"{push_map.get('msgid')} (rqid={push_map.get('rqid')}, result={push_map.get('result')})"
-                )
-            return rpc.get('msgid') == 'CMD_DISCONNECT'
+            self._flush_all_pending_pushes(
+                caller_ip=client_ip,
+                caller_sock=client_sock,
+                caller_lock=send_lock,
+                seq=seq,
+            )
+            if is_disconnect:
+                self._unregister_active_client(client_ip, client_sock)
+            return is_disconnect
         return False
 
     def handle_client(self, client_sock: socket.socket, addr):
@@ -184,6 +243,7 @@ class PES2018GateServer:
             'tls_mode': self.use_tls,
         })
 
+        send_lock = threading.Lock()
         try:
             if self.use_tls and self.ssl_ctx:
                 client_sock.settimeout(10.0)
@@ -191,7 +251,7 @@ class PES2018GateServer:
 
             seq = 0
             rx_buf = bytearray()
-            # Keep MENU/LOBBY TCP connections alive across 30s heartbeats while player navigates menus
+            # Keep MENU/LOBBY TCP connections alive across 30s heartbeats while player navigates menus or plays matches
             client_sock.settimeout(10.0)
             idle_seconds = 0
 
@@ -203,8 +263,8 @@ class PES2018GateServer:
                     if seq == 0 and idle_seconds >= 10:
                         print(f"[GATE:{self.port}] {client_ip}:{client_port} sent 0 bytes in 10s (closing idle connection)")
                         break
-                    if idle_seconds >= 300:
-                        print(f"[GATE:{self.port}] {client_ip}:{client_port} idle for 300s (closing session)")
+                    if idle_seconds >= 1800:
+                        print(f"[GATE:{self.port}] {client_ip}:{client_port} idle for 1800s (closing session)")
                         break
                     continue
 
@@ -223,7 +283,9 @@ class PES2018GateServer:
                             break  # Wait for remaining TCP segment(s) of this NCL frame
                         frame_bytes = bytes(rx_buf[:expected_len])
                         del rx_buf[:expected_len]
-                        should_close = self._process_one_frame(frame_bytes, seq, client_sock, client_ip, client_port)
+                        should_close = self._process_one_frame(
+                            frame_bytes, seq, client_sock, send_lock, client_ip, client_port
+                        )
                         seq += 1
                         if should_close:
                             return
@@ -233,7 +295,9 @@ class PES2018GateServer:
                         # Non-NCL packet (e.g. TLS probe or HTTP test)
                         raw_bytes = bytes(rx_buf)
                         rx_buf.clear()
-                        self._process_one_frame(raw_bytes, seq, client_sock, client_ip, client_port)
+                        self._process_one_frame(
+                            raw_bytes, seq, client_sock, send_lock, client_ip, client_port
+                        )
                         seq += 1
 
         except ssl.SSLError as e:
@@ -248,6 +312,7 @@ class PES2018GateServer:
         except Exception as e:
             self.logger.error(f"Gate client error {addr}: {e}")
         finally:
+            self._unregister_active_client(client_ip, client_sock)
             try:
                 client_sock.close()
             except OSError:
