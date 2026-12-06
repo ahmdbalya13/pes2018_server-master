@@ -388,34 +388,14 @@ class PES2018NCLDispatcher:
         # 2. ACCOUNT, AUTHENTICATION & ONLINE MENU LOGIN
         # ------------------------------------------------------------------
         if msgid == 'CMD_GET_SERVER_ENV':
-            # Verified all 26 exact keys & types @ va=0x0159a7c0 & 0x00d0ff3c
+            # Matched to working community server (komunitas_live.pcap, 584B):
+            # keeping payload < 1024B prevents CMD_GET_SERVER_ENV:ERR_CLIENT_TIMEOUT (CODE:ETRH2).
             return {
                 'msgid': 'CMD_GET_SERVER_ENV',
                 'rqid': rqid,
+                'client': str(rpc.get('client') or 'NotImplement'),
                 'result': 'NOERR',
-                'normalend_all_rate_level': 0,
-                'normalend_10_rate_level': 0,
-                'manner_warning_at_login': 'NO',
-                'manner_warning_at_result': 'NO',
-                'ntl_allow_rtt_peak': 500,
-                'ntl_allow_rtt_avg': 300,
                 'proto_opt': '{"CS":{"OnlineSystem":{"VoiceChatEnable":true}},"P2P":{"OnlineSystem":{"VoiceChatEnable":true}},"CS_HIGH_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"P2P_HIGH_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"CS_LOW_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"P2P_LOW_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"CS_GIVE_UP_QUICKLY_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}},"P2P_GIVE_UP_QUICKLY_LEVEL":{"OnlineSystem":{"VoiceChatEnable":true}}}',
-                'max_division': 'D12',
-                'teamlobby_game_rating_border_normal': 400,
-                'teamlobby_game_rating_border_hard': 700,
-                'matching_retry_max': 5,
-                'ps3_use_http_only': 'NO',
-                'cheat_border_time': 60,
-                'is_revision_check': 'NO',
-                'quality_check_wait_sec': 3,
-                'trigger_keep_alive': 30,
-                'matchrejectpid_max': 100,
-                'match_client_timeout_load_timeout': 60,
-                'match_client_timeout_long_outofplay': 60,
-                'match_client_timeout_init_not_end': 60,
-                'match_client_timeout_cmd_lack': 60,
-                'is_check_myclub_level': 'NO',
-                'log_update_level': 0,
             }
 
         if msgid == 'CMD_GET_MAINTENANCE_INFO':

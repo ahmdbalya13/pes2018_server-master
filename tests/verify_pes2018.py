@@ -352,6 +352,7 @@ class TestPES2018Server(unittest.TestCase):
             proto_opt = json.loads(r_env['proto_opt'])
             self.assertTrue(proto_opt['CS']['OnlineSystem']['VoiceChatEnable'])
             self.assertTrue(proto_opt['P2P']['OnlineSystem']['VoiceChatEnable'])
+            self.assertLess(len(gate.ncl.encode_rpc_frame(r_env, seq=1)), 700)
 
             r_cur = gate.dispatcher.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 22}, client_ip='192.168.1.106')
             self.assertEqual(r_cur['key_size'], 0)
