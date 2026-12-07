@@ -111,6 +111,46 @@ class PES2018GateServer:
             if cur is not None and cur[0] is client_sock:
                 del self.active_clients[client_ip]
 
+    def _send_push_frame(
+        self,
+        target_ip: str,
+        target_sock: socket.socket,
+        target_lock: threading.Lock,
+        push_map: dict,
+        seq: int,
+    ) -> bool:
+        push_seq = int(push_map.get('rqid') or 1)
+        push_bytes = self.ncl.encode_rpc_frame(push_map, seq=push_seq)
+        try:
+            with target_lock:
+                target_sock.sendall(push_bytes)
+        except OSError as exc:
+            self.logger.warning(f"Failed sending push {push_map.get('msgid')} to {target_ip}: {exc}")
+            self.error_tracker.log_error(
+                category='PUSH_SEND_ERROR',
+                client_ip=target_ip,
+                message=f"Failed sending push {push_map.get('msgid')} (rqid={push_map.get('rqid')}): {exc}",
+                exc=exc,
+            )
+            return False
+        self.error_tracker.inspect_outgoing_rpc(target_ip, push_map, len(push_bytes), is_push=True)
+        self._log_event({
+            'timestamp': datetime.now().isoformat(),
+            'event': 'rpc_push',
+            'seq': seq,
+            'client_ip': target_ip,
+            'size': len(push_bytes),
+            'msgid': push_map.get('msgid'),
+            'rqid': push_map.get('rqid'),
+            'result': push_map.get('result'),
+            'reply_obj': push_map,
+        })
+        print(
+            f"[GATE:{self.port}] Sent NCL RPC push ({len(push_bytes)}B) to {target_ip} -> "
+            f"{push_map.get('msgid')} (rqid={push_map.get('rqid')}, result={push_map.get('result')})"
+        )
+        return True
+
     def _flush_all_pending_pushes(self, caller_ip: str, caller_sock: socket.socket, caller_lock: threading.Lock, seq: int):
         all_pushes = self.dispatcher.pop_all_pending_pushes()
         if not all_pushes:
@@ -133,36 +173,18 @@ class PES2018GateServer:
                 target_sock, target_lock = entry
 
             for push_map in push_list:
-                push_seq = int(push_map.get('rqid') or 1)
-                push_bytes = self.ncl.encode_rpc_frame(push_map, seq=push_seq)
-                try:
-                    with target_lock:
-                        target_sock.sendall(push_bytes)
-                except OSError as exc:
-                    self.logger.warning(f"Failed sending push {push_map.get('msgid')} to {target_ip}: {exc}")
-                    self.error_tracker.log_error(
-                        category='PUSH_SEND_ERROR',
-                        client_ip=target_ip,
-                        message=f"Failed sending push {push_map.get('msgid')} (rqid={push_map.get('rqid')}): {exc}",
-                        exc=exc,
+                # Give caller PS3 200ms after OUT CMD_START_MATCHING to register CmdWatchMatching before FINISH push
+                if target_ip == caller_ip and push_map.get('msgid') == 'CMD_WATCH_MATCHING':
+                    timer = threading.Timer(
+                        0.2,
+                        self._send_push_frame,
+                        args=(target_ip, target_sock, target_lock, push_map, seq),
                     )
+                    timer.daemon = True
+                    timer.start()
+                    continue
+                if not self._send_push_frame(target_ip, target_sock, target_lock, push_map, seq):
                     break
-                self.error_tracker.inspect_outgoing_rpc(target_ip, push_map, len(push_bytes), is_push=True)
-                self._log_event({
-                    'timestamp': datetime.now().isoformat(),
-                    'event': 'rpc_push',
-                    'seq': seq,
-                    'client_ip': target_ip,
-                    'size': len(push_bytes),
-                    'msgid': push_map.get('msgid'),
-                    'rqid': push_map.get('rqid'),
-                    'result': push_map.get('result'),
-                    'reply_obj': push_map,
-                })
-                print(
-                    f"[GATE:{self.port}] Sent NCL RPC push ({len(push_bytes)}B) to {target_ip} -> "
-                    f"{push_map.get('msgid')} (rqid={push_map.get('rqid')}, result={push_map.get('result')})"
-                )
 
     def _process_one_frame(
         self,

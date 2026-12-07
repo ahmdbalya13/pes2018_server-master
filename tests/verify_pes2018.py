@@ -656,13 +656,13 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(len(p2_pushes), 1)
             self.assertEqual(p1_pushes[0]['msgid'], 'CMD_WATCH_MATCHING')
             self.assertEqual(p1_pushes[0]['rqid'], 301)
-            self.assertEqual(p1_pushes[0]['matching_state'], 'FOUND')
+            self.assertEqual(p1_pushes[0]['matching_state'], 'FINISH')
             self.assertEqual(p1_pushes[0]['player_num'], 2)
             self.assertEqual(p2_pushes[0]['msgid'], 'CMD_WATCH_MATCHING')
-            self.assertEqual(p2_pushes[0]['matching_state'], 'FOUND')
+            self.assertEqual(p2_pushes[0]['matching_state'], 'FINISH')
             self.assertEqual(p2_pushes[0]['player_num'], 2)
 
-            # Wire-encode FOUND payload (handles compression / COMPOUND <=1040B cleanly)
+            # Wire-encode FINISH payload (handles compression / COMPOUND <=1040B cleanly)
             wire_chunks = gate.ncl.encode_rpc_frames(p1_pushes[0], seq=301)
             asm = NCLCompoundAssembler()
             rebuilt = None
@@ -674,12 +674,12 @@ class TestPES2018Server(unittest.TestCase):
                 if res is not None:
                     rebuilt = res
             self.assertIsNotNone(rebuilt)
-            self.assertEqual(rebuilt['matching_state'], 'FOUND')
+            self.assertEqual(rebuilt['matching_state'], 'FINISH')
             self.assertEqual(rebuilt['player_num'], 2)
 
-            # PS3 #2 also receives FOUND on CMD_WATCH_MATCHING
+            # PS3 #2 also receives FINISH on CMD_WATCH_MATCHING
             r_w2 = gate.dispatcher.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 302}, client_ip='192.168.1.107')
-            self.assertEqual(r_w2['matching_state'], 'FOUND')
+            self.assertEqual(r_w2['matching_state'], 'FINISH')
             self.assertEqual(r_w2['player_num'], 2)
 
             # In-match session RPCs work for Quick Match pair without touching Friendly Match rooms
