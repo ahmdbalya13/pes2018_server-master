@@ -48,6 +48,16 @@ class PES2018ServerState:
         self.error_tracker = ErrorTracker(log_dir=self.log_dir)
         self.ntl_log_path = os.path.join(self.log_dir, 'ntl_http_requests.jsonl')
         self.log_lock = threading.Lock()
+        self.started_at = time.time()
+        self.gate_server = None
+        self.ncl_dispatcher = None
+        self.service_status = {
+            'dns': False,
+            'http_ntl': False,
+            'gate_ncl': False,
+            'stun': False,
+            'internal_api': True,
+        }
 
     def record_ntl_request(self, client_ip: str, method: str, full_path: str, headers: dict, raw_body: bytes) -> dict:
         body_utf8 = raw_body.decode('utf-8', errors='replace')
@@ -112,6 +122,166 @@ class PES2018ServerState:
             f"SERVER_TIME: {int(time.time())}\n"
             f"PUT_LOG_URL: {base}/ntl/api/PutLog.php\n"
         )
+
+    def build_admin_consoles_payload(self) -> dict:
+        """Build read-only snapshot of connected PS3 consoles, NCL rooms, and Quick Match queue for the web dashboard."""
+        playing_states = ('SETENV', 'DATASYNC', 'MATCH', 'INGAME', 'PLAYING')
+        consoles = []
+        rooms = []
+        quickmatch_queue = []
+        quickmatch_active_matches = 0
+
+        active_ips = set()
+        enforce_socket_check = False
+        if self.gate_server is not None and getattr(self.gate_server, 'running', False):
+            enforce_socket_check = True
+            with self.gate_server.clients_lock:
+                for addr in self.gate_server.active_clients.keys():
+                    if isinstance(addr, tuple) and addr:
+                        active_ips.add(str(addr[0]))
+
+        disp = self.ncl_dispatcher
+        if disp is not None:
+            with disp.lock:
+                pid_map = {pid: dict(info) for pid, info in disp.pid_info.items()}
+                raw_rooms = [dict(rm) for rm in disp.rooms.values()]
+                qm_pids = list(disp.quickmatch_queue)
+                qm_pairs = {pid: dict(pair) for pid, pair in disp.quickmatch_pairs.items()}
+
+            unique_qm_matches = {
+                int(pair['match_id'])
+                for pair in qm_pairs.values()
+                if isinstance(pair, dict) and 'match_id' in pair
+            }
+            quickmatch_active_matches = len(unique_qm_matches)
+
+            for pid, info in pid_map.items():
+                ip = str(info.get('ip') or '')
+                room_id = int(info.get('room_id') or 0)
+                in_qm = pid in qm_pids
+                in_qm_pair = pid in qm_pairs
+
+                if enforce_socket_check and ip not in active_ips:
+                    continue
+
+                if room_id > 0:
+                    rm_obj = next((r for r in raw_rooms if int(r.get('room_id', 0)) == room_id), None)
+                    rm_state = str(rm_obj.get('status', '')).upper() if rm_obj else ''
+                    rm_phase = str(rm_obj.get('game_phase', '')).upper() if rm_obj else ''
+                    is_playing = rm_state in playing_states or rm_phase in playing_states
+                    state_key = 'playing' if is_playing else 'waiting_room'
+                    state_label = f"Bertanding di Room #{room_id}" if is_playing else f"Menunggu di Room #{room_id}"
+                elif in_qm_pair:
+                    state_key = 'playing'
+                    state_label = 'Bertanding di Quick Match (1v1)'
+                elif in_qm:
+                    state_key = 'quick_match'
+                    state_label = 'Mencari Lawan Quick Match'
+                else:
+                    state_key = 'online_menu'
+                    state_label = 'Aktif di Menu Online'
+
+                consoles.append({
+                    'pid': int(pid),
+                    'name': str(info.get('name') or f"PS3-{pid}"),
+                    'ip': ip,
+                    'room_id': room_id,
+                    'state': state_key,
+                    'state_label': state_label,
+                    'nat_label': 'LAN Langsung (Stabil)',
+                })
+
+            for rm in raw_rooms:
+                p_list = list(rm.get('players') or [])
+                owner_pid = int(rm.get('owner_pid') or (p_list[0] if p_list else 0))
+                raw_status = str(rm.get('status') or 'WAITING').upper()
+                raw_phase = str(rm.get('game_phase') or '').upper()
+                max_p = int(rm.get('max_players') or 2)
+                is_playing = raw_status in playing_states or raw_phase in playing_states
+                effective_phase = raw_phase if raw_phase in playing_states else (raw_status if is_playing else (raw_phase or raw_status))
+
+                def _player_card(mpid: int) -> dict:
+                    p = pid_map.get(int(mpid), {})
+                    acct = f"ps3_{int(mpid)}"
+                    prof = self.profiles.get_profile(acct) or {}
+                    pref_team = str(prof.get('preferred_team') or '').strip()
+                    return {
+                        'pid': int(mpid),
+                        'name': str(p.get('name') or f"PS3-{mpid}"),
+                        'ip': str(p.get('ip') or '-'),
+                        'team': f"Tim Profil: {pref_team}" if pref_team else 'Profil Lokal Aktif',
+                        'is_owner': int(mpid) == owner_pid,
+                    }
+
+                home_card = _player_card(p_list[0]) if len(p_list) >= 1 else None
+                away_card = _player_card(p_list[1]) if len(p_list) >= 2 else None
+                lobby_id_str = str(rm.get('lobby_id') or '1')
+                lobby_obj = self.lobbies.get_lobby(lobby_id_str)
+
+                rooms.append({
+                    'room_id': int(rm.get('room_id') or 0),
+                    'room_name': str(rm.get('name') or 'Friendly Match Room'),
+                    'lobby_name': lobby_obj.room_name if lobby_obj else f"G442 Friendly 0{lobby_id_str}",
+                    'is_locked': str(rm.get('is_passwd') or 'NO').upper() == 'YES',
+                    'status': 'playing' if is_playing else 'waiting',
+                    'game_phase': effective_phase,
+                    'status_label': f"Sedang Bertanding ({len(p_list)}/{max_p})" if is_playing else f"Menunggu Lawan ({len(p_list)}/{max_p})",
+                    'player_count': len(p_list),
+                    'max_players': max_p,
+                    'home': home_card,
+                    'away': away_card,
+                })
+
+            for qpid in qm_pids:
+                p = pid_map.get(int(qpid), {})
+                quickmatch_queue.append({
+                    'pid': int(qpid),
+                    'name': str(p.get('name') or f"PS3-{qpid}"),
+                    'ip': str(p.get('ip') or '-'),
+                })
+
+        return {
+            'consoles': consoles,
+            'rooms': rooms,
+            'quickmatch_queue': quickmatch_queue,
+            'quickmatch_active_matches': quickmatch_active_matches,
+            'lobbies': self.lobbies.list_lobbies(),
+        }
+
+    def build_admin_overview_payload(self) -> dict:
+        """Build unified overview payload for the Laravel dashboard home page."""
+        live = self.build_admin_consoles_payload()
+        rooms = live['rooms']
+        playing_rooms = sum(1 for r in rooms if r.get('status') == 'playing')
+        waiting_rooms = sum(1 for r in rooms if r.get('status') == 'waiting')
+        qm_matches = int(live.get('quickmatch_active_matches') or 0)
+        active_matches = max(len(self.matches.active_matches), playing_rooms + qm_matches)
+
+        return {
+            'status': 'online',
+            'game': GAME_CONFIG['title'],
+            'version': GAME_CONFIG['version'],
+            'platform': GAME_CONFIG['platform'],
+            'rental_name': GAME_CONFIG['rental_name'],
+            'lan_ip': self.lan_ip,
+            'gate_tcp_port': self.gate_port,
+            'http_port': SERVER_CONFIG.get('http_port', 80),
+            'api_port': SERVER_CONFIG.get('port', 5739),
+            'stun_port': SERVER_CONFIG.get('stun_port', 3478),
+            'dns_port': DNS_CONFIG.get('listen_port', 53),
+            'uptime_seconds': max(0, int(time.time() - self.started_at)),
+            'services': dict(self.service_status),
+            'modes_enabled': GAME_CONFIG['modes_enabled'],
+            'stats': {
+                'connected_ps3': len(live['consoles']),
+                'active_rooms': len(rooms),
+                'waiting_rooms': waiting_rooms,
+                'active_matches': active_matches,
+                'saved_profiles': self.profiles.count_profiles(),
+            },
+            'active_rooms': rooms[:5],
+            'recent_logs': self.error_tracker.read_recent_entries(limit=5),
+        }
 
 
 def make_handler(state: PES2018ServerState):
@@ -319,6 +489,28 @@ def make_handler(state: PES2018ServerState):
                     'active_lobbies': len(state.lobbies.active_lobbies),
                     'active_matches': len(state.matches.active_matches),
                     'modes_enabled': GAME_CONFIG['modes_enabled'],
+                })
+                return
+
+            if path == '/api/admin/overview':
+                self._send_json(state.build_admin_overview_payload())
+                return
+
+            if path == '/api/admin/consoles':
+                self._send_json(state.build_admin_consoles_payload())
+                return
+
+            if path == '/api/admin/logs':
+                qs = parse_qs(query)
+                try:
+                    limit = int(qs.get('limit', ['25'])[0])
+                except (TypeError, ValueError):
+                    limit = 25
+                entries = state.error_tracker.read_recent_entries(limit=limit)
+                self._send_json({
+                    'entries': entries,
+                    'count': len(entries),
+                    'log_path': state.error_tracker.log_path,
                 })
                 return
 
@@ -561,6 +753,7 @@ if __name__ == '__main__':
         try:
             http80_srv, _ = create_server(port=http_port, state=shared_state)
             threading.Thread(target=http80_srv.serve_forever, daemon=True).start()
+            shared_state.service_status['http_ntl'] = True
             print(f"[NTL HTTP] Listening on 0.0.0.0:{http_port} for POST /ntl/api/GateInfo.php -> Gate {shared_state.lan_ip}:{shared_state.gate_port}")
         except PermissionError as e:
             print(f"[WARN] Cannot bind port {http_port} without root! Run with: sudo python3 core/server.py")
@@ -576,7 +769,9 @@ if __name__ == '__main__':
                 use_tls=args.gate_tls,
                 state=shared_state,
             )
+            shared_state.gate_server = gate_srv
             threading.Thread(target=gate_srv.start, daemon=True).start()
+            shared_state.service_status['gate_ncl'] = True
         except OSError as e:
             print(f"[WARN] Could not bind Gate port {shared_state.gate_port}: {e}")
             shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind Gate port {shared_state.gate_port}: {e}", exc=e, include_context=False)
@@ -590,6 +785,7 @@ if __name__ == '__main__':
                 print(f"[WARN] Could not bind STUN port {stun_port}: {e}")
                 shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind STUN port {stun_port}: {e}", exc=e, include_context=False)
         stun_srv = STUNServer(port=stun_port, log_dir=shared_state.log_dir)
+        shared_state.service_status['stun'] = True
         threading.Thread(target=_run_stun, daemon=True).start()
 
     if not args.no_dns:
@@ -597,6 +793,7 @@ if __name__ == '__main__':
         dns_port = DNS_CONFIG.get('listen_port', 53)
         dns_resolver = LocalDNS(target_ip=shared_state.lan_ip)
         dns_srv = SimpleDNSServer(dns_resolver, host=dns_host, port=dns_port)
+        shared_state.service_status['dns'] = True
         def _run_dns():
             try:
                 dns_srv.start()

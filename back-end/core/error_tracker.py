@@ -15,6 +15,7 @@ from datetime import datetime
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import traceback
@@ -244,3 +245,45 @@ class ErrorTracker:
                 orig_thread_hook(args)
 
             threading.excepthook = _thread_excepthook
+
+    def read_recent_entries(self, limit: int = 25) -> list:
+        """Read and parse the most recent structured entries from error_tracker.log for dashboard monitoring."""
+        limit = max(1, min(int(limit), 200))
+        with self._lock:
+            if not os.path.exists(self.log_path):
+                return []
+            try:
+                with open(self.log_path, 'r', encoding='utf-8', errors='replace') as f:
+                    raw_lines = f.readlines()
+            except OSError:
+                return []
+
+        header_re = re.compile(r'^\[([^\]]+)\]\s+\[([^\]]+)\](?:\s+\[client=([^\]]+)\])?\s*(.*)$')
+        entries = []
+        current = None
+
+        for raw in raw_lines:
+            line = raw.rstrip('\r\n')
+            if not line or line.startswith('====') or line.startswith('Info:'):
+                continue
+            m = header_re.match(line)
+            if m:
+                if current is not None:
+                    current['raw_trace'] = '\n'.join(current.pop('_lines'))
+                    entries.append(current)
+                current = {
+                    'timestamp': m.group(1),
+                    'category': m.group(2),
+                    'client_ip': m.group(3) or 'Server Lokal',
+                    'message': m.group(4).strip(),
+                    '_lines': [line],
+                }
+            elif current is not None:
+                current['_lines'].append(line)
+
+        if current is not None:
+            current['raw_trace'] = '\n'.join(current.pop('_lines'))
+            entries.append(current)
+
+        entries.reverse()
+        return entries[:limit]

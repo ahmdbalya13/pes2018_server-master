@@ -23,8 +23,9 @@ class PlayerProfileStore:
 
     @contextlib.contextmanager
     def _connect(self):
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=5.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
         try:
             yield conn
         finally:

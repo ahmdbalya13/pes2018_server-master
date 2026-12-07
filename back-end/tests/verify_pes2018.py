@@ -614,6 +614,70 @@ class TestPES2018Server(unittest.TestCase):
                 out_rpc = res
         self.assertEqual(out_rpc, huge_rpc)
 
+    def test_dashboard_admin_overview_consoles_and_logs_endpoints(self):
+        import http.client
+        import tempfile
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import create_server
+
+        def http_get_json(port_num: int, path_str: str) -> dict:
+            conn = http.client.HTTPConnection('127.0.0.1', port_num, timeout=3)
+            try:
+                conn.request('GET', path_str)
+                resp = conn.getresponse()
+                self.assertEqual(resp.status, 200)
+                return json.loads(resp.read().decode('utf-8'))
+            finally:
+                conn.close()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = os.path.join(tmpdir, 'pes_test.db')
+            srv, state = create_server(host='127.0.0.1', port=0, db_path=db_file, log_dir=tmpdir)
+            port = srv.server_port
+            disp = PES2018NCLDispatcher(
+                lan_ip='127.0.0.1',
+                gate_port=12000,
+                http_port=port,
+                profiles=state.profiles,
+                lobbies=state.lobbies,
+                matches=state.matches,
+            )
+            state.ncl_dispatcher = disp
+
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                # Simulate PS3 #1 creating room and PS3 #2 joining + transitioning room into SETENV match phase
+                disp.handle_rpc({'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 10, 'name': 'Room Uji 1v1'}, '192.168.1.31')
+                disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 11, 'room_id': 101}, '192.168.1.32')
+                disp.handle_rpc({'msgid': 'CMD_SET_GAMEMEMBER', 'rqid': 12}, '192.168.1.31')
+                state.error_tracker.log_error(
+                    category='PS3_CLIENT_ERROR',
+                    client_ip='192.168.1.32',
+                    message='Simulated CODE:UQOW108 for dashboard endpoint check',
+                    include_context=False,
+                    echo=False,
+                )
+
+                overview = http_get_json(port, '/api/admin/overview')
+                self.assertEqual(overview['status'], 'online')
+                self.assertEqual(overview['stats']['connected_ps3'], 2)
+                self.assertEqual(overview['stats']['active_rooms'], 1)
+                self.assertEqual(overview['stats']['active_matches'], 1)
+                self.assertEqual(overview['active_rooms'][0]['status'], 'playing')
+                self.assertEqual(overview['active_rooms'][0]['game_phase'], 'SETENV')
+
+                consoles_data = http_get_json(port, '/api/admin/consoles')
+                self.assertEqual(len(consoles_data['consoles']), 2)
+                self.assertEqual(consoles_data['consoles'][0]['state'], 'playing')
+
+                logs_data = http_get_json(port, '/api/admin/logs?limit=5')
+                self.assertGreaterEqual(logs_data['count'], 1)
+                self.assertEqual(logs_data['entries'][0]['category'], 'PS3_CLIENT_ERROR')
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
