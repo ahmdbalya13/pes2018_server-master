@@ -614,6 +614,7 @@ class TestPES2018Server(unittest.TestCase):
                 out_rpc = res
         self.assertEqual(out_rpc, huge_rpc)
 
+<<<<<<< HEAD:back-end/tests/verify_pes2018.py
     def test_dashboard_admin_overview_consoles_and_logs_endpoints(self):
         import http.client
         import tempfile
@@ -677,6 +678,123 @@ class TestPES2018Server(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+=======
+    def test_quick_match_end_to_end_and_isolation_from_friendly_match(self):
+        import tempfile
+        from core.gate_server import PES2018GateServer
+        from network.ncl_codec import NCL_MAX_FRAME_PAYLOAD_LEN, NCLCompoundAssembler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = PES2018GateServer(port=0, log_dir=tmp)
+            # Login 2 PS3 consoles
+            gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'ps3_alpha', 'npid': {'opt': b'a5idps3\x00'}},
+                client_ip='192.168.1.106',
+            )
+            gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'ps3_beta', 'npid': {'opt': b'a0idps3\x00'}},
+                client_ip='192.168.1.107',
+            )
+
+            # PS3 #1 starts Quick Match & watches
+            r_opt = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_QUICKMATCHOPTION', 'rqid': 10}, client_ip='192.168.1.106')
+            self.assertEqual(r_opt['result'], 'NOERR')
+            r_s1 = gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_START_MATCHING', 'rqid': 11, 'base_team_id': 108, 'team_name': 'REAL MADRID'},
+                client_ip='192.168.1.106',
+            )
+            self.assertEqual(r_s1['result'], 'NOERR')
+            r_w1 = gate.dispatcher.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 301}, client_ip='192.168.1.106')
+            self.assertEqual(r_w1['matching_state'], 'SEARCHING')
+            self.assertEqual(gate.dispatcher.pop_all_pending_pushes(), {})
+
+            # PS3 #2 starts Quick Match -> pairs [10106, 10107] & pushes FOUND to PS3 #1 (rqid=301)
+            r_s2 = gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_START_MATCHING', 'rqid': 21, 'base_team_id': 101, 'team_name': 'FC BARCELONA'},
+                client_ip='192.168.1.107',
+            )
+            self.assertEqual(r_s2['result'], 'NOERR')
+            pushes_pair = gate.dispatcher.pop_all_pending_pushes()
+            p1_pushes = pushes_pair.get('192.168.1.106', [])
+            p2_pushes = pushes_pair.get('192.168.1.107', [])
+            self.assertEqual(len(p1_pushes), 2)
+            self.assertEqual(len(p2_pushes), 2)
+            self.assertEqual(p1_pushes[0]['msgid'], 'CMD_WATCH_MATCHING')
+            self.assertEqual(p1_pushes[0]['rqid'], 301)
+            self.assertEqual(p1_pushes[0]['matching_state'], 'FOUND')
+            self.assertEqual(p1_pushes[1]['matching_state'], 'FINISH')
+            self.assertEqual(p1_pushes[1]['player_num'], 2)
+            self.assertEqual(p2_pushes[0]['msgid'], 'CMD_WATCH_MATCHING')
+            self.assertEqual(p2_pushes[0]['rqid'], 21)
+            self.assertEqual(p2_pushes[0]['matching_state'], 'FOUND')
+            self.assertEqual(p2_pushes[1]['matching_state'], 'FINISH')
+            self.assertEqual(p2_pushes[1]['player_num'], 2)
+            m0 = p1_pushes[1]['member'][0]
+            self.assertIsInstance(m0['team_power_lv'], str)
+            self.assertIsInstance(m0['league'], str)
+            self.assertIsInstance(m0['hometown_info']['label'], str)
+            self.assertIsInstance(m0['game_result_wdl'], list)
+            self.assertIsInstance(m0['game_result_wdl'][0]['game_result'], str)
+
+            # Wire-encode FINISH payload (handles compression / COMPOUND <=1040B cleanly)
+            wire_chunks = gate.ncl.encode_rpc_frames(p1_pushes[1], seq=301)
+            asm = NCLCompoundAssembler()
+            rebuilt = None
+            for wc in wire_chunks:
+                dc = gate.ncl.decode_frame(wc)
+                self.assertTrue(dc['md5_valid'])
+                self.assertLessEqual(dc['payload_len'], NCL_MAX_FRAME_PAYLOAD_LEN)
+                res = asm.feed(dc)
+                if res is not None:
+                    rebuilt = res
+            self.assertIsNotNone(rebuilt)
+            self.assertEqual(rebuilt['matching_state'], 'FINISH')
+            self.assertEqual(rebuilt['player_num'], 2)
+
+            # PS3 #2 also receives FINISH on CMD_WATCH_MATCHING
+            r_w2 = gate.dispatcher.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 302}, client_ip='192.168.1.107')
+            self.assertEqual(r_w2['matching_state'], 'FINISH')
+            self.assertEqual(r_w2['player_num'], 2)
+
+            # In-match session RPCs work for Quick Match pair without touching Friendly Match rooms
+            self.assertEqual(len(gate.dispatcher.rooms), 0)
+            r_ip2 = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_IPANDPORT_NTL', 'rqid': 303}, client_ip='192.168.1.107')
+            self.assertEqual(r_ip2['pid'], 10106)
+            gate.dispatcher.handle_rpc({'msgid': 'CMD_ENTRY_GAME', 'rqid': 304, 'entry': 'TRUE', 'side': 'HOME'}, client_ip='192.168.1.106')
+            p_ent = gate.dispatcher.pop_all_pending_pushes()
+            self.assertEqual(p_ent['192.168.1.107'][0]['msgid'], 'CMD_WATCH_ENTRY_GAME')
+
+            gate.dispatcher.handle_rpc({'msgid': 'CMD_CHANGE_GAMEPHASE', 'rqid': 305, 'phase': 'SETENV'}, client_ip='192.168.1.106')
+            p_rs = gate.dispatcher.pop_all_pending_pushes()
+            self.assertEqual(p_rs['192.168.1.107'][0]['msgid'], 'CMD_WATCH_ROOMSTATE')
+            self.assertEqual(p_rs['192.168.1.107'][0]['state'], 'SETENV')
+            self.assertEqual(len(gate.dispatcher.rooms), 0)
+
+            # Quick Match P2P relay & server env checks (matching quickmatch_komunitas.pcap)
+            r_gr = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 307}, client_ip='192.168.1.106')
+            self.assertEqual(r_gr['game_sycom'], 'P2P')
+            self.assertNotIn('gamerelay', r_gr)
+            r_qm_env = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_SERVER_ENV', 'rqid': 308}, client_ip='192.168.1.106')
+            self.assertNotIn('KeyExchangeEncryptionKey', r_qm_env['proto_opt'])
+
+            gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_SET_GAMERELAY_CHECK_RES', 'rqid': 309, 'game_sycom': 'P2P', 'error_code': 'NOERR'},
+                client_ip='192.168.1.106',
+            )
+            self.assertEqual(gate.dispatcher.pop_all_pending_pushes(), {})
+            gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_SET_GAMERELAY_CHECK_RES', 'rqid': 310, 'game_sycom': 'P2P', 'error_code': 'NOERR'},
+                client_ip='192.168.1.107',
+            )
+            p_gr_chk = gate.dispatcher.pop_all_pending_pushes()
+            self.assertEqual(p_gr_chk['192.168.1.106'][0]['msgid'], 'CMD_WATCH_GAMERELAY_CHECK_RES')
+            self.assertEqual(p_gr_chk['192.168.1.106'][0]['error_code'], 'NOERR')
+            self.assertEqual(p_gr_chk['192.168.1.107'][0]['msgid'], 'CMD_WATCH_GAMERELAY_CHECK_RES')
+
+            # Cleanup via CMD_CANCEL_MATCHING leaves both players free for next match or Friendly Match
+            gate.dispatcher.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 306}, client_ip='192.168.1.106')
+            self.assertEqual(gate.dispatcher.quickmatch_pairs, {})
+>>>>>>> main:tests/verify_pes2018.py
 
 
 if __name__ == '__main__':
