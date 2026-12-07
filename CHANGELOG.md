@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.0] - 2026-12-07
+
+### Fixed
+- **Quick Match (`OC_QUICK`) P2P Matchmaking (`core/ncl_rpc_handlers.py`)**:
+  - Updated `CMD_GET_GAMERELAY` to return `game_sycom: "P2P"` without a `gamerelay` object (matching live community server behavior and resolving `EYRH1835` timeouts).
+  - Updated `CMD_START_MATCHING` to push `CMD_WATCH_MATCHING` sequentially (`FOUND` then `FINISH`) using each peer's `start_matching_rqid` (`watch_matching_rqid` defaults to `None`).
+  - Added `CMD_SET_GAMERELAY_CHECK_RES` handler to synchronize both Quick Match peers and push `CMD_WATCH_GAMERELAY_CHECK_RES` (`error_code: "NOERR"`).
+  - Kept `CMD_GET_SERVER_ENV` `KeyExchangeEncryptionKey` scoped to Friendly Match (`room_id`) while Quick Match uses standard `proto_opt`.
+- **Tests (`tests/verify_pes2018.py`)**:
+  - Expanded `test_quick_match_end_to_end_and_isolation_from_friendly_match` to verify `FOUND` -> `FINISH` pushes, `CMD_GET_GAMERELAY`, `CMD_GET_SERVER_ENV`, and `CMD_SET_GAMERELAY_CHECK_RES` -> `CMD_WATCH_GAMERELAY_CHECK_RES`.
+
+---
+
 ## [1.0.0] - 2025-01-05
 
 ### Added

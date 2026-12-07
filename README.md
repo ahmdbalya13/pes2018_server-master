@@ -1,6 +1,6 @@
 # PES 2018 (PS3) Local LAN Server — G442 Playstation
 
-Emulator server LAN lokal untuk **Pro Evolution Soccer 2018 (PS3 US `BLUS31612`, Patch `1.05.02`)** agar beberapa konsol PS3 di jaringan LAN yang sama dapat login, masuk lobi **Friendly Match (`OC_FREE`)**, membuat/bergabung ke room, dan bertanding 1v1 secara lokal tanpa bergantung pada server resmi Konami.
+Emulator server LAN lokal untuk **Pro Evolution Soccer 2018 (PS3 US `BLUS31612`, Patch `1.05.02`)** agar beberapa konsol PS3 di jaringan LAN yang sama dapat login, bermain **Friendly Match (`OC_FREE`)** (membuat/bergabung ke room) maupun **Quick Match (`OC_QUICK`)**, dan bertanding 1v1 secara lokal tanpa bergantung pada server resmi Konami.
 
 ---
 
@@ -32,7 +32,7 @@ pes2018_server-master/
 │   ├── server.crt                  # Sertifikat TLS server (kompatibel TLS 1.0–1.2 PS3)
 │   └── server.key                  # Private key TLS server
 ├── tests/
-│   └── verify_pes2018.py           # Suite unit & integration test (13 skenario end-to-end)
+│   └── verify_pes2018.py           # Suite unit & integration test (14 skenario end-to-end)
 ├── tools/
 │   ├── ncl_inspector.py            # Utilitas decode/inspect frame NCL dari hex atau JSONL
 │   └── pcap_traffic_viewer.py      # Viewer traffic PCAP (HTTP + NCL terdekripsi)
@@ -105,6 +105,11 @@ Berdasarkan analisis `EBOOT.ELF` dan perbandingan paket asli `trafikomunitas.pca
    * `allow_reuse_address = True` diaktifkan pada HTTP server agar restart tidak gagal karena `TIME_WAIT`.
 5. **Single-File Error Tracker (`core/error_tracker.py`)**
    * Seluruh anomali server, `PS3_CLIENT_ERROR` (seperti `UQOW*`), `PS3_ABNORMAL_DISCON`, `RPC_ERROR_REPLY`, dan 12 jejak RPC terakhir per IP (tanpa spam heartbeat) dicatat rapi ke `logs/error_tracker.log`.
+6. **Quick Match (`OC_QUICK`) P2P & Relay Handshake (`core/ncl_rpc_handlers.py`)**
+   * `CMD_GET_GAMERELAY` mengembalikan `game_sycom: "P2P"` tanpa objek `gamerelay` agar kedua PS3 langsung melakukan koneksi P2P (menghindari timeout `EYRH1835`).
+   * `CMD_START_MATCHING` mem-push dua `CMD_WATCH_MATCHING` berurutan (`FOUND` lalu `FINISH`) dengan `rqid` milik `CMD_START_MATCHING` (serta fallback `watch_matching_rqid: None`).
+   * `CMD_SET_GAMERELAY_CHECK_RES` menyinkronkan kedua pemain lalu mem-push `CMD_WATCH_GAMERELAY_CHECK_RES` (`error_code: "NOERR"`).
+   * `CMD_GET_SERVER_ENV` pada Quick Match memakai `proto_opt` standar tanpa `KeyExchangeEncryptionKey`, sementara Friendly Match (`room_id`) tetap mempertahankan `KeyExchangeEncryptionKey`.
 
 ---
 
