@@ -420,7 +420,7 @@ class PES2018NCLDispatcher:
                 'watching_roomlist': False,
                 'roomlist_watch_rqid': 1,
                 'roomplayerlist_watch_rqid': 1,
-                'watch_matching_rqid': 1,
+                'watch_matching_rqid': None,
                 'qm_profile': {},
                 'achievements': [0] * 16,
                 'gameplan_data': '',
@@ -1700,6 +1700,7 @@ class PES2018NCLDispatcher:
         if msgid == 'CMD_START_MATCHING':
             with self.lock:
                 self._cleanup_quickmatch_unlocked(player['pid'], unpair_opponent=True)
+                player['watch_matching_rqid'] = None
                 player['start_matching_rqid'] = rqid
                 qmp = player.setdefault('qm_profile', {})
                 for k in (
