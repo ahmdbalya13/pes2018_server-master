@@ -661,6 +661,12 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(p2_pushes[0]['msgid'], 'CMD_WATCH_MATCHING')
             self.assertEqual(p2_pushes[0]['matching_state'], 'FINISH')
             self.assertEqual(p2_pushes[0]['player_num'], 2)
+            m0 = p1_pushes[0]['member'][0]
+            self.assertIsInstance(m0['team_power_lv'], str)
+            self.assertIsInstance(m0['league'], str)
+            self.assertIsInstance(m0['hometown_info']['label'], str)
+            self.assertIsInstance(m0['game_result_wdl'], list)
+            self.assertIsInstance(m0['game_result_wdl'][0]['game_result'], str)
 
             # Wire-encode FINISH payload (handles compression / COMPOUND <=1040B cleanly)
             wire_chunks = gate.ncl.encode_rpc_frames(p1_pushes[0], seq=301)

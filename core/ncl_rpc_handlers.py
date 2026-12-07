@@ -244,8 +244,8 @@ class PES2018NCLDispatcher:
                 'ml_base_team_id': _to_int(qmp.get('ml_base_team_id'), 0),
                 'manner': str(qmp.get('manner', 'A')),
                 'region': str(qmp.get('region', 'REGION_NA')),
-                'team_power_lv': _to_int(qmp.get('team_power_lv'), 3),
-                'league': _to_int(qmp.get('league'), 0),
+                'team_power_lv': str(qmp.get('team_power_lv', '3')),
+                'league': str(qmp.get('league', '0')),
                 'team_power': _to_int(qmp.get('team_power'), 1500),
                 'xnaddr': make_default_xnaddr(),
                 'division': str(qmp.get('division', 'D12')),
@@ -260,8 +260,8 @@ class PES2018NCLDispatcher:
                 'retry_num': 0,
                 'base_team_id': _to_int(qmp.get('base_team_id'), 101),
                 'team_name': str(qmp.get('team_name', 'FC BARCELONA')),
-                'hometown_info': {'nation_id': 0, 'label': 0, 'name': ''},
-                'game_result_wdl': {'team_id': 0, 'game_result': 0},
+                'hometown_info': {'nation_id': 0, 'label': '', 'name': ''},
+                'game_result_wdl': [{'team_id': 0, 'game_result': ''}],
                 'is_pes_league_mode': str(qmp.get('is_pes_league_mode', 'NO')),
             })
         return {
