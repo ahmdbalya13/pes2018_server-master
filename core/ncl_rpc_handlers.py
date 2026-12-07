@@ -216,8 +216,9 @@ class PES2018NCLDispatcher:
         pair: Dict[str, Any],
         rqid: int,
         fallback_player: Optional[Dict[str, Any]] = None,
+        matching_state: str = 'FINISH',
     ) -> Dict[str, Any]:
-        """Build CMD_WATCH_MATCHING FOUND response/push from paired players."""
+        """Build CMD_WATCH_MATCHING FOUND/FINISH response/push from paired players."""
         members = []
         for idx, mpid in enumerate(pair['pids']):
             mp = self.pid_info.get(mpid, fallback_player)
@@ -271,10 +272,11 @@ class PES2018NCLDispatcher:
             'result': 'NOERR',
             'player_num': len(members),
             'member': members,
-            'matching_state': 'FINISH',
+            'matching_state': matching_state,
+            'is_pes_league_mode': 'NO',
             'is_special_match': 'NO',
-            'special_match_rate': 100,
-            'ping': 5,
+            'special_match_rate': 0,
+            'ping': 0,
             'is_first_rookie_match': 'NO',
         }
 
@@ -617,8 +619,9 @@ class PES2018NCLDispatcher:
         # ------------------------------------------------------------------
         if msgid == 'CMD_GET_SERVER_ENV':
             # Matched to working community server (komunitas_live.pcap 584B at login;
-            # trafikomunitas.pcap 296B zlib-compressed with PESSERVERKEY2018 inside rooms/matches).
-            in_session = bool(player.get('room_id')) or (player['pid'] in self.quickmatch_pairs)
+            # trafikomunitas.pcap 296B zlib-compressed with PESSERVERKEY2018 inside Friendly Match rooms;
+            # quickmatch_komunitas.pcap uses standard proto_opt without KeyExchangeEncryptionKey in Quick Match).
+            in_session = bool(player.get('room_id'))
             if in_session:
                 proto_opt = (
                     '{"CS":{"Domain":{"KeyExchangeEncryptionKey":[80,69,83,83,69,82,86,69,82,75,69,89,50,48,49,56]},"OnlineSystem":{"VoiceChatEnable":true}},'
@@ -1069,15 +1072,9 @@ class PES2018NCLDispatcher:
             return {
                 'msgid': 'CMD_GET_GAMERELAY',
                 'rqid': rqid,
+                'client': 'NETCLIENT',
                 'result': 'NOERR',
-                'gamerelay': {
-                    'gamerelay_index': 0,
-                    'ip_addr': self.lan_ip,
-                    'port': 5743,
-                    'sg_identifier': 'G442',
-                    'grid': 0,
-                },
-                'game_sycom': 'NO',
+                'game_sycom': 'P2P',
             }
 
         if msgid == 'CMD_GET_GAMERELAY_QUALITYCHECKLIST':
@@ -1703,6 +1700,7 @@ class PES2018NCLDispatcher:
         if msgid == 'CMD_START_MATCHING':
             with self.lock:
                 self._cleanup_quickmatch_unlocked(player['pid'], unpair_opponent=True)
+                player['start_matching_rqid'] = rqid
                 qmp = player.setdefault('qm_profile', {})
                 for k in (
                     'base_team_id', 'team_name', 'team_power', 'team_power_lv',
@@ -1734,13 +1732,21 @@ class PES2018NCLDispatcher:
                     self.quickmatch_pairs[p1] = pair_info
                     self.quickmatch_pairs[p2] = pair_info
 
-                    # Push CMD_WATCH_MATCHING (FOUND) to BOTH p1 and p2 (PS3 does not poll CMD_WATCH_MATCHING)
+                    # Push CMD_WATCH_MATCHING (FOUND then FINISH) to BOTH p1 and p2
                     for mpid in (p1, p2):
                         peer = self.pid_info.get(mpid)
                         if peer and peer.get('ip'):
-                            watch_rqid = int(peer.get('watch_matching_rqid', 1))
-                            self.pending_pushes.setdefault(peer['ip'], []).append(
-                                self._build_quickmatch_found_payload(pair_info, rqid=watch_rqid, fallback_player=peer)
+                            watch_rqid = int(peer.get('watch_matching_rqid') or peer.get('start_matching_rqid', 1))
+                            pushes = self.pending_pushes.setdefault(peer['ip'], [])
+                            pushes.append(
+                                self._build_quickmatch_found_payload(
+                                    pair_info, rqid=watch_rqid, fallback_player=peer, matching_state='FOUND'
+                                )
+                            )
+                            pushes.append(
+                                self._build_quickmatch_found_payload(
+                                    pair_info, rqid=watch_rqid, fallback_player=peer, matching_state='FINISH'
+                                )
                             )
             return {
                 'msgid': 'CMD_START_MATCHING',
@@ -1809,6 +1815,31 @@ class PES2018NCLDispatcher:
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
                 'param_playerlist': [''] * len(plist_req),
+            }
+
+        if msgid == 'CMD_SET_GAMERELAY_CHECK_RES':
+            with self.lock:
+                pair = self.quickmatch_pairs.get(player['pid'])
+                if pair:
+                    checked = pair.setdefault('relay_check_pids', set())
+                    checked.add(player['pid'])
+                    if all(mpid in checked for mpid in pair.get('pids', [])):
+                        for mpid in pair['pids']:
+                            peer = self.pid_info.get(mpid)
+                            if peer and peer.get('ip'):
+                                push_rqid = int(peer.get('watch_matching_rqid') or peer.get('start_matching_rqid', rqid))
+                                self.pending_pushes.setdefault(peer['ip'], []).append({
+                                    'msgid': 'CMD_WATCH_GAMERELAY_CHECK_RES',
+                                    'rqid': push_rqid,
+                                    'client': 'NETCLIENT',
+                                    'result': 'NOERR',
+                                    'error_code': 'NOERR',
+                                })
+            return {
+                'msgid': 'CMD_SET_GAMERELAY_CHECK_RES',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
             }
 
         if msgid == 'CMD_WATCH_GAMERELAY_CHECK_RES':

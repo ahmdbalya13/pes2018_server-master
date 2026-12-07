@@ -652,16 +652,19 @@ class TestPES2018Server(unittest.TestCase):
             pushes_pair = gate.dispatcher.pop_all_pending_pushes()
             p1_pushes = pushes_pair.get('192.168.1.106', [])
             p2_pushes = pushes_pair.get('192.168.1.107', [])
-            self.assertEqual(len(p1_pushes), 1)
-            self.assertEqual(len(p2_pushes), 1)
+            self.assertEqual(len(p1_pushes), 2)
+            self.assertEqual(len(p2_pushes), 2)
             self.assertEqual(p1_pushes[0]['msgid'], 'CMD_WATCH_MATCHING')
             self.assertEqual(p1_pushes[0]['rqid'], 301)
-            self.assertEqual(p1_pushes[0]['matching_state'], 'FINISH')
-            self.assertEqual(p1_pushes[0]['player_num'], 2)
+            self.assertEqual(p1_pushes[0]['matching_state'], 'FOUND')
+            self.assertEqual(p1_pushes[1]['matching_state'], 'FINISH')
+            self.assertEqual(p1_pushes[1]['player_num'], 2)
             self.assertEqual(p2_pushes[0]['msgid'], 'CMD_WATCH_MATCHING')
-            self.assertEqual(p2_pushes[0]['matching_state'], 'FINISH')
-            self.assertEqual(p2_pushes[0]['player_num'], 2)
-            m0 = p1_pushes[0]['member'][0]
+            self.assertEqual(p2_pushes[0]['rqid'], 21)
+            self.assertEqual(p2_pushes[0]['matching_state'], 'FOUND')
+            self.assertEqual(p2_pushes[1]['matching_state'], 'FINISH')
+            self.assertEqual(p2_pushes[1]['player_num'], 2)
+            m0 = p1_pushes[1]['member'][0]
             self.assertIsInstance(m0['team_power_lv'], str)
             self.assertIsInstance(m0['league'], str)
             self.assertIsInstance(m0['hometown_info']['label'], str)
@@ -669,7 +672,7 @@ class TestPES2018Server(unittest.TestCase):
             self.assertIsInstance(m0['game_result_wdl'][0]['game_result'], str)
 
             # Wire-encode FINISH payload (handles compression / COMPOUND <=1040B cleanly)
-            wire_chunks = gate.ncl.encode_rpc_frames(p1_pushes[0], seq=301)
+            wire_chunks = gate.ncl.encode_rpc_frames(p1_pushes[1], seq=301)
             asm = NCLCompoundAssembler()
             rebuilt = None
             for wc in wire_chunks:
@@ -701,6 +704,27 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(p_rs['192.168.1.107'][0]['msgid'], 'CMD_WATCH_ROOMSTATE')
             self.assertEqual(p_rs['192.168.1.107'][0]['state'], 'SETENV')
             self.assertEqual(len(gate.dispatcher.rooms), 0)
+
+            # Quick Match P2P relay & server env checks (matching quickmatch_komunitas.pcap)
+            r_gr = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 307}, client_ip='192.168.1.106')
+            self.assertEqual(r_gr['game_sycom'], 'P2P')
+            self.assertNotIn('gamerelay', r_gr)
+            r_qm_env = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_SERVER_ENV', 'rqid': 308}, client_ip='192.168.1.106')
+            self.assertNotIn('KeyExchangeEncryptionKey', r_qm_env['proto_opt'])
+
+            gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_SET_GAMERELAY_CHECK_RES', 'rqid': 309, 'game_sycom': 'P2P', 'error_code': 'NOERR'},
+                client_ip='192.168.1.106',
+            )
+            self.assertEqual(gate.dispatcher.pop_all_pending_pushes(), {})
+            gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_SET_GAMERELAY_CHECK_RES', 'rqid': 310, 'game_sycom': 'P2P', 'error_code': 'NOERR'},
+                client_ip='192.168.1.107',
+            )
+            p_gr_chk = gate.dispatcher.pop_all_pending_pushes()
+            self.assertEqual(p_gr_chk['192.168.1.106'][0]['msgid'], 'CMD_WATCH_GAMERELAY_CHECK_RES')
+            self.assertEqual(p_gr_chk['192.168.1.106'][0]['error_code'], 'NOERR')
+            self.assertEqual(p_gr_chk['192.168.1.107'][0]['msgid'], 'CMD_WATCH_GAMERELAY_CHECK_RES')
 
             # Cleanup via CMD_CANCEL_MATCHING leaves both players free for next match or Friendly Match
             gate.dispatcher.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 306}, client_ip='192.168.1.106')
