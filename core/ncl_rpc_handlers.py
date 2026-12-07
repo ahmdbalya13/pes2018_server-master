@@ -1734,13 +1734,14 @@ class PES2018NCLDispatcher:
                     self.quickmatch_pairs[p1] = pair_info
                     self.quickmatch_pairs[p2] = pair_info
 
-                    # Wake up p1 (already watching in SEARCHING) with FOUND push
-                    p1_peer = self.pid_info.get(p1)
-                    if p1_peer and p1_peer.get('ip'):
-                        watch_rqid = int(p1_peer.get('watch_matching_rqid', 1))
-                        self.pending_pushes.setdefault(p1_peer['ip'], []).append(
-                            self._build_quickmatch_found_payload(pair_info, rqid=watch_rqid, fallback_player=p1_peer)
-                        )
+                    # Push CMD_WATCH_MATCHING (FOUND) to BOTH p1 and p2 (PS3 does not poll CMD_WATCH_MATCHING)
+                    for mpid in (p1, p2):
+                        peer = self.pid_info.get(mpid)
+                        if peer and peer.get('ip'):
+                            watch_rqid = int(peer.get('watch_matching_rqid', 1))
+                            self.pending_pushes.setdefault(peer['ip'], []).append(
+                                self._build_quickmatch_found_payload(pair_info, rqid=watch_rqid, fallback_player=peer)
+                            )
             return {
                 'msgid': 'CMD_START_MATCHING',
                 'rqid': rqid,
