@@ -1,0 +1,247 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Livewire\ErrorDiagnostics;
+use App\Livewire\LobbiesMonitor;
+use App\Livewire\PlayerProfiles;
+use App\Livewire\ServerOverview;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Http;
+use Livewire\Livewire;
+use Tests\TestCase;
+
+class DashboardTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_guests_are_redirected_to_the_login_page(): void
+    {
+        foreach (['dashboard', 'lobbies', 'players', 'logs', 'guide'] as $routeName) {
+            $response = $this->get(route($routeName));
+            $response->assertRedirect(route('login'));
+        }
+    }
+
+    public function test_authenticated_users_can_visit_all_server_panel_pages(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+
+        foreach (['dashboard', 'lobbies', 'players', 'logs', 'guide'] as $routeName) {
+            $response = $this->get(route($routeName));
+            $response->assertOk();
+        }
+    }
+
+    public function test_server_overview_renders_online_and_offline_visual_states(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+
+        Livewire::test(ServerOverview::class)
+            ->assertSee('Server Siap Digunakan')
+            ->assertSee('5 / 5 Layanan Aktif')
+            ->assertSee('G442 Bilik Utama #1')
+            ->call('setPreviewMode', 'offline')
+            ->assertSee('Server Mati / Tidak Terjangkau')
+            ->assertSee('Mesin Server PES 2018 Belum Menyala')
+            ->assertSee('0 / 5 Layanan Aktif')
+            ->assertSee('Langkah Penanganan Cepat Operator')
+            ->call('refreshStatus')
+            ->assertHasNoErrors();
+    }
+
+    public function test_lobbies_monitor_filters_rooms_and_handles_empty_state(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+
+        Livewire::test(LobbiesMonitor::class)
+            ->assertSee('G442 Bilik Utama #1')
+            ->assertSee('Tantangan Rental Sore')
+            ->call('setRoomFilter', 'playing')
+            ->assertSee('G442 Bilik Utama #1')
+            ->assertDontSee('Tantangan Rental Sore')
+            ->call('setRoomFilter', 'all')
+            ->call('setScenario', 'empty')
+            ->assertSee('Tidak Ada Room Pertandingan yang Ditampilkan')
+            ->assertSee('Belum Ada Konsol PS3 yang Login')
+            ->assertHasNoErrors();
+    }
+
+    public function test_player_profiles_supports_search_and_creating_or_editing_profile(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+
+        Livewire::test(PlayerProfiles::class)
+            ->assertSee('G442 Bilik 01')
+            ->set('search', 'Arsenal')
+            ->assertSee('Andi (Member)')
+            ->assertDontSee('G442 Bilik 01')
+            ->set('search', '')
+            ->call('openCreateModal')
+            ->set('formAccountName', 'bilik_06')
+            ->set('formDisplayName', 'G442 Bilik 06')
+            ->set('formPreferredTeam', 'Liverpool FC')
+            ->set('formFormation', '4-3-3')
+            ->call('saveProfile')
+            ->assertHasNoErrors()
+            ->assertSee('G442 Bilik 06')
+            ->assertSee('Liverpool FC');
+    }
+
+    public function test_error_diagnostics_filters_incidents_and_shows_clean_state(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+
+        Livewire::test(ErrorDiagnostics::class)
+            ->assertSee('CODE:UQOW108')
+            ->assertSee('Kamus Cepat Kode Error PS3')
+            ->call('setCategoryFilter', 'network_port')
+            ->assertSee('PORT_BIND_ERROR')
+            ->assertDontSee('Layar PS3 Menampilkan Error Kode UQOW108')
+            ->call('setCategoryFilter', 'all')
+            ->call('setScenario', 'clean')
+            ->assertSee('Tidak Ada Gangguan yang Tercatat')
+            ->assertHasNoErrors();
+    }
+
+    public function test_live_mode_maps_python_api_and_gracefully_handles_offline_python_server(): void
+    {
+        config([
+            'services.pes_server.data_mode' => 'live',
+            'services.pes_server.api_url' => 'http://127.0.0.1:5739',
+            'services.pes_server.error_log_path' => '',
+        ]);
+
+        Http::fake([
+            'http://127.0.0.1:5739/api/admin/overview' => Http::response([
+                'status' => 'online',
+                'rental_name' => 'G442 Playstation',
+                'lan_ip' => '192.168.1.10',
+                'gate_tcp_port' => 12000,
+                'uptime_seconds' => 7200,
+                'services' => [
+                    'dns' => true,
+                    'http_ntl' => true,
+                    'gate_ncl' => true,
+                    'stun' => true,
+                    'internal_api' => true,
+                ],
+                'modes_enabled' => [
+                    'friendly_match' => true,
+                    'quick_match' => true,
+                    'saved_lineup' => true,
+                ],
+                'stats' => [
+                    'connected_ps3' => 2,
+                    'active_rooms' => 1,
+                    'waiting_rooms' => 0,
+                    'active_matches' => 1,
+                    'saved_profiles' => 9,
+                ],
+                'active_rooms' => [
+                    [
+                        'room_id' => 105,
+                        'room_name' => 'Live Python Match',
+                        'lobby_name' => 'G442 Friendly 01',
+                        'status' => 'playing',
+                        'status_label' => 'Sedang Bertanding (2/2)',
+                        'is_locked' => false,
+                        'home' => ['name' => 'PS3-A', 'ip' => '192.168.1.41'],
+                        'away' => ['name' => 'PS3-B', 'ip' => '192.168.1.42'],
+                    ],
+                ],
+                'recent_logs' => [],
+            ], 200),
+            'http://127.0.0.1:5739/api/admin/logs*' => Http::response([
+                'entries' => [
+                    [
+                        'timestamp' => '2026-12-07T19:30:00.000',
+                        'category' => 'PS3_CLIENT_ERROR',
+                        'client_ip' => '192.168.1.41',
+                        'message' => 'CMD_JOIN_ROOM reported error_code=UQOW108',
+                        'raw_trace' => '[2026-12-07T19:30:00.000] [PS3_CLIENT_ERROR] UQOW108',
+                    ],
+                ],
+            ], 200),
+        ]);
+
+        $user = User::factory()->create();
+        $this->actingAs($user);
+
+        Livewire::test(ServerOverview::class)
+            ->assertSee('Live Auto-Refresh')
+            ->assertDontSee('Simulasi UI:')
+            ->assertSee('Live Python Match')
+            ->assertSee('2 jam 0 menit')
+            ->call('pollRefresh')
+            ->assertHasNoErrors();
+
+        Livewire::test(ErrorDiagnostics::class)
+            ->assertSee('CODE:UQOW108')
+            ->assertSee('192.168.1.41')
+            ->assertHasNoErrors();
+    }
+
+    public function test_live_mode_shows_friendly_offline_banner_when_python_api_is_unreachable(): void
+    {
+        config([
+            'services.pes_server.data_mode' => 'live',
+            'services.pes_server.api_url' => 'http://127.0.0.1:5739',
+            'services.pes_server.error_log_path' => '',
+        ]);
+
+        Http::fake(fn () => throw new ConnectionException('Connection refused'));
+
+        $user = User::factory()->create();
+        $this->actingAs($user);
+
+        Livewire::test(ServerOverview::class)
+            ->assertSee('Server Mati / Tidak Terjangkau')
+            ->assertSee('Mesin Server PES 2018 Belum Menyala')
+            ->assertSee('Langkah Penanganan Cepat Operator')
+            ->assertHasNoErrors();
+    }
+
+    public function test_live_mode_reads_fallback_error_tracker_log_from_disk_when_python_crashes(): void
+    {
+        $tmpLog = tempnam(sys_get_temp_dir(), 'pes_err_');
+        file_put_contents(
+            $tmpLog,
+            "==================== SERVER START 2026-12-07T19:55:00 ====================\n".
+            "[2026-12-07T19:55:01.050] [PORT_BIND_ERROR] Cannot bind HTTP port 80 without root\n".
+            "  details: {\"port\": 80}\n"
+        );
+
+        try {
+            config([
+                'services.pes_server.data_mode' => 'live',
+                'services.pes_server.api_url' => 'http://127.0.0.1:5739',
+                'services.pes_server.error_log_path' => $tmpLog,
+            ]);
+
+            Http::fake(fn () => throw new ConnectionException('Connection refused'));
+
+            $user = User::factory()->create();
+            $this->actingAs($user);
+
+            Livewire::test(ServerOverview::class)
+                ->assertSee('Server Mati / Tidak Terjangkau')
+                ->assertSee('Salah Satu Port Utama Server Gagal Dibuka')
+                ->assertHasNoErrors();
+
+            Livewire::test(ErrorDiagnostics::class)
+                ->assertSee('PORT_BIND_ERROR')
+                ->assertSee('Salah Satu Port Utama Server Gagal Dibuka')
+                ->assertHasNoErrors();
+        } finally {
+            @unlink($tmpLog);
+        }
+    }
+}
