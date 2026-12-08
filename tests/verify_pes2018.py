@@ -730,6 +730,56 @@ class TestPES2018Server(unittest.TestCase):
             gate.dispatcher.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 306}, client_ip='192.168.1.106')
             self.assertEqual(gate.dispatcher.quickmatch_pairs, {})
 
+    def test_online_division_and_competition_flows(self):
+        with tempfile.TemporaryDirectory() as td:
+            gate = self._make_gate(td)
+            self._login_player(gate, '192.168.1.106', 10106, 'playerA')
+            self._login_player(gate, '192.168.1.107', 10107, 'playerB')
+
+            # Online Division: CMD_GET_DIVISION_INFO
+            r_div = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_DIVISION_INFO', 'rqid': 401}, client_ip='192.168.1.106')
+            self.assertEqual(r_div['result'], 'NOERR')
+            self.assertEqual(r_div['division_info']['division'], 'D10')
+            self.assertIn('match_record', r_div['division_info'])
+
+            # Online Competition: list -> info -> join -> set team -> myresults -> playernum
+            r_clist = gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_GET_COMPLG_LIST', 'rqid': 402, 'compe_list_kind': 'NOW_PLAY', 'compe_kind': 'KONAMI_CHAMPIONSHIP'},
+                client_ip='192.168.1.106',
+            )
+            self.assertEqual(r_clist['result'], 'NOERR')
+            self.assertGreaterEqual(r_clist['compe_num'], 1)
+            cid = r_clist['compe_list'][0]['compe_id']
+
+            r_cinfo = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_COMPLG_INFO', 'rqid': 403, 'compe_id': cid}, client_ip='192.168.1.106')
+            self.assertEqual(r_cinfo['compe_data']['compe_id'], cid)
+            self.assertEqual(r_cinfo['compe_data']['status'], 'STARTED')
+
+            gate.dispatcher.handle_rpc({'msgid': 'CMD_JOIN_COMPLG', 'rqid': 404, 'compe_id': cid}, client_ip='192.168.1.106')
+            gate.dispatcher.handle_rpc({'msgid': 'CMD_JOIN_COMPLG', 'rqid': 405, 'compe_id': cid}, client_ip='192.168.1.107')
+            r_myid = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_COMPLG_MYENTRY_COMPEID', 'rqid': 406}, client_ip='192.168.1.106')
+            self.assertEqual(r_myid['compe_id'], cid)
+
+            gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_SET_COMPLG_TEAM', 'rqid': 407, 'team_id': 101, 'team_name': 'FC BARCELONA', 'member': []},
+                client_ip='192.168.1.106',
+            )
+            r_tdata = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_COMPLG_TEAM_DATA', 'rqid': 408}, client_ip='192.168.1.106')
+            self.assertEqual(r_tdata['team_id'], 101)
+            r_pnum = gate.dispatcher.handle_rpc({'msgid': 'CMD_REQWATCH_COMPLG_PLAYERNUM', 'rqid': 409, 'compe_id': cid}, client_ip='192.168.1.106')
+            self.assertEqual(r_pnum['player_num'], 2)
+
+            # Queue isolation: OC_RANK does NOT pair with COMPE, only same matching_type pairs
+            gate.dispatcher.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 410, 'matching_type': 'OC_RANK'}, client_ip='192.168.1.106')
+            gate.dispatcher.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 411, 'matching_type': 'COMPE'}, client_ip='192.168.1.107')
+            self.assertEqual(gate.dispatcher.pop_all_pending_pushes(), {})
+
+            # Second player switches to OC_RANK -> pairs cleanly
+            gate.dispatcher.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 412, 'matching_type': 'OC_RANK'}, client_ip='192.168.1.107')
+            pushes = gate.dispatcher.pop_all_pending_pushes()
+            self.assertEqual(len(pushes.get('192.168.1.106', [])), 2)
+            self.assertEqual(len(pushes.get('192.168.1.107', [])), 2)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
