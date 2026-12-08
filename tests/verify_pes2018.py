@@ -731,10 +731,19 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(gate.dispatcher.quickmatch_pairs, {})
 
     def test_online_division_and_competition_flows(self):
+        import tempfile
+        from core.gate_server import PES2018GateServer
+
         with tempfile.TemporaryDirectory() as td:
-            gate = self._make_gate(td)
-            self._login_player(gate, '192.168.1.106', 10106, 'playerA')
-            self._login_player(gate, '192.168.1.107', 10107, 'playerB')
+            gate = PES2018GateServer(port=0, log_dir=td)
+            gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'playerA', 'npid': {'opt': b'a5idps3\x00'}},
+                client_ip='192.168.1.106',
+            )
+            gate.dispatcher.handle_rpc(
+                {'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'playerB', 'npid': {'opt': b'a0idps3\x00'}},
+                client_ip='192.168.1.107',
+            )
 
             # Online Division: CMD_GET_DIVISION_INFO
             r_div = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_DIVISION_INFO', 'rqid': 401}, client_ip='192.168.1.106')
