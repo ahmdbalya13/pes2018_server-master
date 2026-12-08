@@ -43,6 +43,7 @@ return [
         'dashboard_port' => (int) env('PES_DASHBOARD_PORT', 8080),
         'poll_seconds' => max(2, (int) env('PES_POLL_INTERVAL_SECONDS', 3)),
         'error_log_path' => env('PES_ERROR_LOG_PATH', base_path('../back-end/logs/error_tracker.log')),
+        'sqlite_path' => env('PES_SQLITE_PATH', base_path('../back-end/data/pes2018_rental.db')),
     ],
 
 ];

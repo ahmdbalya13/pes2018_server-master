@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use Carbon\Carbon;
 use Illuminate\Support\Facades\Http;
+use PDO;
 use Throwable;
 
 class PesServerDataService
@@ -161,7 +163,7 @@ class PesServerDataService
                 ->get($this->apiUrl('/api/profile'));
 
             if (! $response->successful()) {
-                return [];
+                return $this->readFallbackProfilesFromSqlite();
             }
 
             $rows = $response->json('profiles') ?? [];
@@ -171,10 +173,10 @@ class PesServerDataService
                 'display_name' => (string) ($row['display_name'] ?? $row['account_name'] ?? ''),
                 'preferred_team' => (string) (($row['preferred_team'] ?? '') !== '' ? $row['preferred_team'] : 'Belum dipilih'),
                 'formation' => (string) ($row['formation'] ?? '4-4-2'),
-                'updated_at' => (string) ($row['updated_at'] ?? '-'),
+                'updated_at' => $this->formatTimestamp((string) ($row['updated_at'] ?? '')),
             ], $rows);
         } catch (Throwable) {
-            return [];
+            return $this->readFallbackProfilesFromSqlite();
         }
     }
 
@@ -408,7 +410,7 @@ class PesServerDataService
     protected function buildOfflineOverviewFromFallback(): array
     {
         $snapshot = $this->buildMockOverview(false);
-        $snapshot['stats']['saved_profiles'] = 0;
+        $snapshot['stats']['saved_profiles'] = count($this->readFallbackProfilesFromSqlite());
 
         $diskLogs = $this->readFallbackLogFileFromDisk(2);
         if ($diskLogs !== []) {
@@ -435,8 +437,9 @@ class PesServerDataService
         $category = strtoupper((string) ($entry['category'] ?? 'LOG_WARNING'));
         $message = (string) ($entry['message'] ?? '');
         $clientIp = (string) ($entry['client_ip'] ?? 'Server Lokal');
-        $timestamp = (string) ($entry['timestamp'] ?? '-');
-        $rawTrace = (string) ($entry['raw_trace'] ?? "[{$timestamp}] [{$category}] {$message}");
+        $rawTimestamp = (string) ($entry['timestamp'] ?? '-');
+        $timestamp = $this->formatTimestamp($rawTimestamp);
+        $rawTrace = (string) ($entry['raw_trace'] ?? "[{$rawTimestamp}] [{$category}] {$message}");
 
         if (str_contains($message, 'UQOW108') || $category === 'PS3_CLIENT_ERROR') {
             preg_match('/(UQOW\d+|VZLN\d+|FDDN\d+)/i', $message, $m);
@@ -578,6 +581,58 @@ class PesServerDataService
         }
 
         return "{$minutes} menit";
+    }
+
+    protected function formatTimestamp(string $raw): string
+    {
+        $raw = trim($raw);
+        if ($raw === '' || $raw === '-') {
+            return '-';
+        }
+
+        try {
+            $dt = Carbon::parse($raw)->timezone(config('app.timezone', 'Asia/Jakarta'));
+            if ($dt->isToday()) {
+                return 'Hari ini, '.$dt->format('H:i:s');
+            }
+            if ($dt->isYesterday()) {
+                return 'Kemarin, '.$dt->format('H:i:s');
+            }
+
+            return $dt->format('d/m/Y H:i');
+        } catch (Throwable) {
+            return $raw;
+        }
+    }
+
+    /**
+     * Fallback membaca profil pemain langsung dari SQLite `back-end/data/pes2018_rental.db` saat API Python mati.
+     *
+     * @return array<int, array<string, string>>
+     */
+    protected function readFallbackProfilesFromSqlite(): array
+    {
+        $dbPath = (string) config('services.pes_server.sqlite_path', '');
+        if ($dbPath === '' || ! is_file($dbPath) || ! is_readable($dbPath)) {
+            return [];
+        }
+
+        try {
+            $pdo = new PDO('sqlite:'.$dbPath);
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $stmt = $pdo->query('SELECT account_name, display_name, preferred_team, formation, updated_at FROM player_profiles ORDER BY updated_at DESC');
+            $rows = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+
+            return array_map(fn (array $row): array => [
+                'account_name' => (string) ($row['account_name'] ?? ''),
+                'display_name' => (string) ($row['display_name'] ?? $row['account_name'] ?? ''),
+                'preferred_team' => (string) (($row['preferred_team'] ?? '') !== '' ? $row['preferred_team'] : 'Belum dipilih'),
+                'formation' => (string) ($row['formation'] ?? '4-4-2'),
+                'updated_at' => $this->formatTimestamp((string) ($row['updated_at'] ?? '')),
+            ], $rows);
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     /**

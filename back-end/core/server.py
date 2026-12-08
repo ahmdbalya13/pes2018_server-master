@@ -721,6 +721,8 @@ def create_server(host=None, port=None, db_path=None, log_dir='logs', state=None
 
 
 if __name__ == '__main__':
+    os.chdir(base_dir)
+    os.makedirs('logs', exist_ok=True)
     parser = argparse.ArgumentParser(description="PES 2018 (PS3) Main, NTL HTTP, & Gate 12000 Server")
     parser.add_argument('--no-port-80', action='store_true', help="Disable binding HTTP port 80 for /ntl/api/GateInfo.php")
     parser.add_argument('--no-gate', action='store_true', help="Disable binding Gate TCP port 12000")
@@ -763,18 +765,21 @@ if __name__ == '__main__':
             shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind HTTP port {http_port}: {e}", exc=e, include_context=False)
 
     if not args.no_gate:
-        try:
-            gate_srv = PES2018GateServer(
-                port=shared_state.gate_port,
-                use_tls=args.gate_tls,
-                state=shared_state,
-            )
-            shared_state.gate_server = gate_srv
-            threading.Thread(target=gate_srv.start, daemon=True).start()
-            shared_state.service_status['gate_ncl'] = True
-        except OSError as e:
-            print(f"[WARN] Could not bind Gate port {shared_state.gate_port}: {e}")
-            shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind Gate port {shared_state.gate_port}: {e}", exc=e, include_context=False)
+        gate_srv = PES2018GateServer(
+            port=shared_state.gate_port,
+            use_tls=args.gate_tls,
+            state=shared_state,
+        )
+        shared_state.gate_server = gate_srv
+        def _run_gate():
+            try:
+                shared_state.service_status['gate_ncl'] = True
+                gate_srv.start()
+            except OSError as e:
+                shared_state.service_status['gate_ncl'] = False
+                print(f"[WARN] Could not bind Gate port {shared_state.gate_port}: {e}")
+                shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind Gate port {shared_state.gate_port}: {e}", exc=e, include_context=False)
+        threading.Thread(target=_run_gate, daemon=True).start()
 
     if not args.no_stun:
         stun_port = SERVER_CONFIG.get('stun_port', 3478)
@@ -782,6 +787,7 @@ if __name__ == '__main__':
             try:
                 stun_srv.start()
             except OSError as e:
+                shared_state.service_status['stun'] = False
                 print(f"[WARN] Could not bind STUN port {stun_port}: {e}")
                 shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind STUN port {stun_port}: {e}", exc=e, include_context=False)
         stun_srv = STUNServer(port=stun_port, log_dir=shared_state.log_dir)
@@ -798,9 +804,11 @@ if __name__ == '__main__':
             try:
                 dns_srv.start()
             except PermissionError as e:
+                shared_state.service_status['dns'] = False
                 print(f"[WARN] Cannot bind DNS port {dns_port} without root! Run with: sudo python3 core/server.py")
                 shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Cannot bind DNS port {dns_port} without root", exc=e, include_context=False)
             except OSError as e:
+                shared_state.service_status['dns'] = False
                 print(f"[WARN] Could not bind DNS port {dns_port}: {e}")
                 shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind DNS port {dns_port}: {e}", exc=e, include_context=False)
         threading.Thread(target=_run_dns, daemon=True).start()
