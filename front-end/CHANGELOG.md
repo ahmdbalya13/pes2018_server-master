@@ -1,0 +1,41 @@
+# Changelog Front-End (Operator Web Dashboard)
+
+Seluruh perubahan penting pada antarmuka web monitoring **G442 Playstation — PES 2018 Server** (`front-end/`) dicatat pada dokumen ini.
+
+---
+
+## [1.0.0] - 2026-12-08
+
+Rilis penuh pertama dashboard monitoring & operasional berbasis **Laravel 13 + Livewire 4 + Flux UI + Tailwind CSS v4** (Tahap 1 s/d Tahap 5).
+
+### Added
+- **Tahap 1 — Fondasi, Branding, & Kerangka Navigasi:**
+  - Kustomisasi identitas **G442 Playstation** dengan ikon game controller SVG (`components/app-logo-icon.blade.php` & `app-logo.blade.php`).
+  - Konfigurasi standar berjalan di **Port `8080`** (`composer.json` & `.env.example`) agar tidak bentrok dengan Port `80` layanan login Konami NTL PS3.
+  - Penataan ulang `layouts/app/sidebar.blade.php` menjadi 5 menu operasional berbahasa Indonesia lengkap dengan kartu pengingat **Primary DNS PS3** dan perpindahan halaman instan `wire:navigate`.
+  - Halaman portal depan (`welcome.blade.php`), halaman login operator berbahasa Indonesia (`pages/auth/login.blade.php`), dan seeder akun default `operator@g442.local` (`DatabaseSeeder.php`).
+
+- **Tahap 2 — Halaman Utama Beranda & Status Server (`/dashboard`):**
+  - Komponen `ServerOverview` dengan banner status visual kontras tinggi (**Server Siap Digunakan** vs **Server Mati / Tidak Terjangkau** + panduan penanganan cepat operator).
+  - Kartu **Primary DNS PS3** berukuran besar dengan fitur **Salin IP** sekali klik berbasis Alpine.js.
+  - Empat kartu statistik cepat (Konsol PS3 Online, Room Lobi Aktif, Pertandingan Berjalan, Profil Pemain Rental), grid indikator lampu 5 layanan port inti (`53`, `80`, `12000`, `3478/5740`, `5739`), serta panel cuplikan room & peringatan terbaru.
+
+- **Tahap 3 — Halaman Operasional Pendukung (`/lobbies`, `/players`, `/logs`, `/guide`):**
+  - **Konsol PS3 & Room Lobi (`LobbiesMonitor`):** Kartu pertandingan 1v1 (*Tuan Rumah vs Penantang*), filter status room, indikator kunci sandi, tabel konsol PS3 aktif, panel antrean *Quick Match*, dan *empty state* bersih.
+  - **Profil Pemain Rental (`PlayerProfiles`):** Tabel profil lokal SQLite bebas kredensial PSN, pencarian *real-time*, filter formasi, serta modal interaktif Tambah & Ubah Profil.
+  - **Pantauan Error & Diagnostik (`ErrorDiagnostics`):** Penerjemah otomatis log teknis (`CODE:UQOW108`, `PORT_BIND_ERROR`, `PS3_ABNORMAL_DISCON`) menjadi langkah perbaikan bahasa sehari-hari, detail jejak log lipat (*collapsible*) untuk teknisi, dan Kamus Cepat Kode Error PS3.
+  - **Panduan Setup DNS PS3 (`pages/server/guide.blade.php`):** Visualisasi 11 langkah pengaturan DNS manual di menu PS3, panduan kembali ke mode normal, dan tabel referensi port firewall.
+
+- **Tahap 4 — Jembatan Integrasi Data & Live Polling:**
+  - Pembuatan `App\Services\PesServerDataService` sebagai jembatan satu pintu dengan saklar mode `PES_DASHBOARD_DATA_MODE=mock` (simulasi desain UI) dan `live` (koneksi HTTP ke API Python `127.0.0.1:5739`).
+  - Pemasangan `wire:poll.3s="pollRefresh"` untuk pembaruan data otomatis tanpa *reload* halaman.
+  - Dokumen serah-terima integrasi untuk tim Back-End (`KONTRAK_API_BACKEND.md`).
+
+- **Tahap 5 — Akurasi Protokol Nyata, UX Operator, & Uji Ketahanan:**
+  - Penyelarasan deteksi fase pertandingan nyata protokol PS3 (`SETENV` / `DATASYNC` dan pasangan `quickmatch_pairs`) serta transparansi ruang lingkup P2P LAN.
+  - Penambahan tombol pintas ganti tema **Terang / Gelap** 1-klik di header sidebar (desktop & mobile) serta kamus lokalisasi penuh Bahasa Indonesia (`lang/id.json`).
+  - Mekanisme *crash resilience*: tetap berjalan tanpa *Error 500* saat server Python mati dan otomatis membaca catatan error terakhir dari file `../back-end/logs/error_tracker.log` di disk.
+  - Suite pengujian otomatis lengkap menggunakan Pest (`tests/Feature/DashboardTest.php` — 30 test lulus).
+
+### Changed
+- Menonaktifkan opsi login *Passkey / WebAuthn* pada `config/fortify.php` dan `login.blade.php` agar login murni menggunakan Email & Kata Sandi yang kompatibel penuh dengan akses IP LAN lokal tanpa HTTPS.

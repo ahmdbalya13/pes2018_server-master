@@ -80,7 +80,9 @@ pes2018_server-master/
 │   ├── .env.example                            # Template konfigurasi environment Laravel & koneksi server PES
 │   ├── composer.json                           # Dependensi PHP & skrip dev otomatis di Port 8080
 │   ├── package.json                            # Dependensi Vite & Tailwind CSS v4
-│   └── KONTRAK_API_BACKEND.md                  # Dokumentasi integrasi API antara Laravel dan Server Python
+│   ├── DOKUMENTASI_FRONTEND.md                 # Panduan teknis, komponen, & UI style guide Front-End
+│   ├── KONTRAK_API_BACKEND.md                  # Dokumentasi integrasi API antara Laravel dan Server Python
+│   └── CHANGELOG.md                            # Riwayat pengerjaan & rilis fitur Front-End
 │
 └── README.md                                   # Dokumentasi utama proyek ini
 ```
