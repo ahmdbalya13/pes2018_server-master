@@ -16,11 +16,21 @@ class DatabaseSeeder extends Seeder
      */
     public function run(): void
     {
-        User::updateOrCreate(
+        User::firstOrCreate(
+            ['email' => 'admin@g442.local'],
+            [
+                'name' => 'Admin G442',
+                'role' => User::ROLE_SUPER_ADMIN,
+                'password' => Hash::make('password'),
+                'email_verified_at' => now(),
+            ]
+        );
+
+        User::firstOrCreate(
             ['email' => 'operator@g442.local'],
             [
-                'name' => 'Super Admin G442',
-                'role' => User::ROLE_SUPER_ADMIN,
+                'name' => 'Operator G442',
+                'role' => User::ROLE_ADMIN,
                 'password' => Hash::make('password'),
                 'email_verified_at' => now(),
             ]
