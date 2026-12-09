@@ -19,7 +19,8 @@ class DatabaseSeeder extends Seeder
         User::updateOrCreate(
             ['email' => 'operator@g442.local'],
             [
-                'name' => 'Operator G442',
+                'name' => 'Super Admin G442',
+                'role' => User::ROLE_SUPER_ADMIN,
                 'password' => Hash::make('password'),
                 'email_verified_at' => now(),
             ]

@@ -74,13 +74,39 @@ class PsnSubscriptions extends Component
             : 'all';
     }
 
+    public function isSuperAdminUser(): bool
+    {
+        return (bool) auth()->user()?->isSuperAdmin();
+    }
+
+    protected function isPsnCurrentlyBlocked(string $psnId): bool
+    {
+        $existing = collect($this->subscriptions)->first(
+            fn (array $item): bool => strtolower((string) ($item['psn_id'] ?? '')) === strtolower(trim($psnId))
+        );
+
+        return is_array($existing) && ($existing['effective_status'] ?? '') === 'blocked';
+    }
+
     public function toggleSettingsPanel(): void
     {
+        if (! $this->isSuperAdminUser()) {
+            Flux::toast(variant: 'danger', text: 'Akses dibatasi: Hanya Super Admin yang dapat mengubah pengaturan global billing.');
+
+            return;
+        }
+
         $this->showSettingsPanel = ! $this->showSettingsPanel;
     }
 
     public function saveSettings(PesServerDataService $dataService): void
     {
+        if (! $this->isSuperAdminUser()) {
+            Flux::toast(variant: 'danger', text: 'Akses dibatasi: Hanya Super Admin yang dapat mengubah pengaturan global billing.');
+
+            return;
+        }
+
         $validated = $this->validate([
             'billingEnabled' => ['boolean'],
             'autoTrialEnabled' => ['boolean'],
@@ -121,6 +147,15 @@ class PsnSubscriptions extends Component
 
     public function openManageModal(string $psnId): void
     {
+        if ($this->isPsnCurrentlyBlocked($psnId) && ! $this->isSuperAdminUser()) {
+            Flux::toast(
+                variant: 'danger',
+                text: 'Akses dibatasi: Akun PSN yang diblokir hanya dapat dibuka kembali oleh Super Admin.'
+            );
+
+            return;
+        }
+
         $this->resetValidation();
         $found = collect($this->subscriptions)->firstWhere('psn_id', $psnId);
         $this->isEditingExisting = true;
@@ -137,14 +172,27 @@ class PsnSubscriptions extends Component
 
     public function submitGrantModal(PesServerDataService $dataService): void
     {
+        $allowedPresets = $this->isSuperAdminUser()
+            ? 'in:trial12h,7d,30d,90d,vip'
+            : 'in:trial12h,7d,30d,90d';
+
         $validated = $this->validate([
             'formPsnId' => ['required', 'string', 'min:3', 'max:32', 'regex:/^[A-Za-z0-9_-]+$/'],
-            'formPlanPreset' => ['required', 'string', 'in:trial12h,7d,30d,90d,vip'],
+            'formPlanPreset' => ['required', 'string', $allowedPresets],
             'formNotes' => ['nullable', 'string', 'max:120'],
         ], [
             'formPsnId.required' => 'ID PSN wajib diisi.',
             'formPsnId.regex' => 'ID PSN hanya boleh huruf, angka, garis bawah (_), atau strip (-).',
         ]);
+
+        if ($this->isPsnCurrentlyBlocked($validated['formPsnId']) && ! $this->isSuperAdminUser()) {
+            Flux::toast(
+                variant: 'danger',
+                text: 'Akses dibatasi: Akun PSN yang diblokir hanya dapat dibuka kembali oleh Super Admin.'
+            );
+
+            return;
+        }
 
         $presetPayload = match ($validated['formPlanPreset']) {
             'trial12h' => ['duration_days' => 0, 'duration_hours' => $this->trialHours, 'unlimited' => false, 'plan_label' => "Trial {$this->trialHours} Jam"],
@@ -183,6 +231,15 @@ class PsnSubscriptions extends Component
 
     public function quickExtend30Days(string $psnId, PesServerDataService $dataService): void
     {
+        if ($this->isPsnCurrentlyBlocked($psnId) && ! $this->isSuperAdminUser()) {
+            Flux::toast(
+                variant: 'danger',
+                text: 'Akses dibatasi: Akun PSN yang diblokir hanya dapat dibuka kembali oleh Super Admin.'
+            );
+
+            return;
+        }
+
         $res = $dataService->manageSubscription([
             'action' => 'grant',
             'psn_id' => $psnId,
@@ -207,6 +264,14 @@ class PsnSubscriptions extends Component
 
     public function blockAndKick(string $psnId, PesServerDataService $dataService): void
     {
+        if (! $this->isSuperAdminUser()) {
+            Flux::toast(
+                variant: 'danger',
+                text: 'Akses dibatasi: Admin tidak dapat memblokir akun PSN. Hubungi Super Admin.'
+            );
+
+            return;
+        }
         $res = $dataService->manageSubscription([
             'action' => 'block',
             'psn_id' => $psnId,

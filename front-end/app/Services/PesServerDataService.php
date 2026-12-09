@@ -1307,6 +1307,33 @@ class PesServerDataService
     }
 
     /**
+     * Pencarian publik terbatas untuk 1 ID PSN (exact match, case-insensitive).
+     * Hanya mengembalikan Nama Akun PSN dan Sisa Waktu tanpa mengekspos IP, catatan, atau daftar akun lain.
+     *
+     * @return array{psn_id: string, remaining_label: string}|null
+     */
+    public function lookupPublicPsnBilling(string $queryPsnId): ?array
+    {
+        $needle = mb_strtolower(trim($queryPsnId));
+        if ($needle === '') {
+            return null;
+        }
+
+        $snapshot = $this->getSubscriptionsData();
+        foreach ($snapshot['subscriptions'] as $item) {
+            $candidate = trim((string) ($item['psn_id'] ?? ''));
+            if ($candidate !== '' && mb_strtolower($candidate) === $needle) {
+                return [
+                    'psn_id' => $candidate,
+                    'remaining_label' => (string) ($item['remaining_label'] ?? '-'),
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Kirim aksi kelola langganan ID PSN (`grant`, `block`, `kick`, `delete`, `update_settings`) ke server Python.
      *
      * @param  array<string, mixed>  $payload

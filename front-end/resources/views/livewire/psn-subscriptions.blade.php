@@ -6,16 +6,18 @@
         :badge="$billingEnabled ? 'Sistem Billing Aktif' : 'Billing Nonaktif (Bebas Main)'"
     >
         <x-slot name="actions">
-            <flux:button
-                variant="subtle"
-                size="sm"
-                icon="adjustments-horizontal"
-                wire:click="toggleSettingsPanel"
-                data-test="toggle-billing-settings-btn"
-                class="cursor-pointer"
-            >
-                Aturan Trial & Kontak
-            </flux:button>
+            @if (auth()->user()?->isSuperAdmin())
+                <flux:button
+                    variant="subtle"
+                    size="sm"
+                    icon="adjustments-horizontal"
+                    wire:click="toggleSettingsPanel"
+                    data-test="toggle-billing-settings-btn"
+                    class="cursor-pointer"
+                >
+                    Aturan Trial & Kontak
+                </flux:button>
+            @endif
 
             <flux:button
                 variant="filled"
@@ -278,39 +280,46 @@
 
                                 <!-- Quick Actions -->
                                 <td class="py-4 text-end">
-                                    <div class="inline-flex flex-wrap items-center justify-end gap-1.5">
-                                        <flux:button
-                                            variant="primary"
-                                            size="sm"
-                                            wire:click="quickExtend30Days('{{ $sub['psn_id'] }}')"
-                                            data-test="extend-30d-{{ $sub['psn_id'] }}"
-                                            class="cursor-pointer"
-                                        >
-                                            +30 Hari
-                                        </flux:button>
-
-                                        <flux:button
-                                            variant="subtle"
-                                            size="sm"
-                                            icon="pencil-square"
-                                            wire:click="openManageModal('{{ $sub['psn_id'] }}')"
-                                            class="cursor-pointer"
-                                        >
-                                            Paket
-                                        </flux:button>
-
-                                        @if ($sub['effective_status'] !== 'blocked')
+                                    @if ($sub['effective_status'] === 'blocked' && ! auth()->user()?->isSuperAdmin())
+                                        <span class="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-400">
+                                            <flux:icon.lock-closed class="size-3.5" />
+                                            Dikunci Super Admin
+                                        </span>
+                                    @else
+                                        <div class="inline-flex flex-wrap items-center justify-end gap-1.5">
                                             <flux:button
-                                                variant="danger"
+                                                variant="primary"
                                                 size="sm"
-                                                wire:click="blockAndKick('{{ $sub['psn_id'] }}')"
-                                                data-test="block-psn-{{ $sub['psn_id'] }}"
+                                                wire:click="quickExtend30Days('{{ $sub['psn_id'] }}')"
+                                                data-test="extend-30d-{{ $sub['psn_id'] }}"
                                                 class="cursor-pointer"
                                             >
-                                                Blokir & Kick
+                                                +30 Hari
                                             </flux:button>
-                                        @endif
-                                    </div>
+
+                                            <flux:button
+                                                variant="subtle"
+                                                size="sm"
+                                                icon="pencil-square"
+                                                wire:click="openManageModal('{{ $sub['psn_id'] }}')"
+                                                class="cursor-pointer"
+                                            >
+                                                Paket
+                                            </flux:button>
+
+                                            @if ($sub['effective_status'] !== 'blocked' && auth()->user()?->isSuperAdmin())
+                                                <flux:button
+                                                    variant="danger"
+                                                    size="sm"
+                                                    wire:click="blockAndKick('{{ $sub['psn_id'] }}')"
+                                                    data-test="block-psn-{{ $sub['psn_id'] }}"
+                                                    class="cursor-pointer"
+                                                >
+                                                    Blokir & Kick
+                                                </flux:button>
+                                            @endif
+                                        </div>
+                                    @endif
                                 </td>
                             </tr>
                         @endforeach
@@ -358,14 +367,19 @@
                 <label class="mb-2 block text-sm font-medium text-zinc-800 dark:text-zinc-200">
                     Pilih Paket Masa Aktif
                 </label>
-                <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    @foreach ([
+                @php
+                    $presetChoices = [
                         '7d' => 'Paket 7 Hari',
                         '30d' => 'Paket 30 Hari',
                         '90d' => 'Paket 90 Hari',
                         'trial12h' => "Reset Trial {$trialHours} Jam",
-                        'vip' => 'VIP Tanpa Batas',
-                    ] as $presetKey => $presetLabel)
+                    ];
+                    if (auth()->user()?->isSuperAdmin()) {
+                        $presetChoices['vip'] = 'VIP Tanpa Batas';
+                    }
+                @endphp
+                <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    @foreach ($presetChoices as $presetKey => $presetLabel)
                         <button
                             type="button"
                             wire:click="$set('formPlanPreset', '{{ $presetKey }}')"

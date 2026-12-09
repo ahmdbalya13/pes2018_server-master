@@ -79,6 +79,15 @@ class ServerOverview extends Component
 
     public function confirmPowerAction(string $action): void
     {
+        if (! auth()->user()?->isSuperAdmin()) {
+            Flux::toast(
+                variant: 'danger',
+                text: 'Akses dibatasi: Hanya Super Admin yang dapat mematikan atau me-restart server.'
+            );
+
+            return;
+        }
+
         if (! in_array($action, ['stop', 'restart'], true)) {
             return;
         }
@@ -94,6 +103,16 @@ class ServerOverview extends Component
 
     public function executeConfirmedPowerAction(PesServerDataService $dataService): void
     {
+        if (! auth()->user()?->isSuperAdmin()) {
+            $this->showPowerModal = false;
+            Flux::toast(
+                variant: 'danger',
+                text: 'Akses dibatasi: Hanya Super Admin yang dapat mematikan atau me-restart server.'
+            );
+
+            return;
+        }
+
         $action = $this->pendingPowerAction;
         $this->showPowerModal = false;
 

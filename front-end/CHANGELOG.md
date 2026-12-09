@@ -4,6 +4,18 @@ Seluruh perubahan penting pada antarmuka web monitoring **G442 Playstation — P
 
 ---
 
+## [1.3.0] - 2026-12-09
+
+### Added
+- **Sistem Peran `Super Admin` & `Admin` + Kelola Akun (`/accounts`):**
+  - Pembagian hak akses: **Admin** dapat menyalakan server apabila mati mendadak (tanpa akses mematikan/restart) serta membuka/menambah masa aktif billing akun PSN yang habis (tanpa akses memblokir pemain atau membuka blokir Super Admin).
+  - Halaman **Kelola Akun Pengelola** (`/accounts`) khusus **Super Admin** untuk membuat akun Admin baru, mereset password, mengubah peran, atau menghapus akun, ditambah pintasan langsung **Ganti Password** untuk seluruh akun.
+- **Portal Publik Pemain Tanpa Login (`/`, `/panduan`, `/cek-billing`):**
+  - Beranda publik real-time untuk mengecek apakah server menyala/bermasalah, tingkat keramaian pemain, serta panduan 11 langkah menyambungkan DNS PS3 tanpa login.
+  - Menu khusus **Cek Billing PSN** (`/cek-billing`) berbasis pencarian tunggal (*exact match*) yang hanya menampilkan **Nama Akun PSN** dan **Sisa Waktu** tanpa menampilkan daftar akun lain maupun informasi sensitif.
+
+---
+
 ## [1.2.0] - 2026-12-09
 
 ### Added

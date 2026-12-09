@@ -2,10 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Livewire\AdminAccounts;
 use App\Livewire\ErrorDiagnostics;
 use App\Livewire\LobbiesMonitor;
 use App\Livewire\PlayerProfiles;
 use App\Livewire\PsnSubscriptions;
+use App\Livewire\PublicBillingCheck;
 use App\Livewire\ServerOverview;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -297,6 +299,127 @@ class DashboardTest extends TestCase
             ->call('executeConfirmedPowerAction')
             ->assertSet('showPowerModal', false)
             ->assertSee('Server Siap Digunakan')
+            ->assertHasNoErrors();
+    }
+
+    public function test_admin_role_can_start_offline_server_but_cannot_stop_or_restart_running_server(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $this->actingAs($admin);
+
+        Livewire::test(ServerOverview::class)
+            ->assertSee('Server Siap Digunakan')
+            ->assertDontSee('Matikan Server')
+            ->assertDontSee('Restart Server')
+            ->call('confirmPowerAction', 'stop')
+            ->assertSet('showPowerModal', false)
+            ->call('executeConfirmedPowerAction')
+            ->assertSee('Server Siap Digunakan')
+            ->call('setPreviewMode', 'offline')
+            ->assertSee('Nyalakan Server PES 2018')
+            ->call('startServer')
+            ->assertSee('Server Siap Digunakan')
+            ->assertHasNoErrors();
+    }
+
+    public function test_admin_role_can_extend_expired_psn_billing_but_cannot_block_or_unblock_super_admin_blocks(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $this->actingAs($admin);
+
+        $component = Livewire::test(PsnSubscriptions::class)
+            ->assertDontSee('Aturan Trial & Kontak')
+            ->assertDontSee('Blokir & Kick')
+            ->assertSee('Dikunci Super Admin')
+            // Admin CAN reopen/extend an expired PSN account
+            ->call('quickExtend30Days', 'budi_pes2018')
+            ->assertHasNoErrors()
+            // Admin CANNOT block a player
+            ->call('blockAndKick', 'pendatang_baru99')
+            // Admin CANNOT unblock an account blocked by Super Admin
+            ->call('quickExtend30Days', 'rusuh_quit01');
+
+        $subs = collect($component->get('subscriptions'));
+        $this->assertSame('active', $subs->firstWhere('psn_id', 'budi_pes2018')['effective_status']);
+        $this->assertSame('trial', $subs->firstWhere('psn_id', 'pendatang_baru99')['effective_status']);
+        $this->assertSame('blocked', $subs->firstWhere('psn_id', 'rusuh_quit01')['effective_status']);
+    }
+
+    public function test_only_super_admin_can_manage_accounts_and_reset_passwords(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $this->actingAs($admin)
+            ->get(route('accounts'))
+            ->assertForbidden();
+
+        $superAdmin = User::factory()->superAdmin()->create();
+        $this->actingAs($superAdmin)
+            ->get(route('accounts'))
+            ->assertOk();
+
+        Livewire::actingAs($superAdmin)
+            ->test(AdminAccounts::class)
+            ->call('openCreateModal')
+            ->set('formName', 'Admin Jaga Malam')
+            ->set('formEmail', 'jagamalam@g442.local')
+            ->set('formRole', User::ROLE_ADMIN)
+            ->set('formPassword', 'rahasia123')
+            ->set('formPasswordConfirmation', 'rahasia123')
+            ->call('createAccount')
+            ->assertHasNoErrors()
+            ->assertSee('Admin Jaga Malam');
+
+        $created = User::where('email', 'jagamalam@g442.local')->firstOrFail();
+        $this->assertTrue($created->isAdmin());
+        $this->assertNotNull($created->email_verified_at);
+
+        Livewire::actingAs($superAdmin)
+            ->test(AdminAccounts::class)
+            ->call('openResetModal', $created->id)
+            ->set('resetPassword', 'passwordbaru99')
+            ->set('resetPasswordConfirmation', 'passwordbaru99')
+            ->call('updateAccountPassword')
+            ->assertHasNoErrors()
+            // Super Admin cannot delete themselves
+            ->call('confirmDeleteAccount', $superAdmin->id)
+            ->assertSet('showDeleteModal', false);
+
+        $this->assertNotNull($superAdmin->fresh());
+    }
+
+    public function test_public_portal_pages_and_privacy_safe_single_psn_billing_search(): void
+    {
+        $this->get(route('home'))
+            ->assertOk()
+            ->assertSee('Server Menyala Normal')
+            ->assertSee('Pemain Online Saat Ini')
+            ->assertDontSee('Matikan Server')
+            ->assertDontSee('192.168.1.31');
+
+        $this->get(route('public.guide'))
+            ->assertOk()
+            ->assertSee('11 Langkah Pengaturan di Menu PS3');
+
+        $this->get(route('public.billing'))
+            ->assertOk()
+            ->assertSee('Cek Sisa Waktu Billing Akun PSN')
+            ->assertDontSee('linggar_gaming')
+            ->assertDontSee('budi_pes2018');
+
+        // Partial query does not enumerate multiple PSN accounts; exact PSN ID returns ONLY name & remaining time
+        Livewire::test(PublicBillingCheck::class)
+            ->assertDontSee('linggar_gaming')
+            ->set('psnQuery', 'linggar')
+            ->call('searchPsn')
+            ->assertSee('Akun PSN Tidak Ditemukan')
+            ->assertDontSee('linggar_gaming')
+            ->set('psnQuery', 'linggar_gaming')
+            ->call('searchPsn')
+            ->assertSee('linggar_gaming')
+            ->assertSee('Sisa 26 hari 14 jam')
+            ->assertDontSee('192.168.1.31')
+            ->assertDontSee('0812-xxxx-111')
+            ->assertDontSee('budi_pes2018')
             ->assertHasNoErrors();
     }
 }

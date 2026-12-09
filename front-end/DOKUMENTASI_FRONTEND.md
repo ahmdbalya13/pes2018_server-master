@@ -27,16 +27,20 @@ Jalankan seluruh perintah dari dalam direktori `front-end/`:
 
 ## 2. Peta Halaman & Alur Pengguna (Sitemap)
 
-| Rute URL | Nama Route | Akses | File Tampilan Utama (`resources/views/...`) | Fungsi untuk Pengguna Awam |
+| Rute URL | Nama Route | Akses | File Tampilan Utama (`resources/views/...`) | Fungsi untuk Pengguna |
 | :--- | :--- | :--- | :--- | :--- |
-| `/` | `home` | Publik (LAN) | `welcome.blade.php` | Portal depan yang menampilkan contekan cepat IP Primary DNS PS3 & tombol masuk operator. |
-| `/login` | `login` | Tamu | `pages/auth/login.blade.php` | Halaman masuk operator menggunakan Email & Kata Sandi (Passkey dinonaktifkan agar aman di IP LAN non-HTTPS). |
-| `/dashboard` | `dashboard` | Operator | `dashboard.blade.php` → `livewire/server-overview.blade.php` | **Halaman Utama:** Banner besar Online/Offline, salin IP DNS, 4 angka ringkasan, kesehatan 5 port inti, cuplikan room & log. |
-| `/lobbies` | `lobbies` | Operator | `pages/server/lobbies.blade.php` → `livewire/lobbies-monitor.blade.php` | Pantauan kamar *Friendly Match 1v1* (Host vs Tamu), filter room, tabel IP konsol PS3, & antrean *Quick Match*. |
-| `/players` | `players` | Operator | `pages/server/players.blade.php` → `livewire/player-profiles.blade.php` | Pencarian profil lokal SQLite, filter formasi (`4-3-3`, `4-4-2`, dll.), serta modal Tambah/Ubah Profil. |
-| `/logs` | `logs` | Operator | `pages/server/logs.blade.php` → `livewire/error-diagnostics.blade.php` | Terjemahan error teknis (`UQOW108`, `PORT_BIND_ERROR`) ke panduan langkah perbaikan operator + kamus kode error PS3. |
-| `/guide` | `guide` | Operator | `pages/server/guide.blade.php` | Visualisasi 11 langkah menyetel DNS manual di menu PS3, cara reset ke mode normal, & daftar port firewall. |
-| `/settings/*` | `profile.edit`, `security.edit`, `appearance.edit` | Operator | `pages/settings/*.blade.php` (+ `lang/id.json`) | Pengaturan nama/email operator, ganti kata sandi, dan pilihan tema Terang/Gelap/Otomatis. |
+| `/` | `home` | Publik (Tanpa Login) | `welcome.blade.php` → `livewire/public-server-status.blade.php` | Portal publik untuk pemain: status server (menyala/gangguan/mati), tingkat keramaian, & IP DNS PS3. |
+| `/panduan` | `public.guide` | Publik (Tanpa Login) | `pages/public/guide.blade.php` | Panduan 11 langkah menyambungkan DNS PS3 untuk pemain umum tanpa login. |
+| `/cek-billing` | `public.billing` | Publik (Tanpa Login) | `pages/public/billing.blade.php` → `livewire/public-billing-check.blade.php` | Pencarian 1 ID PSN (*exact match*) yang hanya menampilkan **Nama Akun PSN** dan **Sisa Waktu**. |
+| `/login` | `login` | Tamu | `pages/auth/login.blade.php` | Halaman masuk pengelola menggunakan Email & Kata Sandi (pendaftaran publik ditutup). |
+| `/dashboard` | `dashboard` | Super Admin & Admin | `dashboard.blade.php` → `livewire/server-overview.blade.php` | **Halaman Utama:** Kontrol daya (Admin hanya bisa *Nyalakan* saat mati; Super Admin bisa *Nyalakan/Matikan/Restart*), statistik, & kesehatan 5 port inti. |
+| `/lobbies` | `lobbies` | Super Admin & Admin | `pages/server/lobbies.blade.php` → `livewire/lobbies-monitor.blade.php` | Pantauan kamar *Friendly Match 1v1* (Host vs Tamu), filter room, tabel IP konsol PS3, & antrean *Quick Match*. |
+| `/subscriptions` | `subscriptions` | Super Admin & Admin | `pages/server/subscriptions.blade.php` → `livewire/psn-subscriptions.blade.php` | Kelola masa aktif billing ID PSN (Admin hanya bisa membuka/menambah billing akun normal/habis; blokir & pengaturan global khusus Super Admin). |
+| `/players` | `players` | Super Admin & Admin | `pages/server/players.blade.php` → `livewire/player-profiles.blade.php` | Pencarian profil lokal SQLite, filter formasi (`4-3-3`, `4-4-2`, dll.), serta modal Tambah/Ubah Profil. |
+| `/logs` | `logs` | Super Admin & Admin | `pages/server/logs.blade.php` → `livewire/error-diagnostics.blade.php` | Terjemahan error teknis (`UQOW108`, `PORT_BIND_ERROR`) ke panduan langkah perbaikan + kamus kode error PS3. |
+| `/guide` | `guide` | Super Admin & Admin | `pages/server/guide.blade.php` | Visualisasi 11 langkah menyetel DNS manual di menu PS3 & daftar port firewall internal. |
+| `/accounts` | `accounts` | **Khusus Super Admin** | `pages/server/accounts.blade.php` → `livewire/admin-accounts.blade.php` | Membuat akun Admin baru, mengganti password staf, mengubah peran, atau menghapus akun. |
+| `/settings/*` | `profile.edit`, `security.edit`, `appearance.edit` | Super Admin & Admin | `pages/settings/*.blade.php` (+ `lang/id.json`) | Pengaturan nama/email, **Ganti Password** akun sendiri, dan pilihan tema Terang/Gelap/Otomatis. |
 
 ---
 

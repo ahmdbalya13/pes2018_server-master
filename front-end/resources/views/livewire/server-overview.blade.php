@@ -89,30 +89,39 @@
                             </p>
                         </div>
 
-                        <!-- Server Power Controls (When Online) -->
-                        <div class="flex flex-wrap items-center gap-2.5 pt-1">
-                            <flux:button
-                                variant="subtle"
-                                size="sm"
-                                icon="arrow-path"
-                                wire:click="confirmPowerAction('restart')"
-                                data-test="power-restart-btn"
-                                class="cursor-pointer border border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-800"
-                            >
-                                Restart Server
-                            </flux:button>
+                        <!-- Server Power Controls (When Online — Super Admin Only) -->
+                        @if (auth()->user()?->isSuperAdmin())
+                            <div class="flex flex-wrap items-center gap-2.5 pt-1">
+                                <flux:button
+                                    variant="subtle"
+                                    size="sm"
+                                    icon="arrow-path"
+                                    wire:click="confirmPowerAction('restart')"
+                                    data-test="power-restart-btn"
+                                    class="cursor-pointer border border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-800"
+                                >
+                                    Restart Server
+                                </flux:button>
 
-                            <flux:button
-                                variant="danger"
-                                size="sm"
-                                icon="stop"
-                                wire:click="confirmPowerAction('stop')"
-                                data-test="power-stop-btn"
-                                class="cursor-pointer"
-                            >
-                                Matikan Server
-                            </flux:button>
-                        </div>
+                                <flux:button
+                                    variant="danger"
+                                    size="sm"
+                                    icon="stop"
+                                    wire:click="confirmPowerAction('stop')"
+                                    data-test="power-stop-btn"
+                                    class="cursor-pointer"
+                                >
+                                    Matikan Server
+                                </flux:button>
+                            </div>
+                        @else
+                            <div class="pt-1">
+                                <span class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200/80 bg-white/80 px-3 py-1.5 text-xs font-medium text-zinc-600 dark:border-emerald-900/50 dark:bg-zinc-900/80 dark:text-zinc-300">
+                                    <flux:icon.shield-check class="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                                    Akses Admin: Tombol <strong>Nyalakan Server</strong> otomatis muncul di sini apabila server mati mendadak.
+                                </span>
+                            </div>
+                        @endif
                     </div>
 
                     <!-- Game Target & Enabled Modes Pills -->
@@ -576,47 +585,49 @@
         </section>
     </div>
 
-    <!-- Safety Confirmation Modal for Stop / Restart -->
-    <flux:modal
-        name="power-confirm-modal"
-        class="max-w-md md:min-w-md"
-        wire:model="showPowerModal"
-    >
-        <div class="space-y-5">
-            <div class="space-y-2">
-                <flux:heading size="lg">
-                    {{ $pendingPowerAction === 'stop' ? 'Matikan Mesin Server PES 2018?' : 'Restart Mesin Server PES 2018?' }}
-                </flux:heading>
-                <flux:text>
-                    @if ($pendingPowerAction === 'stop')
-                        Seluruh layanan port PS3 (DNS, Login Web, dan Lobi Room) akan dihentikan. Panel website ini tetap aktif sehingga Anda bisa menyalakannya kembali kapan saja.
-                    @else
-                        Server akan dimatikan sejenak lalu dinyalakan ulang secara otomatis (proses sekitar 2–4 detik).
-                    @endif
-                </flux:text>
-            </div>
-
-            @if (($stats['connected_ps3'] ?? 0) > 0 || ($stats['active_matches'] ?? 0) > 0)
-                <div class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs leading-relaxed text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-                    <strong>Peringatan Sesi Aktif:</strong> Saat ini terdeteksi <strong>{{ $stats['connected_ps3'] }} konsol PS3 online</strong> dan <strong>{{ $stats['active_matches'] }} pertandingan berjalan</strong>. Melanjutkan aksi ini akan memutus koneksi lobi mereka.
+    <!-- Safety Confirmation Modal for Stop / Restart (Super Admin Only) -->
+    @if (auth()->user()?->isSuperAdmin())
+        <flux:modal
+            name="power-confirm-modal"
+            class="max-w-md md:min-w-md"
+            wire:model="showPowerModal"
+        >
+            <div class="space-y-5">
+                <div class="space-y-2">
+                    <flux:heading size="lg">
+                        {{ $pendingPowerAction === 'stop' ? 'Matikan Mesin Server PES 2018?' : 'Restart Mesin Server PES 2018?' }}
+                    </flux:heading>
+                    <flux:text>
+                        @if ($pendingPowerAction === 'stop')
+                            Seluruh layanan port PS3 (DNS, Login Web, dan Lobi Room) akan dihentikan. Panel website ini tetap aktif sehingga Anda bisa menyalakannya kembali kapan saja.
+                        @else
+                            Server akan dimatikan sejenak lalu dinyalakan ulang secara otomatis (proses sekitar 2–4 detik).
+                        @endif
+                    </flux:text>
                 </div>
-            @endif
 
-            <div class="flex justify-end gap-2.5">
-                <flux:button type="button" variant="ghost" wire:click="closePowerModal" class="cursor-pointer">
-                    Batal
-                </flux:button>
+                @if (($stats['connected_ps3'] ?? 0) > 0 || ($stats['active_matches'] ?? 0) > 0)
+                    <div class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs leading-relaxed text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                        <strong>Peringatan Sesi Aktif:</strong> Saat ini terdeteksi <strong>{{ $stats['connected_ps3'] }} konsol PS3 online</strong> dan <strong>{{ $stats['active_matches'] }} pertandingan berjalan</strong>. Melanjutkan aksi ini akan memutus koneksi lobi mereka.
+                    </div>
+                @endif
 
-                <flux:button
-                    type="button"
-                    :variant="$pendingPowerAction === 'stop' ? 'danger' : 'primary'"
-                    wire:click="executeConfirmedPowerAction"
-                    data-test="confirm-power-action-btn"
-                    class="cursor-pointer"
-                >
-                    {{ $pendingPowerAction === 'stop' ? 'Ya, Matikan Server' : 'Ya, Restart Sekarang' }}
-                </flux:button>
+                <div class="flex justify-end gap-2.5">
+                    <flux:button type="button" variant="ghost" wire:click="closePowerModal" class="cursor-pointer">
+                        Batal
+                    </flux:button>
+
+                    <flux:button
+                        type="button"
+                        :variant="$pendingPowerAction === 'stop' ? 'danger' : 'primary'"
+                        wire:click="executeConfirmedPowerAction"
+                        data-test="confirm-power-action-btn"
+                        class="cursor-pointer"
+                    >
+                        {{ $pendingPowerAction === 'stop' ? 'Ya, Matikan Server' : 'Ya, Restart Sekarang' }}
+                    </flux:button>
+                </div>
             </div>
-        </div>
-    </flux:modal>
+        </flux:modal>
+    @endif
 </div>
