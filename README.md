@@ -1,136 +1,203 @@
-# PES 2018 (PS3) Local LAN Server — G442 Playstation
+# PES 2018 (PS3) Local LAN Server & Operator Dashboard — G442 Playstation
 
-Emulator server LAN lokal untuk **Pro Evolution Soccer 2018 (PS3 US `BLUS31612`, Patch `1.05.02`)** agar beberapa konsol PS3 di jaringan LAN yang sama dapat login, bermain **Friendly Match (`OC_FREE`)** (membuat/bergabung ke room) maupun **Quick Match (`OC_QUICK`)**, dan bertanding 1v1 secara lokal tanpa bergantung pada server resmi Konami.
+Sistem server LAN lokal lengkap beserta panel web monitoring untuk **Pro Evolution Soccer 2018 (PS3 US `BLUS31612`, Patch `1.05.02`)**. Memungkinkan beberapa konsol PS3 di jaringan LAN rental yang sama untuk login, masuk lobi **Friendly Match (`OC_FREE`)** maupun **Quick Match**, membuat/bergabung ke room, dan bertanding 1v1 secara lokal tanpa bergantung pada server resmi Konami maupun akun PSN.
+
+Proyek ini terbagi menjadi dua bagian utama yang saling terintegrasi:
+1. **`back-end/` (Python Core Server):** Menangani seluruh protokol jaringan PS3 (DNS Redirector, HTTP NTL/WebAPI, STUN P2P, enkripsi Konami NCL Gate TCP `12000`, SQLite profil lokal, dan Internal Admin API).
+2. **`front-end/` (Laravel + Livewire Web Dashboard):** Website monitoring & operasional di **Port `8080`** yang dirancang ramah orang awam (operator/karyawan rental) untuk memantau kesehatan server, melihat PS3 & room aktif, mengelola profil formasi, serta menerjemahkan log gangguan ke bahasa sehari-hari.
 
 ---
 
-## 1. Struktur Folder Proyek
-
-Struktur folder ini sudah dirapikan untuk **server aktif, pengujian, dan riset/pengembangan**:
+## 1. Struktur Direktori Proyek
 
 ```text
 pes2018_server-master/
-├── config/
-│   ├── __init__.py                 # Ekspor konfigurasi utama
-│   ├── config.py                   # Setting IP LAN, port, domain Konami, TLS, SQLite, kunci NCL
-│   └── hosts.py                    # Helper manajemen hosts lokal (jika diperlukan)
-├── core/
-│   ├── server.py                   # Entrypoint utama server (HTTP 80, API 5739, DNS 53, STUN, Gate 12000)
-│   ├── gate_server.py              # Server TCP 12000 (NCL framing, stream reassembly, push dispatcher)
-│   ├── ncl_rpc_handlers.py         # Handler seluruh RPC GATE / ACCOUNT / MENU / Lobby / Room / Match
-│   └── error_tracker.py            # Logger terpusat 1 file (logs/error_tracker.log) untuk error & trail PS3
-├── game/
-│   ├── lobby_manager.py            # State lobby & room Friendly Match / Quick Match
-│   ├── match_manager.py            # State pertandingan & koordinasi match
-│   └── profile_store.py            # Penyimpanan profil pemain lokal berbasis SQLite (tanpa kredensial PSN)
-├── network/
-│   ├── ncl_codec.py                # Codec Konami NCL (XOR, MD5, Blowfish-ECB, zlib, COMPOUND chunking, MsgPack)
-│   ├── dns_server.py               # DNS server UDP 53 untuk redirect domain Konami ke IP server LAN
-│   ├── stun_server.py              # STUN server UDP 3478 & 5740
-│   └── packet_decoder.py           # Klasifikasi frame TCP masuk (NCL / TLS / HTTP / Unknown)
-├── certs/
-│   ├── server.crt                  # Sertifikat TLS server (kompatibel TLS 1.0–1.2 PS3)
-│   └── server.key                  # Private key TLS server
-├── tests/
-│   └── verify_pes2018.py           # Suite unit & integration test (14 skenario end-to-end)
-├── tools/
-│   ├── ncl_inspector.py            # Utilitas decode/inspect frame NCL dari hex atau JSONL
-│   └── pcap_traffic_viewer.py      # Viewer traffic PCAP (HTTP + NCL terdekripsi)
-├── logs/                           # Folder log runtime (error_tracker.log, pes_server.log, gate_12000_packets.jsonl)
-├── pes_analyzer.py                 # Analyzer tahap awal untuk traffic/handshake (digunakan juga oleh unit test)
-├── EBOOT.BIN                       # Binary terenkripsi asli PES 2018 PS3 (referensi riset)
-├── EBOOT.ELF                       # Binary ELF terdekripsi untuk reverse engineering & verifikasi protokol
-├── trafikomunitas.pcap             # Capture PCAP referensi dari server komunitas (flow join & match lengkap)
-├── komunitas.pcap                  # Capture PCAP referensi tambahan
-├── KONTEKS_RISET_PORT_12000.md     # Catatan riset mendalam protokol TCP port 12000
-├── PANDUAN_PS3_DNS.md              # Panduan setting DNS pada konsol PS3
-├── CHANGELOG.md                    # Riwayat perubahan
-└── README.md                       # Dokumentasi proyek ini
+├── back-end/                                   # Mesin Utama Server PES 2018 (Python)
+│   ├── certs/
+│   │   ├── server.crt                          # Sertifikat TLS server (kompatibel TLS 1.0–1.2 PS3)
+│   │   └── server.key                          # Private key TLS server
+│   ├── config/
+│   │   ├── __init__.py                         # Ekspor konfigurasi utama
+│   │   ├── config.py                           # Setting IP LAN, port, domain Konami, TLS, SQLite, kunci NCL
+│   │   └── hosts.py                            # Helper manajemen hosts lokal
+│   ├── core/
+│   │   ├── server.py                           # Entrypoint utama (HTTP 80, API 5739, DNS 53, STUN, Gate 12000)
+│   │   ├── gate_server.py                      # Server TCP 12000 (NCL framing, reassembly, push dispatcher)
+│   │   ├── ncl_rpc_handlers.py                 # Handler seluruh RPC GATE / ACCOUNT / MENU / Lobby / Room / Match
+│   │   └── error_tracker.py                    # Logger terpusat 1 file (logs/error_tracker.log) & parser log API
+│   ├── game/
+│   │   ├── lobby_manager.py                    # State lobby Friendly Match / Quick Match
+│   │   ├── match_manager.py                    # State pertandingan & koordinasi match
+│   │   ├── profile_store.py                    # Penyimpanan profil pemain SQLite (mode WAL, bebas kredensial PSN)
+│   │   └── subscription_store.py               # Sistem Trial 12 Jam, langganan ID PSN, & blacklist SQLite
+│   ├── network/
+│   │   ├── ncl_codec.py                        # Codec Konami NCL (XOR, MD5, Blowfish-ECB, zlib, COMPOUND, MsgPack)
+│   │   ├── dns_server.py                       # DNS server UDP 53 untuk redirect domain Konami ke IP LAN
+│   │   ├── stun_server.py                      # STUN server UDP 3478 & 5740
+│   │   └── packet_decoder.py                   # Klasifikasi frame TCP masuk (NCL / TLS / HTTP / Unknown)
+│   ├── tests/
+│   │   └── verify_pes2018.py                   # Suite unit & integration test Python (14 skenario end-to-end)
+│   ├── tools/
+│   │   ├── ncl_inspector.py                    # Utilitas decode/inspect frame NCL dari hex atau JSONL
+│   │   └── pcap_traffic_viewer.py              # Viewer traffic PCAP (HTTP + NCL terdekripsi)
+│   ├── logs/                                   # Folder log runtime (error_tracker.log, pes_server.log, *.jsonl)
+│   ├── data/                                   # Dibuat otomatis saat runtime untuk SQLite (pes2018_rental.db)
+│   ├── setup_power_ubuntu.sh                   # Installer 1x jalan systemd & sudoers terbatas untuk tombol Nyala/Mati web
+│   ├── capture_komunitas.sh                    # Skrip bantu capture paket jaringan riset di Linux
+│   ├── pes_analyzer.py                         # Analyzer tahap awal untuk traffic/handshake
+│   ├── KONTEKS_RISET_PORT_12000.md             # Catatan riset mendalam protokol TCP port 12000
+│   ├── PANDUAN_PS3_DNS.md                      # Panduan tertulis pengaturan DNS pada konsol PS3
+│   └── CHANGELOG.md                            # Riwayat perubahan server Python
+│
+├── front-end/                                  # Website Dashboard Operator (Laravel 13 + Livewire 4 + Flux UI)
+│   ├── app/
+│   │   ├── Livewire/
+│   │   │   ├── ServerOverview.php              # Komponen halaman Beranda & Status Server (/dashboard)
+│   │   │   ├── LobbiesMonitor.php              # Komponen halaman Konsol PS3 & Room Lobi (/lobbies)
+│   │   │   ├── PsnSubscriptions.php            # Komponen halaman Langganan & Billing ID PSN (/subscriptions)
+│   │   │   ├── PlayerProfiles.php              # Komponen halaman Profil Pemain Rental (/players)
+│   │   │   └── ErrorDiagnostics.php            # Komponen halaman Pantauan Error & Diagnostik (/logs)
+│   │   └── Services/
+│   │       └── PesServerDataService.php        # Jembatan data satu pintu (mode 'mock' vs 'live' + fallback log disk)
+│   ├── config/
+│   │   ├── app.php                             # Konfigurasi nama aplikasi & zona waktu Asia/Jakarta
+│   │   ├── fortify.php                         # Konfigurasi autentikasi Email & Password operator
+│   │   └── services.php                        # Konfigurasi koneksi ke API Python (pes_server)
+│   ├── database/
+│   │   └── seeders/DatabaseSeeder.php          # Seeder akun operator default (operator@g442.local)
+│   ├── lang/
+│   │   └── id.json                             # Lokalisasi Bahasa Indonesia penuh untuk halaman pengaturan
+│   ├── resources/
+│   │   ├── css/app.css                         # Konfigurasi tema Tailwind CSS v4 & Flux UI
+│   │   └── views/
+│   │       ├── layouts/app/sidebar.blade.php   # Navigasi utama 5 menu, info DNS PS3, & saklar tema 1-klik
+│   │       ├── livewire/*.blade.php            # Tampilan interaktif Livewire (auto-refresh wire:poll.3s)
+│   │       ├── pages/server/*.blade.php        # Halaman Konsol/Room, Profil, Log, & Panduan Visual DNS PS3
+│   │       ├── dashboard.blade.php             # Halaman utama Status Server
+│   │       └── welcome.blade.php               # Portal depan LAN & ringkasan cepat DNS PS3
+│   ├── routes/
+│   │   ├── web.php                             # Definisi rute halaman utama dashboard
+│   │   └── settings.php                        # Rute pengaturan akun, sandi, & tema tampilan
+│   ├── tests/
+│   │   └── Feature/DashboardTest.php           # Pengujian otomatis rute, UI Livewire, & ketahanan API (30 test)
+│   ├── .env.example                            # Template konfigurasi environment Laravel & koneksi server PES
+│   ├── composer.json                           # Dependensi PHP & skrip dev otomatis di Port 8080
+│   ├── package.json                            # Dependensi Vite & Tailwind CSS v4
+│   ├── DOKUMENTASI_FRONTEND.md                 # Panduan teknis, komponen, & UI style guide Front-End
+│   ├── KONTRAK_API_BACKEND.md                  # Dokumentasi integrasi API antara Laravel dan Server Python
+│   └── CHANGELOG.md                            # Riwayat pengerjaan & rilis fitur Front-End
+│
+└── README.md                                   # Dokumentasi utama proyek ini
 ```
 
 ---
 
-## 2. Konfigurasi & Setting Server (`config/config.py`)
+## 2. Arsitektur & Peta Pembagian Port (Anti-Bentrok)
 
-### A. Jaringan & Target Konsol
-* **Target Game:** Pro Evolution Soccer 2018 (`BLUS31612`, Patch `1.05.02`)
-* **IP LAN Server (`DNS_CONFIG['target_ip']`):** `192.168.1.10` (ubah ke `None` untuk auto-detect IP LAN lokal)
-* **Upstream DNS:** `8.8.8.8` (query non-Konami diteruskan ke upstream)
-* **Domain Konami yang Di-redirect (`PES2018_DOMAINS`):**
-  * `pes18-ps3us-gate.cs.konami.net`, `pes18-ps3us-stun.cs.konami.net`
-  * `pes18-ps3eu-*`, `pes18-ps3jp-*`, `pes18-ps3.konamionline.com`
-  * `ntlus.service.konami.net`, `ntleu.service.konami.net`, `ntljp.service.konami.net`, `ntl.service.konami.net`, `cs.konami.net`, dll.
+> **Aturan Penting:** Port `80` dan `443` **wajib dikuasai oleh `back-end` (Python)** karena konsol PS3 memanggil `/ntl/api/GateInfo.php` di port `80` saat login. Jangan menjalankan Apache/Nginx Laravel pada port `80` — dashboard `front-end` dijalankan secara terpisah di **Port `8080`**.
 
-### B. Port Layanan (`SERVER_CONFIG`)
-| Layanan | Protokol / Port | Fungsi |
-| :--- | :--- | :--- |
-| DNS Redirector | UDP `53` | Mengarahkan seluruh domain Konami ke `192.168.1.10` |
-| HTTP NTL / WebAPI | TCP `80` | Endpoint `GateInfo.php`, `/VT088-U1/webapi/`, `/VT088-U1/flow/`, avatar, telemetry |
-| HTTPS Probe / Mock | TCP `443` | TLS 1.0–1.2 (`certs/server.crt`, `certs/server.key`) |
-| Main HTTP API | TCP `5739` | API internal & status |
-| Konami NCL Gate/Menu | TCP `12000` | Server utama `GATE`, `ACCOUNT`, `MENU`, Lobby, Room, & Match RPC |
-| STUN | UDP `3478`, `5740` | Resolusi NAT / alamat publik-lokal P2P antar PS3 |
-| PES P2P / Game UDP | UDP `3658`, `5730`, `5731` | Port P2P konsol PS3 |
-
-### C. Database & Mode Game
-* **Database (`DATABASE_CONFIG`):** SQLite lokal (`data/pes2018_rental.db`), tanpa MySQL/WordPress dan **tidak menyimpan kredensial PSN**.
-* **Mode Aktif (`GAME_CONFIG['modes_enabled']`):** `friendly_match = True`, `quick_match = True`, `saved_lineup = True`.
-
-### D. Kriptografi Wire NCL (`NCL_CONFIG`, Terverifikasi dari `EBOOT.ELF`)
-* **Repeating XOR Mask:** `5b 9f 2e 64`
-* **Blowfish-ECB Key (56-byte / 448-bit, Big-Endian):** diekstrak dari `EBOOT.ELF` `va=0x02600a14`
-* **MD5 Integrity Mode:** `header8_plus_cipher` (MD5 16-byte dihitung dari `header8 + ciphertext`)
+| Layanan | Protokol / Port | Komponen | Fungsi |
+| :--- | :--- | :--- | :--- |
+| **DNS Redirector** | UDP `53` | `back-end` (Python) | Mengarahkan seluruh domain Konami dari PS3 ke IP server LAN |
+| **HTTP NTL / WebAPI** | TCP `80` | `back-end` (Python) | Melayani `GateInfo.php`, `/VT088-U1/webapi/`, `/VT088-U1/flow/`, avatar, & telemetri |
+| **HTTPS Probe / TLS** | TCP `443` | `back-end` (Python) | Kompatibilitas TLS 1.0–1.2 PS3 (`certs/server.crt`, `certs/server.key`) |
+| **Internal & Admin API** | TCP `5739` | `back-end` (Python) | Menyuplai data JSON *real-time* (status, konsol, room, profil, log) ke `front-end` |
+| **Konami NCL Gate/Menu** | TCP `12000` | `back-end` (Python) | Gerbang utama `GATE`, `ACCOUNT`, `MENU`, Friendly Match Room, & Quick Match |
+| **STUN Server** | UDP `3478`, `5740` | `back-end` (Python) | Resolusi NAT / pertukaran alamat IP LAN antar konsol PS3 |
+| **PES P2P Game Traffic** | UDP `3658`, `5730`, `5731` | Konsol PS3 (P2P) | Komunikasi langsung antar-PS3 selama pertandingan berlangsung |
+| **Operator Web Dashboard** | TCP `8080` | `front-end` (Laravel) | Website panel kontrol & monitoring untuk operator/karyawan rental |
 
 ---
 
-## 3. Spesifikasi Protokol NCL & Perbaikan Penting yang Telah Dilakukan
+## 3. Detail Back-End (`back-end/` — Python Core Server)
 
-Berdasarkan analisis `EBOOT.ELF` dan perbandingan paket asli `trafikomunitas.pcap`, seluruh perbaikan berikut telah diterapkan:
+### A. Konfigurasi Jaringan & Database (`back-end/config/config.py`)
+* **Target Game:** Pro Evolution Soccer 2018 (`BLUS31612`, Patch `1.05.02`).
+* **IP LAN Server (`DNS_CONFIG['target_ip']`):** Default `192.168.1.10` (dapat diubah ke `None` untuk *auto-detect* IP LAN lokal) dengan upstream DNS `8.8.8.8`.
+* **Domain Konami yang Dicegat:** `pes18-ps3us-gate.cs.konami.net`, `pes18-ps3us-stun.cs.konami.net`, `pes18-ps3eu-*`, `pes18-ps3jp-*`, `pes18-ps3.konamionline.com`, `ntl*.service.konami.net`, `cs.konami.net`, dll.
+* **Database Lokal (`data/pes2018_rental.db`):** Menggunakan SQLite dengan **`PRAGMA journal_mode=WAL`** sehingga aman diakses bersamaan oleh PS3 dan dashboard web tanpa *database lock*. Hanya menyimpan profil lokal (nama, klub favorit, formasi) dan **tidak pernah menyimpan kredensial PSN**.
+* **Kriptografi Wire NCL (`NCL_CONFIG`):** Repeating XOR mask `5b 9f 2e 64`, 448-bit Big-Endian Blowfish-ECB key (diekstrak dari `EBOOT.ELF` `va=0x02600a14`), dan integritas MD5 `header8_plus_cipher`.
 
-1. **Perbaikan Urutan Header 9-Byte Inner NCL (`network/ncl_codec.py`)**
-   * Dari disassembly `EBOOT.ELF` (`0x01263510..0x01263568` pada pengirim dan `0x0126408C..0x01264440` pada penerima), format header 9-byte `>IIB` sebelum payload MessagePack adalah:
-     ```text
-     [uint32 BE body_len] [uint32 BE uncompressed_len] [uint8 is_compressed]
-     ```
-   * Sebelumnya urutan `body_len` dan `uncompressed_len` tertukar, yang menyebabkan setiap paket terkompresi (`> 800B`, seperti balasan 2-player `CMD_REQWATCHL_ROOMPLAYERLIST_NTL`) gagal di-`inflate` di PS3 dan memicu timeout **`CODE:UQOW108`** setelah 10 detik.
-2. **Batas Frame `1040B` & `COMPOUND` Chunking (`0x0070` / `0x0071` / `0x0072`)**
-   * `EBOOT.ELF` (`0x01262CD0` & `0x0125C06C`) menolak setiap frame NCL tunggal dengan `payload_len > 1040` (`-202`).
-   * `NCLCodec.encode_rpc_frames` otomatis mengompresi payload RPC `> 800B` (kecuali bootstrap `CMD_GET_SVRLIST` / `URLLIST`) dan jika masih melebihi `1024B`, memecahnya menjadi frame `COMPOUND` (`0x0070` START dengan header 13-byte `(chunk_len, total_body_len, uncompressed_len, is_compressed)`, `0x0071` MID, `0x0072` END).
-   * `NCLCompoundAssembler` di `gate_server.py` juga mendukung perakitan ulang frame `COMPOUND` masuk dari PS3.
-3. **MessagePack v4 RAW-Only & Struktur Nested RPC (`network/ncl_codec.py`, `core/ncl_rpc_handlers.py`)**
-   * Encoding string/bytes memakai format MessagePack v4 (`raw` `0xA0..0xBF` / `0xDA` / `0xDB`), serta nested struct (`room_owner`, `list_data`, `entrygame`, `game_env`, `npid`, `xnaddr`, dll.) diserialisasi sebagai raw MessagePack blob di dalam field induknya.
-   * `npid.opt` disimpan per konsol/player (misal `b'a5idps3\x00'` vs `b'a0idps3\x00'`).
-4. **Cross-PS3 Push Delivery & Socket Reliability (`core/gate_server.py`, `core/server.py`)**
-   * Push notification (`CMD_REQWATCHL_ROOMPLAYERLIST_NTL`, `CMD_WATCH_ENTRY_GAME`, `CMD_WATCH_DECIDE_GAMEENV`, `CMD_WATCH_SYSTEM_NOTICE`, `CMD_WATCH_ROOMSTATE`) dikirim ke socket aktif masing-masing PS3 secara real-time.
-   * `allow_reuse_address = True` diaktifkan pada HTTP server agar restart tidak gagal karena `TIME_WAIT`.
-5. **Single-File Error Tracker (`core/error_tracker.py`)**
-   * Seluruh anomali server, `PS3_CLIENT_ERROR` (seperti `UQOW*`), `PS3_ABNORMAL_DISCON`, `RPC_ERROR_REPLY`, dan 12 jejak RPC terakhir per IP (tanpa spam heartbeat) dicatat rapi ke `logs/error_tracker.log`.
-6. **Quick Match (`OC_QUICK`) P2P & Relay Handshake (`core/ncl_rpc_handlers.py`)**
-   * `CMD_GET_GAMERELAY` mengembalikan `game_sycom: "P2P"` tanpa objek `gamerelay` agar kedua PS3 langsung melakukan koneksi P2P (menghindari timeout `EYRH1835`).
-   * `CMD_START_MATCHING` mem-push dua `CMD_WATCH_MATCHING` berurutan (`FOUND` lalu `FINISH`) dengan `rqid` milik `CMD_START_MATCHING` (serta fallback `watch_matching_rqid: None`).
-   * `CMD_SET_GAMERELAY_CHECK_RES` menyinkronkan kedua pemain lalu mem-push `CMD_WATCH_GAMERELAY_CHECK_RES` (`error_code: "NOERR"`).
-   * `CMD_GET_SERVER_ENV` pada Quick Match memakai `proto_opt` standar tanpa `KeyExchangeEncryptionKey`, sementara Friendly Match (`room_id`) tetap mempertahankan `KeyExchangeEncryptionKey`.
+### B. Spesifikasi Protokol NCL yang Diimplementasikan
+1. **Header 9-Byte Inner NCL (`>IIB`):** Urutan `[body_len] [uncompressed_len] [is_compressed]` sesuai disassembly `EBOOT.ELF` sehingga paket terkompresi `> 800B` berhasil di-`inflate` di PS3 tanpa memicu error `CODE:UQOW108`.
+2. **Batas Frame `1040B` & `COMPOUND` Chunking (`0x0070` / `0x0071` / `0x0072`):** Otomatis memecah dan merakit ulang payload besar agar tidak ditolak oleh batas buffer `1040B` PS3.
+3. **MessagePack v4 RAW-Only & Nested Struct Blob:** Kompatibel penuh dengan deserializer PowerPC64 PES 2018 PS3.
+4. **Cross-PS3 Real-Time Push & Deteksi Fase Match:** Mengirim push instan ke socket lawan saat pemain bergabung/siap, serta melacak transisi status room `WAITING` ↔ `SETENV` / `DATASYNC` dan pasangan `quickmatch_pairs`.
+5. **Single-File Error Tracker (`logs/error_tracker.log`):** Mencatat seluruh error PS3 (`UQOW*`), putus mendadak (`PS3_ABNORMAL_DISCON`), gagal buka port (`PORT_BIND_ERROR`), beserta 12 jejak paket RPC terakhir per IP.
+
+### C. Endpoint HTTP API Internal (`Port 5739`)
+* `GET /api/admin/overview` — Ringkasan penuh beranda dashboard (uptime, kesehatan 5 port, statistik, room aktif, 5 log terbaru).
+* `GET /api/admin/consoles` — Daftar konsol PS3 aktif di Gate `12000`, kamar Friendly Match, dan antrean Quick Match.
+* `GET /api/admin/logs?limit=30` — Daftar blok insiden terbaru hasil parsing `logs/error_tracker.log`.
+* `GET /api/admin/subscriptions` & `POST /api/admin/subscriptions` — Membaca serta mengelola Trial 12 Jam, paket berlangganan (`+7/30/90 Hari`, `VIP`), blacklist, & *kick* instan konsol aktif.
+* `POST /api/admin/power` — Endpoint lokal khusus `127.0.0.1` (dengan `secret_key`) untuk mematikan mesin server secara aman dari dashboard.
+* `GET /api/profile` & `POST /api/profile` — Membaca dan menambah/mengubah profil pemain di SQLite.
+* `GET /api/admin/status` & `GET /api/lobbies` — Endpoint status dasar & struktur lobi.
 
 ---
 
-## 4. Menjalankan Unit Test & Server (Ubuntu)
+## 4. Detail Front-End (`front-end/` — Operator Web Dashboard)
 
-### Jalankan Unit Test
+Dibangun menggunakan **Laravel 13**, **Livewire 4**, **Flux UI**, dan **Tailwind CSS v4** dengan antarmuka Bahasa Indonesia yang mudah dipahami operator non-teknis baik melalui monitor PC kasir maupun layar HP via Wi-Fi LAN.
+
+### A. Peta 5 Halaman Utama Dashboard
+1. **Beranda & Status Server (`/dashboard`):**
+   * Banner indikator besar **Server Siap Digunakan** (Hijau) atau **Server Mati / Tidak Terjangkau** (Merah) lengkap dengan tombol **Nyalakan Server**, **Restart Server**, dan **Matikan Server** (dilengkapi modal konfirmasi pengaman sesi aktif).
+   * Kartu **Primary DNS PS3** berukuran besar dengan tombol **Salin IP** sekali klik, 4 kartu statistik cepat, lampu kesehatan 5 layanan port inti, cuplikan room 1v1, dan peringatan terbaru.
+2. **Konsol PS3 & Room Lobi (`/lobbies`):**
+   * Kartu pertandingan *Friendly Match 1v1* (**Tuan Rumah vs Penantang**, status `Menunggu Lawan` / `Sedang Bertanding`, indikator kunci sandi), filter status room, tabel IP konsol PS3 aktif, dan panel antrean *Quick Match*.
+3. **Langganan & Billing ID PSN (`/subscriptions`):**
+   * Sistem **Trial Gratis 12 Jam Pertama** otomatis saat ID PSN baru login, *auto-kick* saat waktu habis + pesan kontak admin di layar TV PS3, tombol aktivasi cepat **`+30 Hari`** / paket `7–90 Hari` / `VIP`, tombol **`Blokir & Kick`**, serta saklar aturan *Strict Whitelist*.
+4. **Profil Pemain Rental (`/players`):**
+   * Pencarian instan nama pemain/ID bilik/klub, filter formasi (`4-3-3`, `4-4-2`, `4-2-3-1`, dll.), serta modal interaktif **Tambah & Ubah Profil**.
+5. **Pantauan Error & Diagnostik (`/logs`):**
+   * Menerjemahkan kode teknis (`CODE:UQOW108`, `PORT_BIND_ERROR`, `PS3_ABNORMAL_DISCON`) menjadi kotak **Cara Mengatasi untuk Operator**, dilengkapi detail log teknis lipat (*collapsible*) untuk teknisi dan **Kamus Cepat Kode Error PS3**.
+6. **Panduan Setup DNS PS3 (`/guide`):**
+   * Visualisasi **11 langkah pengaturan DNS manual di menu XMB PS3**, cara mengembalikan PS3 ke mode normal, dan tabel referensi port firewall.
+
+### B. Mode Data `mock` vs `live` & Ketahanan Sistem
+Diatur melalui `front-end/.env` dan dipusatkan di `app/Services/PesServerDataService.php` (lihat detail di `front-end/KONTRAK_API_BACKEND.md`):
+* **`PES_DASHBOARD_DATA_MODE=mock`:** Menampilkan data simulasi lengkap beserta tombol pengalih pratinjau UI (*Server Hidup / Server Mati*, *Ramai / Kosong*) untuk pengujian tampilan tanpa perlu menyalakan server Python.
+* **`PES_DASHBOARD_DATA_MODE=live`:** Mengaktifkan pembaruan otomatis **`wire:poll.3s`** langsung ke `http://127.0.0.1:5739`. Jika server Python sedang mati/crash, dashboard tetap berjalan normal tanpa *Error 500* dan otomatis membaca catatan kegagalan terakhir langsung dari file `../back-end/logs/error_tracker.log`.
+
+---
+
+## 5. Cara Menjalankan & Menguji Proyek
+
+### A. Menjalankan Core Server (`back-end/`)
 ```bash
+cd back-end
+
+# 1. Jalankan suite pengujian (14 unit & integration test)
 python3 -m unittest tests/verify_pes2018.py -v
-```
 
-### Jalankan Server
-Port `53` (DNS) dan `80`/`443` (HTTP/HTTPS) memerlukan hak akses root:
-```bash
+# 2. Jalankan server utama (membutuhkan root/sudo untuk UDP 53 & TCP 80)
 sudo python3 core/server.py
 ```
+*Opsi flag CLI tambahan:* `--no-port-80`, `--no-dns`, `--no-stun`, `--no-gate`, `--no-gateway`, `--iface <nama_iface>`.
 
-### Pantau Log Error & Paket Live
+### B. Menjalankan Web Dashboard (`front-end/`)
+Pastikan sudah terpasang **PHP 8.3+**, **Composer**, dan **Node.js**:
 ```bash
-tail -f logs/error_tracker.log
+cd front-end
+
+# 1. Instalasi awal (cukup sekali)
+composer install
+cp .env.example .env
+php artisan key:generate
+php artisan migrate --seed
+npm install && npm run build
+
+# 2. Jalankan server web dashboard di Port 8080
+php artisan serve --host=0.0.0.0 --port=8080
 ```
-Untuk melihat detail seluruh frame TCP 12000 yang sudah terdekripsi:
-```bash
-tail -f logs/gate_12000_packets.jsonl
-```
+*(Atau gunakan `composer run dev` saat mode pengembangan yang sudah dikonfigurasi berjalan otomatis di port `8080`).*
+
+* **Alamat Akses Browser:** `http://localhost:8080` (atau `http://<IP-LAN-SERVER>:8080` dari HP/PC lain di LAN)
+* **Akun Login Operator Default:**
+  * **Email:** `operator@g442.local`
+  * **Kata Sandi:** `password`
+* **Menjalankan Suite Pengujian Front-End (30 Test Pest):**
+  ```bash
+  php vendor/bin/pest
+  ```
