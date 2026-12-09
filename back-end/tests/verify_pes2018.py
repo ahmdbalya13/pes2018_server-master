@@ -614,7 +614,6 @@ class TestPES2018Server(unittest.TestCase):
                 out_rpc = res
         self.assertEqual(out_rpc, huge_rpc)
 
-<<<<<<< HEAD:back-end/tests/verify_pes2018.py
     def test_dashboard_admin_overview_consoles_and_logs_endpoints(self):
         import http.client
         import tempfile
@@ -678,7 +677,7 @@ class TestPES2018Server(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
-=======
+
     def test_quick_match_end_to_end_and_isolation_from_friendly_match(self):
         import tempfile
         from core.gate_server import PES2018GateServer
@@ -794,7 +793,103 @@ class TestPES2018Server(unittest.TestCase):
             # Cleanup via CMD_CANCEL_MATCHING leaves both players free for next match or Friendly Match
             gate.dispatcher.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 306}, client_ip='192.168.1.106')
             self.assertEqual(gate.dispatcher.quickmatch_pairs, {})
->>>>>>> main:tests/verify_pes2018.py
+
+    def test_psn_12h_trial_expiry_autokick_and_subscription_grant(self):
+        from datetime import datetime, timedelta
+        import http.client
+        import tempfile
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import create_server
+
+        def http_json(port_num: int, method: str, path_str: str, payload: dict = None) -> dict:
+            conn = http.client.HTTPConnection('127.0.0.1', port_num, timeout=3)
+            try:
+                body = json.dumps(payload).encode('utf-8') if payload is not None else None
+                headers = {'Content-Type': 'application/json'} if body is not None else {}
+                conn.request(method, path_str, body=body, headers=headers)
+                resp = conn.getresponse()
+                self.assertEqual(resp.status, 200)
+                return json.loads(resp.read().decode('utf-8'))
+            finally:
+                conn.close()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = os.path.join(tmpdir, 'pes_sub_test.db')
+            srv, state = create_server(host='127.0.0.1', port=0, db_path=db_file, log_dir=tmpdir)
+            port = srv.server_port
+            disp = PES2018NCLDispatcher(
+                lan_ip='127.0.0.1',
+                gate_port=12000,
+                http_port=port,
+                profiles=state.profiles,
+                lobbies=state.lobbies,
+                matches=state.matches,
+                subscriptions=state.subscriptions,
+            )
+            state.ncl_dispatcher = disp
+
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                # 1. First-time login automatically grants 12-hour free trial
+                r_login = disp.handle_rpc(
+                    {'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'trial_gamer01'},
+                    client_ip='192.168.1.51',
+                )
+                self.assertEqual(r_login['result'], 'NOERR')
+                sub = state.subscriptions.get_subscription('trial_gamer01')
+                self.assertIsNotNone(sub)
+                self.assertEqual(sub['effective_status'], 'trial')
+                self.assertTrue(sub['allowed'])
+
+                # 2. Simulate 12-hour trial expiration -> urgent TV announcement + auto-kick on heartbeat
+                past_iso = (datetime.now() - timedelta(minutes=15)).isoformat(timespec='seconds')
+                with state.subscriptions._connect() as conn:
+                    conn.execute(
+                        "UPDATE psn_subscriptions SET expires_at = ? WHERE psn_key = ?",
+                        (past_iso, 'trial_gamer01'),
+                    )
+                    conn.commit()
+
+                r_ann = disp.handle_rpc({'msgid': 'CMD_GET_URGENT_ANNOUNCEMENT', 'rqid': 2}, client_ip='192.168.1.51')
+                self.assertEqual(r_ann['is_announcement'], 'YES')
+                self.assertIn('trial_gamer01', r_ann['announcement_data']['body'])
+
+                r_hb = disp.handle_rpc({'msgid': 'CMD_SEND_HEARTBEAT', 'rqid': 3}, client_ip='192.168.1.51')
+                self.assertEqual(r_hb['result'], 'ERR_AUTH')
+                self.assertTrue(r_hb.get('_force_disconnect'))
+
+                # 3. Admin grants +30 days via HTTP API -> player can immediately log back in & create room
+                res_grant = http_json(port, 'POST', '/api/admin/subscriptions', {
+                    'action': 'grant',
+                    'psn_id': 'trial_gamer01',
+                    'duration_days': 30,
+                    'notes': 'Member Bulanan WA',
+                })
+                self.assertEqual(res_grant['status'], 'granted')
+                self.assertEqual(res_grant['subscription']['effective_status'], 'active')
+
+                r_relogin = disp.handle_rpc(
+                    {'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 4, 'name': 'trial_gamer01'},
+                    client_ip='192.168.1.51',
+                )
+                self.assertEqual(r_relogin['result'], 'NOERR')
+                r_room = disp.handle_rpc({'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 5, 'name': 'VIP Room'}, client_ip='192.168.1.51')
+                self.assertEqual(r_room['result'], 'NOERR')
+                self.assertEqual(len(disp.rooms), 1)
+
+                # 4. Admin blocks & kicks -> room is immediately evicted and login denied
+                res_blk = http_json(port, 'POST', '/api/admin/subscriptions', {
+                    'action': 'block',
+                    'psn_id': 'trial_gamer01',
+                })
+                self.assertEqual(res_blk['status'], 'blocked')
+                self.assertEqual(len(disp.rooms), 0)
+                r_denied = disp.handle_rpc({'msgid': 'CMD_SEND_HEARTBEAT', 'rqid': 6}, client_ip='192.168.1.51')
+                self.assertEqual(r_denied['result'], 'ERR_AUTH')
+            finally:
+                srv.shutdown()
+                srv.server_close()
 
 
 if __name__ == '__main__':

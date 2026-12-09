@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Livewire\ErrorDiagnostics;
 use App\Livewire\LobbiesMonitor;
 use App\Livewire\PlayerProfiles;
+use App\Livewire\PsnSubscriptions;
 use App\Livewire\ServerOverview;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -19,7 +20,7 @@ class DashboardTest extends TestCase
 
     public function test_guests_are_redirected_to_the_login_page(): void
     {
-        foreach (['dashboard', 'lobbies', 'players', 'logs', 'guide'] as $routeName) {
+        foreach (['dashboard', 'lobbies', 'subscriptions', 'players', 'logs', 'guide'] as $routeName) {
             $response = $this->get(route($routeName));
             $response->assertRedirect(route('login'));
         }
@@ -30,7 +31,7 @@ class DashboardTest extends TestCase
         $user = User::factory()->create();
         $this->actingAs($user);
 
-        foreach (['dashboard', 'lobbies', 'players', 'logs', 'guide'] as $routeName) {
+        foreach (['dashboard', 'lobbies', 'subscriptions', 'players', 'logs', 'guide'] as $routeName) {
             $response = $this->get(route($routeName));
             $response->assertOk();
         }
@@ -243,5 +244,31 @@ class DashboardTest extends TestCase
         } finally {
             @unlink($tmpLog);
         }
+    }
+
+    public function test_psn_subscriptions_manages_trial_extension_blocking_and_settings(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+
+        Livewire::test(PsnSubscriptions::class)
+            ->assertSee('linggar_gaming')
+            ->assertSee('budi_pes2018')
+            ->call('quickExtend30Days', 'budi_pes2018')
+            ->assertHasNoErrors()
+            ->call('blockAndKick', 'pendatang_baru99')
+            ->assertHasNoErrors()
+            ->call('openCreateModal')
+            ->set('formPsnId', 'member_baru77')
+            ->set('formPlanPreset', '30d')
+            ->set('formNotes', 'WA 0812-0000-7777')
+            ->call('submitGrantModal')
+            ->assertHasNoErrors()
+            ->assertSee('member_baru77')
+            ->call('toggleSettingsPanel')
+            ->set('trialHours', 12)
+            ->set('adminContact', 'Hubungi WA Admin 0812-9999-8888 untuk langganan.')
+            ->call('saveSettings')
+            ->assertHasNoErrors();
     }
 }

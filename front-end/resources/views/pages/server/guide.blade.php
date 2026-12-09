@@ -9,7 +9,7 @@
         ['step' => 4, 'title' => 'Gunakan Kabel LAN (Disarankan)', 'detail' => 'Pilih Wired Connection agar tanding 1v1 bebas patah-patah (atau Wireless jika memakai Wi-Fi).'],
         ['step' => 5, 'title' => 'IP Address Setting: Automatic', 'detail' => 'Pilih Automatic (kecuali jaringan rental Anda memang memakai IP statis per bilik).'],
         ['step' => 6, 'title' => 'DHCP Host Name: Do Not Set', 'detail' => 'Pilih Do Not Set lalu lanjut ke kanan.'],
-        ['step' => 7, 'title' => 'DNS Setting: Manual (PENTING!)', 'detail' => "Pilih Manual. Isi Primary DNS dengan {$lanIp} dan Secondary DNS dengan 0.0.0.0."],
+        ['step' => 7, 'title' => 'DNS Setting: Manual (PENTING!)', 'detail' => "Pilih Manual. Isi Primary DNS dengan {$lanIp} dan Secondary DNS dengan 192.168.1.10"],
         ['step' => 8, 'title' => 'MTU: Automatic', 'detail' => 'Pilih Automatic.'],
         ['step' => 9, 'title' => 'Proxy Server: Do Not Use', 'detail' => 'Pilih Do Not Use.'],
         ['step' => 10, 'title' => 'UPnP: Enable', 'detail' => 'Pilih Enable untuk memperlancar komunikasi P2P antar-PS3.'],

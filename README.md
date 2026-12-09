@@ -28,7 +28,8 @@ pes2018_server-master/
 │   ├── game/
 │   │   ├── lobby_manager.py                    # State lobby Friendly Match / Quick Match
 │   │   ├── match_manager.py                    # State pertandingan & koordinasi match
-│   │   └── profile_store.py                    # Penyimpanan profil pemain SQLite (mode WAL, bebas kredensial PSN)
+│   │   ├── profile_store.py                    # Penyimpanan profil pemain SQLite (mode WAL, bebas kredensial PSN)
+│   │   └── subscription_store.py               # Sistem Trial 12 Jam, langganan ID PSN, & blacklist SQLite
 │   ├── network/
 │   │   ├── ncl_codec.py                        # Codec Konami NCL (XOR, MD5, Blowfish-ECB, zlib, COMPOUND, MsgPack)
 │   │   ├── dns_server.py                       # DNS server UDP 53 untuk redirect domain Konami ke IP LAN
@@ -52,6 +53,7 @@ pes2018_server-master/
 │   │   ├── Livewire/
 │   │   │   ├── ServerOverview.php              # Komponen halaman Beranda & Status Server (/dashboard)
 │   │   │   ├── LobbiesMonitor.php              # Komponen halaman Konsol PS3 & Room Lobi (/lobbies)
+│   │   │   ├── PsnSubscriptions.php            # Komponen halaman Langganan & Billing ID PSN (/subscriptions)
 │   │   │   ├── PlayerProfiles.php              # Komponen halaman Profil Pemain Rental (/players)
 │   │   │   └── ErrorDiagnostics.php            # Komponen halaman Pantauan Error & Diagnostik (/logs)
 │   │   └── Services/
@@ -126,6 +128,7 @@ pes2018_server-master/
 * `GET /api/admin/overview` — Ringkasan penuh beranda dashboard (uptime, kesehatan 5 port, statistik, room aktif, 5 log terbaru).
 * `GET /api/admin/consoles` — Daftar konsol PS3 aktif di Gate `12000`, kamar Friendly Match, dan antrean Quick Match.
 * `GET /api/admin/logs?limit=30` — Daftar blok insiden terbaru hasil parsing `logs/error_tracker.log`.
+* `GET /api/admin/subscriptions` & `POST /api/admin/subscriptions` — Membaca serta mengelola Trial 12 Jam, paket berlangganan (`+7/30/90 Hari`, `VIP`), blacklist, & *kick* instan konsol aktif.
 * `GET /api/profile` & `POST /api/profile` — Membaca dan menambah/mengubah profil pemain di SQLite.
 * `GET /api/admin/status` & `GET /api/lobbies` — Endpoint status dasar & struktur lobi.
 
@@ -141,11 +144,13 @@ Dibangun menggunakan **Laravel 13**, **Livewire 4**, **Flux UI**, dan **Tailwind
    * Kartu **Primary DNS PS3** berukuran besar dengan tombol **Salin IP** sekali klik, 4 kartu statistik cepat, lampu kesehatan 5 layanan port inti, cuplikan room 1v1, dan peringatan terbaru.
 2. **Konsol PS3 & Room Lobi (`/lobbies`):**
    * Kartu pertandingan *Friendly Match 1v1* (**Tuan Rumah vs Penantang**, status `Menunggu Lawan` / `Sedang Bertanding`, indikator kunci sandi), filter status room, tabel IP konsol PS3 aktif, dan panel antrean *Quick Match*.
-3. **Profil Pemain Rental (`/players`):**
+3. **Langganan & Billing ID PSN (`/subscriptions`):**
+   * Sistem **Trial Gratis 12 Jam Pertama** otomatis saat ID PSN baru login, *auto-kick* saat waktu habis + pesan kontak admin di layar TV PS3, tombol aktivasi cepat **`+30 Hari`** / paket `7–90 Hari` / `VIP`, tombol **`Blokir & Kick`**, serta saklar aturan *Strict Whitelist*.
+4. **Profil Pemain Rental (`/players`):**
    * Pencarian instan nama pemain/ID bilik/klub, filter formasi (`4-3-3`, `4-4-2`, `4-2-3-1`, dll.), serta modal interaktif **Tambah & Ubah Profil**.
-4. **Pantauan Error & Diagnostik (`/logs`):**
+5. **Pantauan Error & Diagnostik (`/logs`):**
    * Menerjemahkan kode teknis (`CODE:UQOW108`, `PORT_BIND_ERROR`, `PS3_ABNORMAL_DISCON`) menjadi kotak **Cara Mengatasi untuk Operator**, dilengkapi detail log teknis lipat (*collapsible*) untuk teknisi dan **Kamus Cepat Kode Error PS3**.
-5. **Panduan Setup DNS PS3 (`/guide`):**
+6. **Panduan Setup DNS PS3 (`/guide`):**
    * Visualisasi **11 langkah pengaturan DNS manual di menu XMB PS3**, cara mengembalikan PS3 ke mode normal, dan tabel referensi port firewall.
 
 ### B. Mode Data `mock` vs `live` & Ketahanan Sistem

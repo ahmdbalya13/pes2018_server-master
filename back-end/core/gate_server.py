@@ -63,6 +63,7 @@ class PES2018GateServer:
             profiles=getattr(state, 'profiles', None),
             lobbies=getattr(state, 'lobbies', None),
             matches=getattr(state, 'matches', None),
+            subscriptions=getattr(state, 'subscriptions', None),
         )
         if state is not None:
             state.ncl_dispatcher = self.dispatcher
@@ -110,6 +111,29 @@ class PES2018GateServer:
             cur = self.active_clients.get(client_ip)
             if cur is not None and cur[0] is client_sock:
                 del self.active_clients[client_ip]
+
+    def kick_ip(self, target_ip: str) -> bool:
+        """Force-close active TCP 12000 socket for a kicked/blocked PS3 IP and clean up its session."""
+        if not target_ip:
+            return False
+        entry = None
+        with self.clients_lock:
+            entry = self.active_clients.pop(target_ip, None)
+        if self.dispatcher is not None:
+            self.dispatcher.evict_player_session(target_ip)
+        if entry is not None:
+            sock, _lock = entry
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+            print(f"[GATE:{self.port}] Kicked active PS3 connection for {target_ip}")
+            return True
+        return False
 
     def _send_push_frame(
         self,
@@ -302,9 +326,19 @@ class PES2018GateServer:
                 caller_lock=send_lock,
                 seq=seq,
             )
-            if is_disconnect:
+            force_kick = bool(resp_map.get('_force_disconnect'))
+            if force_kick:
+                kick_reason = resp_map.get('_kick_reason', 'subscription_expired')
+                print(f"[GATE:{self.port}] [SUBSCRIPTION_KICK] Disconnecting {client_ip} -> {kick_reason}")
+                self.error_tracker.log_error(
+                    category='SUBSCRIPTION_KICK',
+                    client_ip=client_ip,
+                    message=f"PS3 kicked due to expired/blocked PSN access: {kick_reason}",
+                    include_context=False,
+                )
+            if is_disconnect or force_kick:
                 self._unregister_active_client(client_ip, client_sock)
-            return is_disconnect
+            return is_disconnect or force_kick
         return False
 
     def handle_client(self, client_sock: socket.socket, addr):
@@ -410,7 +444,8 @@ class PES2018GateServer:
     def _build_rpc_response_with_map(self, ncl_info: dict, client_ip: str = '127.0.0.1'):
         rpc = ncl_info['msgpack']
         resp_map = self.dispatcher.handle_rpc(rpc, client_ip=client_ip)
-        wire_bytes = self.ncl.encode_rpc_frame(resp_map, seq=int(ncl_info.get('seq', 1)))
+        wire_map = {k: v for k, v in resp_map.items() if not str(k).startswith('_')}
+        wire_bytes = self.ncl.encode_rpc_frame(wire_map, seq=int(ncl_info.get('seq', 1)))
         return resp_map, wire_bytes
 
     def _build_rpc_response(self, ncl_info: dict, client_ip: str = '127.0.0.1') -> bytes:

@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
+from game.subscription_store import SubscriptionStore
 
 
 def _to_int(value: Any, default: int = 0) -> int:
@@ -160,6 +161,7 @@ class PES2018NCLDispatcher:
         profiles: Optional[PlayerProfileStore] = None,
         lobbies: Optional[LobbyManager] = None,
         matches: Optional[MatchManager] = None,
+        subscriptions: Optional[SubscriptionStore] = None,
     ):
         self.lan_ip = lan_ip
         self.gate_port = int(gate_port)
@@ -167,6 +169,7 @@ class PES2018NCLDispatcher:
         self.profiles = profiles or PlayerProfileStore()
         self.lobbies = lobbies or LobbyManager()
         self.matches = matches or MatchManager()
+        self.subscriptions = subscriptions or SubscriptionStore(db_path=self.profiles.db_path)
         self.lock = threading.Lock()
 
         # Pre-seed Friendly Match lobbies for G442 Playstation if none exist yet
@@ -210,6 +213,36 @@ class PES2018NCLDispatcher:
             for mpid in pair.get('pids', []):
                 if mpid != pid and self.quickmatch_pairs.get(mpid) is pair:
                     self.quickmatch_pairs.pop(mpid, None)
+
+    def evict_player_session(self, client_ip: str) -> None:
+        """Cleanly remove a kicked/expired PS3 client from active rooms and Quick Match queues."""
+        with self.lock:
+            pid = self.ip_to_pid.get(client_ip)
+            if not pid:
+                return
+            self._cleanup_quickmatch_unlocked(pid, unpair_opponent=True)
+            pinfo = self.pid_info.get(pid)
+            if not pinfo:
+                return
+            rid = int(pinfo.get('room_id') or 0)
+            if rid in self.rooms:
+                rm = self.rooms[rid]
+                if pid in rm['players']:
+                    rm['players'].remove(pid)
+                rm.get('entry_map', {}).pop(pid, None)
+                if not rm['players']:
+                    del_item = self._build_roomlist_item(rm)
+                    del self.rooms[rid]
+                    self._push_roomlist_watch_unlocked('DEL', del_item, exclude_ips=(client_ip,))
+                else:
+                    if rm['owner_pid'] == pid:
+                        rm['owner_pid'] = rm['players'][0]
+                        new_owner = self.pid_info.get(rm['owner_pid'], pinfo)
+                        rm['owner_name'] = new_owner['name']
+                    rm['status'] = 'WAITING'
+                    self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(rm), exclude_ips=(client_ip,))
+            pinfo['room_id'] = 0
+            pinfo['watching_roomlist'] = False
 
     def _build_quickmatch_found_payload(
         self,
@@ -470,6 +503,29 @@ class PES2018NCLDispatcher:
         # so it must never switch the caller's identity.
         player = self._get_or_assign_player(client_ip, hint_name=hint_name)
 
+        # Enforce 12-hour free trial / paid subscription & auto-kick on session and heartbeat commands
+        enforced_cmds = (
+            'CMD_SET_CURRENTPLAYER',
+            'CMD_CREATE_ROOM',
+            'CMD_CREATEJOIN_ROOM',
+            'CMD_JOIN_ROOM_NTL',
+            'CMD_START_MATCHING',
+            'CMD_SEND_HEARTBEAT',
+            'CMD_SEND_ALIVE',
+        )
+        if hint_name or msgid in enforced_cmds:
+            sub_access = self.subscriptions.check_or_start_access(player.get('name'), client_ip=client_ip)
+            if msgid in enforced_cmds and not sub_access['allowed']:
+                self.evict_player_session(client_ip)
+                return {
+                    'msgid': msgid,
+                    'rqid': rqid,
+                    'client': str(rpc.get('client') or 'NETCLIENT'),
+                    'result': 'ERR_AUTH',
+                    '_force_disconnect': True,
+                    '_kick_reason': f"{sub_access['psn_id']} ({sub_access['effective_status']})",
+                }
+
         # ------------------------------------------------------------------
         # 1. GATE & BOOTSTRAP COMMANDS
         # ------------------------------------------------------------------
@@ -654,7 +710,23 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_GET_URGENT_ANNOUNCEMENT':
-            # Verified @ va=0x015a0b4c
+            # Verified @ va=0x015a0b4c — show in-game TV notification if PSN subscription/trial expired
+            sub_access = self.subscriptions.check_or_start_access(player.get('name'), client_ip=client_ip)
+            if not sub_access['allowed']:
+                return {
+                    'msgid': 'CMD_GET_URGENT_ANNOUNCEMENT',
+                    'rqid': rqid,
+                    'result': 'NOERR',
+                    'is_announcement': 'YES',
+                    'announcement_data': {
+                        'online_mode': 'ALL',
+                        'announcement_type': 'URGENT',
+                        'announcement_id': 1,
+                        'read_check': 'NO',
+                        'title': 'Masa Aktif Server Habis',
+                        'body': f"ID PSN: {sub_access['psn_id']} ({sub_access['remaining_label']}). {sub_access['admin_contact']}",
+                    },
+                }
             return {
                 'msgid': 'CMD_GET_URGENT_ANNOUNCEMENT',
                 'rqid': rqid,
@@ -699,11 +771,12 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_GET_KONAMIID_FUNCTIONAL_BLOCKADE':
+            sub_access = self.subscriptions.check_or_start_access(player.get('name'), client_ip=client_ip)
             return {
                 'msgid': 'CMD_GET_KONAMIID_FUNCTIONAL_BLOCKADE',
                 'rqid': rqid,
                 'result': 'NOERR',
-                'is_blocked': 'NO',
+                'is_blocked': 'NO' if sub_access['allowed'] else 'YES',
             }
 
         if msgid == 'CMD_GET_PLAYERLIST':

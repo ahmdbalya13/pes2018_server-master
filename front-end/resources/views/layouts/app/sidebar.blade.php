@@ -33,6 +33,10 @@
                         {{ __('Konsol PS3 & Room') }}
                     </flux:sidebar.item>
 
+                    <flux:sidebar.item icon="ticket" :href="route('subscriptions')" :current="request()->routeIs('subscriptions')" wire:navigate>
+                        {{ __('Langganan & Billing') }}
+                    </flux:sidebar.item>
+
                     <flux:sidebar.item icon="users" :href="route('players')" :current="request()->routeIs('players')" wire:navigate>
                         {{ __('Profil Pemain Rental') }}
                     </flux:sidebar.item>

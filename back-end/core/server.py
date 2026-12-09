@@ -21,6 +21,7 @@ from core.gate_server import PES2018GateServer
 from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
+from game.subscription_store import SubscriptionStore
 from network.dns_server import LocalDNS, SimpleDNSServer
 from network.stun_server import STUNServer
 
@@ -39,6 +40,7 @@ logger = logging.getLogger('PES2018_SERVER')
 class PES2018ServerState:
     def __init__(self, db_path=None, log_dir='logs'):
         self.profiles = PlayerProfileStore(db_path=db_path)
+        self.subscriptions = SubscriptionStore(db_path=db_path)
         self.lobbies = LobbyManager()
         self.matches = MatchManager()
         self.lan_ip = DNS_CONFIG.get('target_ip') or get_local_lan_ip()
@@ -139,6 +141,8 @@ class PES2018ServerState:
                 for addr in self.gate_server.active_clients.keys():
                     if isinstance(addr, tuple) and addr:
                         active_ips.add(str(addr[0]))
+                    elif addr:
+                        active_ips.add(str(addr))
 
         disp = self.ncl_dispatcher
         if disp is not None:
@@ -278,10 +282,54 @@ class PES2018ServerState:
                 'waiting_rooms': waiting_rooms,
                 'active_matches': active_matches,
                 'saved_profiles': self.profiles.count_profiles(),
+                'subscription_summary': self.subscriptions.get_summary(),
             },
             'active_rooms': rooms[:5],
             'recent_logs': self.error_tracker.read_recent_entries(limit=5),
         }
+
+    def build_admin_subscriptions_payload(self) -> dict:
+        """Build PSN Online ID billing/trial/subscription overview enriched with live online state."""
+        live = self.build_admin_consoles_payload()
+        online_names = {str(c.get('name') or '').strip().lower() for c in live['consoles']}
+        online_ips = {str(c.get('ip') or '').strip() for c in live['consoles'] if c.get('ip')}
+
+        items = self.subscriptions.list_subscriptions()
+        for item in items:
+            pkey = str(item.get('psn_key') or '').lower()
+            lip = str(item.get('last_ip') or '').strip()
+            item['is_online_now'] = (pkey in online_names) or (bool(lip) and lip in online_ips and len(online_names) > 0)
+
+        return {
+            'settings': self.subscriptions.get_settings(),
+            'summary': self.subscriptions.get_summary(),
+            'subscriptions': items,
+        }
+
+    def kick_psn_or_ip(self, psn_id: str = '', fallback_ip: str = '') -> bool:
+        """Immediately disconnect an active PS3 matching psn_id or IP from Gate TCP 12000."""
+        target_ips = set()
+        if fallback_ip:
+            target_ips.add(str(fallback_ip).strip())
+
+        clean_key = (psn_id or '').strip().lower()
+        if clean_key and self.ncl_dispatcher is not None:
+            with self.ncl_dispatcher.lock:
+                for info in self.ncl_dispatcher.pid_info.values():
+                    if str(info.get('name') or '').strip().lower() == clean_key and info.get('ip'):
+                        target_ips.add(str(info['ip']))
+
+        kicked = False
+        for ip in target_ips:
+            if not ip:
+                continue
+            if self.gate_server is not None:
+                if self.gate_server.kick_ip(ip):
+                    kicked = True
+            elif self.ncl_dispatcher is not None:
+                self.ncl_dispatcher.evict_player_session(ip)
+                kicked = True
+        return kicked
 
 
 def make_handler(state: PES2018ServerState):
@@ -397,6 +445,8 @@ def make_handler(state: PES2018ServerState):
 
             if msgid == 'CMD_SEND_AUTHORIZATION_CODE':
                 online_id = str(params.get('onlineid_data', '')).strip() or None
+                if online_id:
+                    state.subscriptions.check_or_start_access(online_id, client_ip=client_ip)
                 dispatcher = getattr(state, 'ncl_dispatcher', None)
                 if dispatcher is not None:
                     player = dispatcher._get_or_assign_player(client_ip, hint_name=online_id)
@@ -464,8 +514,10 @@ def make_handler(state: PES2018ServerState):
                         status=200,
                     )
                 else:
+                    sub_cfg = state.subscriptions.get_settings()
+                    extra_notice = f"\r\n{sub_cfg['admin_contact']}\r\n" if sub_cfg.get('billing_enabled') else ""
                     self._send_text(
-                        "G442 Playstation - Server Lokal PES 2018 (PS3) siap digunakan.\r\n",
+                        f"G442 Playstation - Server Lokal PES 2018 (PS3) siap digunakan.{extra_notice}\r\n",
                         status=200,
                     )
                 return
@@ -498,6 +550,10 @@ def make_handler(state: PES2018ServerState):
 
             if path == '/api/admin/consoles':
                 self._send_json(state.build_admin_consoles_payload())
+                return
+
+            if path == '/api/admin/subscriptions':
+                self._send_json(state.build_admin_subscriptions_payload())
                 return
 
             if path == '/api/admin/logs':
@@ -641,6 +697,55 @@ def make_handler(state: PES2018ServerState):
                     lineup=data.get('lineup', {}),
                 )
                 self._send_json({'status': 'saved', 'profile': prof})
+                return
+
+            if path == '/api/admin/subscriptions':
+                action = str(data.get('action') or '').strip().lower()
+                if action == 'update_settings':
+                    updated_cfg = state.subscriptions.update_settings(
+                        billing_enabled=bool(data['billing_enabled']) if 'billing_enabled' in data else None,
+                        auto_trial_enabled=bool(data['auto_trial_enabled']) if 'auto_trial_enabled' in data else None,
+                        trial_hours=int(data['trial_hours']) if 'trial_hours' in data else None,
+                        admin_contact=str(data['admin_contact']) if 'admin_contact' in data else None,
+                    )
+                    self._send_json({'status': 'updated', 'settings': updated_cfg})
+                    return
+
+                psn_id = str(data.get('psn_id') or '').strip()
+                if not psn_id:
+                    self._send_json({'error': 'psn_id is required'}, status=400)
+                    return
+
+                if action == 'grant':
+                    rec = state.subscriptions.grant_access(
+                        psn_id=psn_id,
+                        duration_days=int(data.get('duration_days') or 0),
+                        duration_hours=int(data.get('duration_hours') or 0),
+                        unlimited=bool(data.get('unlimited', False)),
+                        plan_label=data.get('plan_label'),
+                        notes=data.get('notes'),
+                    )
+                    self._send_json({'status': 'granted', 'subscription': rec})
+                    return
+
+                if action == 'block':
+                    rec = state.subscriptions.block_access(psn_id=psn_id, notes=data.get('notes'))
+                    kicked = state.kick_psn_or_ip(psn_id=psn_id, fallback_ip=rec.get('last_ip', ''))
+                    self._send_json({'status': 'blocked', 'kicked': kicked, 'subscription': rec})
+                    return
+
+                if action == 'kick':
+                    existing = state.subscriptions.get_subscription(psn_id) or {}
+                    kicked = state.kick_psn_or_ip(psn_id=psn_id, fallback_ip=str(data.get('ip') or existing.get('last_ip') or ''))
+                    self._send_json({'status': 'kicked', 'kicked': kicked})
+                    return
+
+                if action == 'delete':
+                    deleted = state.subscriptions.delete_subscription(psn_id)
+                    self._send_json({'status': 'deleted', 'deleted': deleted})
+                    return
+
+                self._send_json({'error': f"Unsupported action '{action}'"}, status=400)
                 return
 
             client_ip = self.client_address[0] if self.client_address else 'unknown'

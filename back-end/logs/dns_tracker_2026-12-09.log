@@ -1,0 +1,3 @@
+2026-12-09 08:54:03,264 - INFO - DNS intercepted: 192.168.1.101 -> pes18-ps3.konamionline.com (A)
+2026-12-09 08:54:03,264 - INFO - DNS intercepted: 192.168.1.101 -> ntleu.service.konami.net (A)
+2026-12-09 08:54:03,265 - INFO - DNS intercepted: 192.168.1.101 -> pes18-ps3-gate.cs.konami.net (A)

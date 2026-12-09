@@ -1022,4 +1022,300 @@ class PesServerDataService
             ],
         ];
     }
+
+    /**
+     * Ambil pengaturan sistem billing, ringkasan, dan daftar ID PSN (Trial 12 Jam / Langganan / Blacklist).
+     *
+     * @return array{
+     *     isServerOnline: bool,
+     *     settings: array<string, mixed>,
+     *     summary: array<string, int>,
+     *     subscriptions: array<int, array<string, mixed>>
+     * }
+     */
+    public function getSubscriptionsData(): array
+    {
+        if (! $this->isLiveMode()) {
+            return $this->buildMockSubscriptionsData();
+        }
+
+        try {
+            $response = Http::timeout(2)
+                ->acceptJson()
+                ->get($this->apiUrl('/api/admin/subscriptions'));
+
+            if (! $response->successful()) {
+                return $this->readFallbackSubscriptionsFromSqlite();
+            }
+
+            $data = $response->json() ?? [];
+            $settings = (array) ($data['settings'] ?? []);
+            $summary = (array) ($data['summary'] ?? []);
+            $rows = (array) ($data['subscriptions'] ?? []);
+
+            return [
+                'isServerOnline' => true,
+                'settings' => [
+                    'billing_enabled' => (bool) ($settings['billing_enabled'] ?? true),
+                    'auto_trial_enabled' => (bool) ($settings['auto_trial_enabled'] ?? true),
+                    'trial_hours' => (int) ($settings['trial_hours'] ?? 12),
+                    'admin_contact' => (string) ($settings['admin_contact'] ?? 'Hubungi Admin Server untuk aktivasi ID PSN Anda.'),
+                ],
+                'summary' => [
+                    'total' => (int) ($summary['total'] ?? count($rows)),
+                    'active' => (int) ($summary['active'] ?? 0),
+                    'trial' => (int) ($summary['trial'] ?? 0),
+                    'expired' => (int) ($summary['expired'] ?? 0),
+                    'blocked' => (int) ($summary['blocked'] ?? 0),
+                ],
+                'subscriptions' => array_values(array_map(
+                    fn (array $row): array => $this->mapSubscriptionRow($row),
+                    $rows
+                )),
+            ];
+        } catch (Throwable) {
+            return $this->readFallbackSubscriptionsFromSqlite();
+        }
+    }
+
+    /**
+     * Kirim aksi kelola langganan ID PSN (`grant`, `block`, `kick`, `delete`, `update_settings`) ke server Python.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array{ok: bool, message: string, data: array<string, mixed>}
+     */
+    public function manageSubscription(array $payload): array
+    {
+        $action = (string) ($payload['action'] ?? '');
+        $psnId = trim((string) ($payload['psn_id'] ?? ''));
+
+        if (! $this->isLiveMode()) {
+            return [
+                'ok' => true,
+                'message' => $action === 'update_settings'
+                    ? 'Pengaturan billing berhasil disimpan (Mode Simulasi).'
+                    : "Aksi '{$action}' untuk ID PSN '{$psnId}' berhasil diterapkan (Mode Simulasi).",
+                'data' => $payload,
+            ];
+        }
+
+        try {
+            $response = Http::timeout(3)
+                ->acceptJson()
+                ->post($this->apiUrl('/api/admin/subscriptions'), $payload);
+
+            if (! $response->successful()) {
+                $err = (string) ($response->json('error') ?? 'Gagal memproses permintaan di server Python.');
+
+                return [
+                    'ok' => false,
+                    'message' => $err,
+                    'data' => [],
+                ];
+            }
+
+            $json = $response->json() ?? [];
+            $kicked = (bool) ($json['kicked'] ?? false);
+
+            $msg = match ($action) {
+                'grant' => "Langganan ID PSN '{$psnId}' berhasil diaktifkan/diperpanjang.",
+                'block' => $kicked
+                    ? "ID PSN '{$psnId}' diblokir dan langsung di-kick dari sesi aktif!"
+                    : "ID PSN '{$psnId}' berhasil dimasukkan ke daftar blokir.",
+                'kick' => $kicked
+                    ? "Konsol dengan ID PSN '{$psnId}' berhasil diputus dari server."
+                    : "ID PSN '{$psnId}' sedang tidak memiliki koneksi TCP aktif.",
+                'delete' => "Data ID PSN '{$psnId}' dihapus dari daftar.",
+                'update_settings' => 'Pengaturan sistem billing & trial berhasil diperbarui.',
+                default => 'Perubahan berhasil disimpan.',
+            };
+
+            return [
+                'ok' => true,
+                'message' => $msg,
+                'data' => $json,
+            ];
+        } catch (Throwable) {
+            return [
+                'ok' => false,
+                'message' => 'Tidak dapat menghubungi server Python (Port 5739 sedang offline). Nyalakan server utama untuk mengubah akses.',
+                'data' => [],
+            ];
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     * @return array<string, mixed>
+     */
+    protected function mapSubscriptionRow(array $row): array
+    {
+        $expiresRaw = $row['expires_at'] ?? null;
+
+        return [
+            'psn_id' => (string) ($row['psn_id'] ?? ''),
+            'effective_status' => (string) ($row['effective_status'] ?? 'trial'),
+            'plan_label' => (string) ($row['plan_label'] ?? 'Trial 12 Jam'),
+            'remaining_label' => (string) ($row['remaining_label'] ?? '-'),
+            'last_ip' => (string) (($row['last_ip'] ?? '') !== '' ? $row['last_ip'] : '-'),
+            'first_seen_at' => $this->formatTimestamp((string) ($row['first_seen_at'] ?? '')),
+            'expires_at_formatted' => $expiresRaw ? $this->formatTimestamp((string) $expiresRaw) : 'Tanpa Batas (VIP)',
+            'notes' => (string) ($row['notes'] ?? ''),
+            'is_online_now' => (bool) ($row['is_online_now'] ?? false),
+        ];
+    }
+
+    /**
+     * @return array{
+     *     isServerOnline: bool,
+     *     settings: array<string, mixed>,
+     *     summary: array<string, int>,
+     *     subscriptions: array<int, array<string, mixed>>
+     * }
+     */
+    protected function readFallbackSubscriptionsFromSqlite(): array
+    {
+        $default = [
+            'isServerOnline' => false,
+            'settings' => [
+                'billing_enabled' => true,
+                'auto_trial_enabled' => true,
+                'trial_hours' => 12,
+                'admin_contact' => 'Hubungi Admin Server untuk aktivasi/perpanjangan langganan ID PSN Anda.',
+            ],
+            'summary' => ['total' => 0, 'active' => 0, 'trial' => 0, 'expired' => 0, 'blocked' => 0],
+            'subscriptions' => [],
+        ];
+
+        $dbPath = (string) config('services.pes_server.sqlite_path', '');
+        if ($dbPath === '' || ! is_file($dbPath) || ! is_readable($dbPath)) {
+            return $default;
+        }
+
+        try {
+            $pdo = new PDO('sqlite:'.$dbPath);
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $stmt = $pdo->query('SELECT * FROM psn_subscriptions ORDER BY updated_at DESC');
+            $rows = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+
+            $mapped = [];
+            $now = Carbon::now();
+            foreach ($rows as $r) {
+                $rawStatus = (string) ($r['status'] ?? 'trial');
+                $expRaw = $r['expires_at'] ?? null;
+                $eff = $rawStatus;
+                $remLabel = 'Tanpa Batas (VIP)';
+
+                if ($rawStatus === 'blocked') {
+                    $eff = 'blocked';
+                    $remLabel = 'Diblokir Admin';
+                } elseif ($expRaw) {
+                    $expDt = Carbon::parse((string) $expRaw);
+                    if ($expDt->lessThanOrEqualTo($now)) {
+                        $eff = 'expired';
+                        $remLabel = 'Masa aktif habis';
+                    } else {
+                        $remLabel = 'Aktif s/d '.$expDt->format('d/m H:i');
+                    }
+                }
+
+                $default['summary']['total']++;
+                if (isset($default['summary'][$eff])) {
+                    $default['summary'][$eff]++;
+                }
+
+                $mapped[] = [
+                    'psn_id' => (string) ($r['psn_id'] ?? ''),
+                    'effective_status' => $eff,
+                    'plan_label' => (string) ($r['plan_label'] ?? ''),
+                    'remaining_label' => $remLabel,
+                    'last_ip' => (string) (($r['last_ip'] ?? '') !== '' ? $r['last_ip'] : '-'),
+                    'first_seen_at' => $this->formatTimestamp((string) ($r['first_seen_at'] ?? '')),
+                    'expires_at_formatted' => $expRaw ? $this->formatTimestamp((string) $expRaw) : 'Tanpa Batas (VIP)',
+                    'notes' => (string) ($r['notes'] ?? ''),
+                    'is_online_now' => false,
+                ];
+            }
+
+            $default['subscriptions'] = $mapped;
+
+            return $default;
+        } catch (Throwable) {
+            return $default;
+        }
+    }
+
+    /**
+     * @return array{
+     *     isServerOnline: bool,
+     *     settings: array<string, mixed>,
+     *     summary: array<string, int>,
+     *     subscriptions: array<int, array<string, mixed>>
+     * }
+     */
+    protected function buildMockSubscriptionsData(): array
+    {
+        return [
+            'isServerOnline' => true,
+            'settings' => [
+                'billing_enabled' => true,
+                'auto_trial_enabled' => true,
+                'trial_hours' => 12,
+                'admin_contact' => 'Hubungi WA Admin 0812-XXXX-XXXX dengan menyertakan ID PSN Anda untuk aktivasi langganan.',
+            ],
+            'summary' => [
+                'total' => 4,
+                'active' => 1,
+                'trial' => 1,
+                'expired' => 1,
+                'blocked' => 1,
+            ],
+            'subscriptions' => [
+                [
+                    'psn_id' => 'linggar_gaming',
+                    'effective_status' => 'active',
+                    'plan_label' => 'Langganan 30 Hari',
+                    'remaining_label' => 'Sisa 26 hari 14 jam',
+                    'last_ip' => '192.168.1.31',
+                    'first_seen_at' => '01/12/2026 19:00',
+                    'expires_at_formatted' => '05/01/2027 19:00',
+                    'notes' => 'Member Bulanan (WA: 0812-xxxx-111)',
+                    'is_online_now' => true,
+                ],
+                [
+                    'psn_id' => 'pendatang_baru99',
+                    'effective_status' => 'trial',
+                    'plan_label' => 'Trial 12 Jam',
+                    'remaining_label' => 'Sisa 9 jam 40 mnt',
+                    'last_ip' => '192.168.1.34',
+                    'first_seen_at' => 'Hari ini, 06:20:00',
+                    'expires_at_formatted' => 'Hari ini, 18:20:00',
+                    'notes' => '',
+                    'is_online_now' => true,
+                ],
+                [
+                    'psn_id' => 'budi_pes2018',
+                    'effective_status' => 'expired',
+                    'plan_label' => 'Trial 12 Jam',
+                    'remaining_label' => 'Habis 3 jam lalu',
+                    'last_ip' => '192.168.1.38',
+                    'first_seen_at' => 'Kemarin, 17:00:00',
+                    'expires_at_formatted' => 'Hari ini, 05:00:00',
+                    'notes' => 'Trial selesai, menunggu konfirmasi langganan',
+                    'is_online_now' => false,
+                ],
+                [
+                    'psn_id' => 'rusuh_quit01',
+                    'effective_status' => 'blocked',
+                    'plan_label' => 'Diblokir / Blacklist',
+                    'remaining_label' => 'Diblokir Admin',
+                    'last_ip' => '192.168.1.45',
+                    'first_seen_at' => '05/12/2026 20:10',
+                    'expires_at_formatted' => '-',
+                    'notes' => 'Sering sengaja putus koneksi saat kalah',
+                    'is_online_now' => false,
+                ],
+            ],
+        ];
+    }
 }
