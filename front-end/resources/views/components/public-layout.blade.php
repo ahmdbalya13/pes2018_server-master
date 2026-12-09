@@ -1,5 +1,5 @@
 @props([
-    'title' => 'Portal Pemain PES 2018 (PS3)',
+    'title' => 'Server PES 2018 (PS3)',
 ])
 
 <!DOCTYPE html>
@@ -9,31 +9,25 @@
     </head>
     <body class="flex min-h-screen flex-col justify-between bg-zinc-50 text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100">
         <!-- Public Top Navigation -->
-        <header class="border-b border-zinc-200/80 bg-white/85 backdrop-blur-xs dark:border-zinc-800/80 dark:bg-zinc-900/85">
-            <div class="mx-auto flex w-full max-w-5xl flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <header class="border-b border-zinc-200/80 bg-white/90 backdrop-blur-xs dark:border-zinc-800/80 dark:bg-zinc-900/90">
+            <div class="mx-auto flex w-full max-w-5xl flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
                 <div class="flex items-center justify-between gap-3">
-                    <a href="{{ route('home') }}" wire:navigate class="flex items-center gap-3">
-                        <div class="flex size-10 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm dark:bg-emerald-500 dark:text-zinc-950">
-                            <x-app-logo-icon class="size-6" />
+                    <a href="{{ route('home') }}" wire:navigate class="flex items-center gap-2.5">
+                        <div class="flex size-9 items-center justify-center rounded-xl bg-blue-600 text-white shadow-xs dark:bg-blue-500">
+                            <x-app-logo-icon class="size-5" />
                         </div>
-                        <div>
-                            <div class="text-base font-bold tracking-tight text-zinc-900 dark:text-white">
-                                {{ config('services.pes_server.rental_name', 'G442 Playstation') }}
-                            </div>
-                            <div class="text-xs text-zinc-500 dark:text-zinc-400">
-                                Portal Publik Server PES 2018 (PS3)
-                            </div>
+                        <div class="text-base font-bold tracking-tight text-zinc-900 dark:text-white">
+                            {{ config('services.pes_server.rental_name', 'G442 Playstation') }}
                         </div>
                     </a>
 
-                    <!-- Mobile Quick Theme + Admin Login -->
                     <div class="flex items-center gap-1.5 sm:hidden">
                         <button
                             type="button"
                             x-data
                             x-on:click="$flux.dark = ! $flux.dark"
-                            title="Ganti Tema Terang / Gelap"
-                            aria-label="Ganti Tema Terang / Gelap"
+                            title="Ganti Tema"
+                            aria-label="Ganti Tema"
                             class="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
                         >
                             <flux:icon.sun class="hidden size-4 dark:block" />
@@ -50,7 +44,7 @@
                             wire:navigate
                             @class([
                                 'rounded-lg px-3 py-1.5 transition',
-                                'bg-emerald-600 text-white shadow-2xs dark:bg-emerald-500 dark:text-zinc-950' => request()->routeIs('home'),
+                                'bg-blue-600 text-white shadow-2xs dark:bg-blue-500' => request()->routeIs('home'),
                                 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white' => ! request()->routeIs('home'),
                             ])
                         >
@@ -62,11 +56,11 @@
                             wire:navigate
                             @class([
                                 'rounded-lg px-3 py-1.5 transition',
-                                'bg-emerald-600 text-white shadow-2xs dark:bg-emerald-500 dark:text-zinc-950' => request()->routeIs('public.guide'),
+                                'bg-blue-600 text-white shadow-2xs dark:bg-blue-500' => request()->routeIs('public.guide'),
                                 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white' => ! request()->routeIs('public.guide'),
                             ])
                         >
-                            Panduan Sambung
+                            Panduan DNS
                         </a>
 
                         <a
@@ -74,7 +68,7 @@
                             wire:navigate
                             @class([
                                 'rounded-lg px-3 py-1.5 transition',
-                                'bg-emerald-600 text-white shadow-2xs dark:bg-emerald-500 dark:text-zinc-950' => request()->routeIs('public.billing'),
+                                'bg-blue-600 text-white shadow-2xs dark:bg-blue-500' => request()->routeIs('public.billing'),
                                 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white' => ! request()->routeIs('public.billing'),
                             ])
                         >
@@ -87,8 +81,8 @@
                             type="button"
                             x-data
                             x-on:click="$flux.dark = ! $flux.dark"
-                            title="Ganti Tema Terang / Gelap"
-                            aria-label="Ganti Tema Terang / Gelap"
+                            title="Ganti Tema"
+                            aria-label="Ganti Tema"
                             class="hidden size-8 cursor-pointer items-center justify-center rounded-lg text-zinc-600 transition hover:bg-zinc-100 sm:inline-flex dark:text-zinc-300 dark:hover:bg-zinc-800"
                         >
                             <flux:icon.sun class="hidden size-4 dark:block" />
@@ -98,7 +92,7 @@
                         @if (Route::has('login'))
                             @auth
                                 <flux:button size="sm" variant="primary" :href="route('dashboard')" icon="server-stack" wire:navigate>
-                                    Dashboard Admin
+                                    Dashboard
                                 </flux:button>
                             @else
                                 <flux:button size="sm" variant="subtle" :href="route('login')" icon="arrow-right-end-on-rectangle" wire:navigate>
@@ -112,16 +106,13 @@
         </header>
 
         <!-- Main Content -->
-        <main class="mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6">
+        <main class="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6">
             {{ $slot }}
         </main>
 
         <!-- Footer -->
-        <footer class="border-t border-zinc-200/70 bg-white/60 py-5 text-xs text-zinc-500 dark:border-zinc-800/70 dark:bg-zinc-900/40 dark:text-zinc-500">
-            <div class="mx-auto flex w-full max-w-5xl flex-col items-center justify-between gap-2 px-4 sm:flex-row sm:px-6">
-                <span>{{ config('services.pes_server.rental_name', 'G442 Playstation') }} • Server PES 2018 PS3 (BLUS31612 Patch 1.05.02)</span>
-                <span>Akses informasi pemain tidak memerlukan login akun.</span>
-            </div>
+        <footer class="border-t border-zinc-200/70 bg-white/60 py-4 text-center text-xs text-zinc-500 dark:border-zinc-800/70 dark:bg-zinc-900/40 dark:text-zinc-500">
+            {{ config('services.pes_server.rental_name', 'G442 Playstation') }} • PES 2018 PS3 (BLUS31612 Patch 1.05.02)
         </footer>
 
         @fluxScripts

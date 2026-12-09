@@ -1,8 +1,8 @@
 <x-layouts::auth :title="__('Masuk Panel Operator')">
     <div class="flex flex-col gap-6">
         <x-auth-header
-            :title="__('Panel Operator Server PES 2018')"
-            :description="__('Masukkan email dan kata sandi operator rental untuk memantau serta mengelola server LAN PS3.')"
+            :title="__('Login Pengelola Server')"
+            :description="__('Masuk menggunakan akun Super Admin atau Admin.')"
         />
 
         <!-- Session Status -->

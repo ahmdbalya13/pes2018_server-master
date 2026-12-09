@@ -568,10 +568,18 @@ class PesServerDataService
             ],
         ];
 
+        $waitingRooms = (int) ($rawStats['waiting_rooms'] ?? 0);
+        $qmQueue = (int) ($rawStats['quickmatch_queue'] ?? 0);
+        $queuedPlayers = isset($rawStats['queued_players'])
+            ? (int) $rawStats['queued_players']
+            : ($waitingRooms + $qmQueue);
+
         $stats = [
             'connected_ps3' => (int) ($rawStats['connected_ps3'] ?? 0),
             'active_rooms' => (int) ($rawStats['active_rooms'] ?? 0),
-            'waiting_rooms' => (int) ($rawStats['waiting_rooms'] ?? 0),
+            'waiting_rooms' => $waitingRooms,
+            'quickmatch_queue' => $qmQueue,
+            'queued_players' => $queuedPlayers,
             'active_matches' => (int) ($rawStats['active_matches'] ?? 0),
             'saved_profiles' => (int) ($rawStats['saved_profiles'] ?? 0),
         ];
@@ -951,6 +959,8 @@ class PesServerDataService
                 'connected_ps3' => $isOnline ? 4 : 0,
                 'active_rooms' => $isOnline ? 2 : 0,
                 'waiting_rooms' => $isOnline ? 1 : 0,
+                'quickmatch_queue' => $isOnline ? 1 : 0,
+                'queued_players' => $isOnline ? 2 : 0,
                 'active_matches' => $isOnline ? 1 : 0,
                 'saved_profiles' => 18,
             ],

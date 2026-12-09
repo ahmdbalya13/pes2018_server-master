@@ -1,9 +1,8 @@
-<div wire:poll.{{ $pollSeconds }}s="pollRefresh" class="flex h-full w-full flex-1 flex-col gap-6">
+<div wire:poll.{{ $pollSeconds }}s="pollRefresh" class="flex h-full w-full flex-1 flex-col gap-5">
     <!-- Top Header -->
     <x-server-page-header
         title="Langganan & Billing ID PSN"
-        description="Sistem uji coba gratis 12 jam pertama, auto-kick saat kuota waktu habis, serta aktivasi member berlangganan."
-        :badge="$billingEnabled ? 'Sistem Billing Aktif' : 'Billing Nonaktif (Bebas Main)'"
+        :badge="$billingEnabled ? 'Billing Aktif' : 'Billing Nonaktif'"
     >
         <x-slot name="actions">
             @if (auth()->user()?->isSuperAdmin())
@@ -44,46 +43,29 @@
 
     <!-- Collapsible Billing Settings Panel -->
     @if ($showSettingsPanel)
-        <section class="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-5 shadow-2xs sm:p-6 dark:border-emerald-900/60 dark:bg-emerald-950/20">
+        <section class="rounded-2xl border border-blue-200 bg-blue-50/50 p-5 shadow-2xs dark:border-blue-900/60 dark:bg-blue-950/20">
             <form wire:submit="saveSettings" class="space-y-4">
-                <div class="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-                    <div>
-                        <h2 class="text-base font-bold text-zinc-900 dark:text-white">
-                            Pengaturan Trial Gratis & Pesan Layar PS3
-                        </h2>
-                        <p class="text-xs text-zinc-600 dark:text-zinc-400">
-                            Atur durasi uji coba pemain baru dan pesan pengumuman yang tampil di TV PS3 ketika masa aktif habis.
-                        </p>
-                    </div>
-                </div>
+                <h2 class="text-sm font-bold text-zinc-900 dark:text-white">
+                    Pengaturan Trial & Pesan Layar PS3
+                </h2>
 
-                <div class="grid gap-4 md:grid-cols-3">
-                    <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
+                <div class="grid gap-3 md:grid-cols-3">
+                    <label class="flex cursor-pointer items-center gap-2.5 rounded-xl border border-zinc-200 bg-white p-3.5 text-xs font-semibold text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white">
                         <input
                             type="checkbox"
                             wire:model="billingEnabled"
-                            class="mt-1 size-4 rounded border-zinc-300 text-emerald-600 focus:ring-emerald-500"
+                            class="size-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
                         />
-                        <div class="text-xs">
-                            <div class="font-bold text-zinc-900 dark:text-white">Aktifkan Pembatasan Billing</div>
-                            <p class="mt-0.5 text-zinc-500 dark:text-zinc-400">
-                                Jika dimatikan, semua PS3 bebas masuk tanpa di-kick saat waktu habis.
-                            </p>
-                        </div>
+                        <span>Aktifkan Pembatasan Billing</span>
                     </label>
 
-                    <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
+                    <label class="flex cursor-pointer items-center gap-2.5 rounded-xl border border-zinc-200 bg-white p-3.5 text-xs font-semibold text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white">
                         <input
                             type="checkbox"
                             wire:model="autoTrialEnabled"
-                            class="mt-1 size-4 rounded border-zinc-300 text-emerald-600 focus:ring-emerald-500"
+                            class="size-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
                         />
-                        <div class="text-xs">
-                            <div class="font-bold text-zinc-900 dark:text-white">Otomatis Beri Trial Pemain Baru</div>
-                            <p class="mt-0.5 text-zinc-500 dark:text-zinc-400">
-                                Jika dimatikan, ID PSN baru langsung terkunci sampai didaftarkan admin (*Strict Whitelist*).
-                            </p>
-                        </div>
+                        <span>Otomatis Trial Pemain Baru</span>
                     </label>
 
                     <div class="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
@@ -92,7 +74,7 @@
                             type="number"
                             min="1"
                             max="720"
-                            label="Durasi Trial Awal (Jam)"
+                            label="Durasi Trial (Jam)"
                         />
                     </div>
                 </div>
@@ -100,8 +82,8 @@
                 <div class="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
                     <flux:input
                         wire:model="adminContact"
-                        label="Pesan Kontak Admin (Ditampilkan di Pengumuman TV PS3 Saat Expired)"
-                        placeholder="Contoh: Hubungi WA Admin 0812-XXXX-XXXX dengan menyertakan ID PSN Anda."
+                        label="Pesan Kontak Admin di TV PS3 Saat Expired"
+                        placeholder="Contoh: Hubungi WA Admin 0812-XXXX-XXXX"
                     />
                 </div>
 
@@ -110,7 +92,7 @@
                         Tutup
                     </flux:button>
                     <flux:button type="submit" variant="primary" size="sm" data-test="save-billing-settings-btn" class="cursor-pointer">
-                        Simpan Pengaturan Billing
+                        Simpan
                     </flux:button>
                 </div>
             </form>
@@ -119,52 +101,47 @@
 
     <!-- 4 Summary KPI Cards -->
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="rounded-2xl border border-zinc-200 bg-white p-4 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
             <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Member Berlangganan</span>
-                <span class="rounded-lg bg-emerald-50 px-2 py-1 text-xs font-bold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400">Aktif</span>
+                <span class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Berlangganan</span>
+                <span class="rounded bg-blue-50 px-2 py-0.5 text-xs font-bold text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">Aktif</span>
             </div>
-            <div class="mt-2 text-3xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['active'] }}</div>
-            <p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">ID PSN dengan paket aktif / VIP</p>
+            <div class="mt-1.5 text-3xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['active'] }}</div>
         </div>
 
-        <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="rounded-2xl border border-zinc-200 bg-white p-4 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
             <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Trial {{ $trialHours }} Jam Berjalan</span>
-                <span class="rounded-lg bg-sky-50 px-2 py-1 text-xs font-bold text-sky-700 dark:bg-sky-950/60 dark:text-sky-400">Trial</span>
+                <span class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Trial {{ $trialHours }} Jam</span>
+                <span class="rounded bg-sky-50 px-2 py-0.5 text-xs font-bold text-sky-700 dark:bg-sky-950/60 dark:text-sky-400">Trial</span>
             </div>
-            <div class="mt-2 text-3xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['trial'] }}</div>
-            <p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">Pemain baru yang sedang mencoba server</p>
+            <div class="mt-1.5 text-3xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['trial'] }}</div>
         </div>
 
-        <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="rounded-2xl border border-zinc-200 bg-white p-4 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
             <div class="flex items-center justify-between">
                 <span class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Habis Masa Aktif</span>
-                <span class="rounded-lg bg-amber-50 px-2 py-1 text-xs font-bold text-amber-700 dark:bg-amber-950/60 dark:text-amber-400">Expired</span>
+                <span class="rounded bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-700 dark:bg-amber-950/60 dark:text-amber-400">Expired</span>
             </div>
-            <div class="mt-2 text-3xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['expired'] }}</div>
-            <p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">Otomatis tertolak sampai diperpanjang</p>
+            <div class="mt-1.5 text-3xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['expired'] }}</div>
         </div>
 
-        <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="rounded-2xl border border-zinc-200 bg-white p-4 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
             <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Blacklist / Diblokir</span>
-                <span class="rounded-lg bg-rose-50 px-2 py-1 text-xs font-bold text-rose-700 dark:bg-rose-950/60 dark:text-rose-400">Blokir</span>
+                <span class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Diblokir</span>
+                <span class="rounded bg-rose-50 px-2 py-0.5 text-xs font-bold text-rose-700 dark:bg-rose-950/60 dark:text-rose-400">Blokir</span>
             </div>
-            <div class="mt-2 text-3xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['blocked'] }}</div>
-            <p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">Diblokir manual atau menunggu izin</p>
+            <div class="mt-1.5 text-3xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['blocked'] }}</div>
         </div>
     </div>
 
     <!-- Main PSN Subscriptions Table -->
-    <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs sm:p-6 dark:border-zinc-800 dark:bg-zinc-900">
-        <!-- Search & Filter Tabs -->
+    <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
         <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div class="w-full lg:max-w-sm">
                 <flux:input
                     wire:model.live.debounce.200ms="search"
                     icon="magnifying-glass"
-                    placeholder="Cari ID PSN, IP terakhir, atau catatan WA..."
+                    placeholder="Cari ID PSN, IP, atau catatan..."
                 />
             </div>
 
@@ -173,7 +150,7 @@
                     'all' => 'Semua ('.$summary['total'].')',
                     'trial' => 'Trial',
                     'active' => 'Berlangganan',
-                    'expired' => 'Habis / Expired',
+                    'expired' => 'Expired',
                     'blocked' => 'Diblokir',
                 ] as $key => $label)
                     <button
@@ -181,7 +158,7 @@
                         wire:click="setStatusFilter('{{ $key }}')"
                         @class([
                             'cursor-pointer rounded-lg border px-3 py-1.5 font-semibold transition',
-                            'border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-zinc-950' => $statusFilter === $key,
+                            'border-blue-600 bg-blue-600 text-white dark:border-blue-500 dark:bg-blue-500' => $statusFilter === $key,
                             'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300' => $statusFilter !== $key,
                         ])
                     >
@@ -191,44 +168,38 @@
             </div>
         </div>
 
-        <!-- Table -->
         @if (count($filteredSubscriptions) > 0)
-            <div class="mt-5 overflow-x-auto">
+            <div class="mt-4 overflow-x-auto">
                 <table class="w-full text-start text-sm">
                     <thead>
                         <tr class="border-b border-zinc-200 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:border-zinc-800 dark:text-zinc-400">
-                            <th class="pb-3 text-start">ID PSN Pemain</th>
-                            <th class="pb-3 text-start">Status & Paket</th>
+                            <th class="pb-3 text-start">ID PSN</th>
+                            <th class="pb-3 text-start">Paket</th>
                             <th class="pb-3 text-start">Sisa Waktu</th>
-                            <th class="pb-3 text-start">IP & Catatan Admin</th>
-                            <th class="pb-3 text-end">Aksi Cepat Admin</th>
+                            <th class="pb-3 text-start">IP & Catatan</th>
+                            <th class="pb-3 text-end">Aksi</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-zinc-100 dark:divide-zinc-800/80">
                         @foreach ($filteredSubscriptions as $sub)
                             <tr class="text-xs sm:text-sm">
-                                <!-- PSN ID + Online Dot -->
-                                <td class="py-4 pe-3">
+                                <td class="py-3.5 pe-3">
                                     <div class="flex items-center gap-2">
                                         <span class="font-mono text-sm font-bold text-zinc-900 dark:text-white">
                                             {{ $sub['psn_id'] }}
                                         </span>
                                         @if ($sub['is_online_now'])
-                                            <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                                                <span class="size-1.5 animate-pulse rounded-full bg-emerald-500"></span>
+                                            <span class="inline-flex items-center gap-1 rounded-full bg-blue-500/15 px-2 py-0.5 text-[11px] font-bold text-blue-700 dark:text-blue-300">
+                                                <span class="size-1.5 animate-pulse rounded-full bg-blue-500"></span>
                                                 Online
                                             </span>
                                         @endif
                                     </div>
-                                    <div class="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                                        Pertama masuk: {{ $sub['first_seen_at'] }}
-                                    </div>
                                 </td>
 
-                                <!-- Status Badge -->
-                                <td class="py-4 pe-3">
+                                <td class="py-3.5 pe-3">
                                     @if ($sub['effective_status'] === 'active')
-                                        <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                                        <span class="inline-flex items-center gap-1 rounded-full bg-blue-500/15 px-2.5 py-0.5 text-xs font-bold text-blue-700 dark:text-blue-300">
                                             <flux:icon.check-circle class="size-3.5" />
                                             {{ $sub['plan_label'] }}
                                         </span>
@@ -245,41 +216,35 @@
                                     @else
                                         <span class="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-xs font-bold text-rose-700 dark:text-rose-300">
                                             <flux:icon.no-symbol class="size-3.5" />
-                                            Diblokir / Blacklist
+                                            Diblokir
                                         </span>
                                     @endif
                                 </td>
 
-                                <!-- Remaining Time -->
-                                <td class="py-4 pe-3">
+                                <td class="py-3.5 pe-3">
                                     <div @class([
                                         'font-semibold',
-                                        'text-emerald-700 dark:text-emerald-400' => $sub['effective_status'] === 'active',
+                                        'text-blue-700 dark:text-blue-400' => $sub['effective_status'] === 'active',
                                         'text-sky-700 dark:text-sky-400' => $sub['effective_status'] === 'trial',
                                         'text-amber-700 dark:text-amber-400' => $sub['effective_status'] === 'expired',
                                         'text-rose-700 dark:text-rose-400' => $sub['effective_status'] === 'blocked',
                                     ])>
                                         {{ $sub['remaining_label'] }}
                                     </div>
-                                    <div class="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                                        Batas: {{ $sub['expires_at_formatted'] }}
-                                    </div>
                                 </td>
 
-                                <!-- Last IP & Notes -->
-                                <td class="py-4 pe-3">
+                                <td class="py-3.5 pe-3">
                                     <div class="font-mono text-xs text-zinc-700 dark:text-zinc-300">
-                                        IP: {{ $sub['last_ip'] }}
+                                        {{ $sub['last_ip'] }}
                                     </div>
                                     @if ($sub['notes'] !== '')
-                                        <div class="mt-0.5 max-w-xs truncate text-xs text-zinc-500 dark:text-zinc-400" title="{{ $sub['notes'] }}">
+                                        <div class="max-w-xs truncate text-xs text-zinc-500 dark:text-zinc-400" title="{{ $sub['notes'] }}">
                                             {{ $sub['notes'] }}
                                         </div>
                                     @endif
                                 </td>
 
-                                <!-- Quick Actions -->
-                                <td class="py-4 text-end">
+                                <td class="py-3.5 text-end">
                                     @if ($sub['effective_status'] === 'blocked' && ! auth()->user()?->isSuperAdmin())
                                         <span class="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-400">
                                             <flux:icon.lock-closed class="size-3.5" />
@@ -327,14 +292,11 @@
                 </table>
             </div>
         @else
-            <div class="mt-5 flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-zinc-50/50 px-6 py-10 text-center dark:border-zinc-700/80 dark:bg-zinc-950/40">
-                <flux:icon.ticket class="size-9 text-zinc-400 dark:text-zinc-500" />
-                <div class="mt-2.5 text-sm font-bold text-zinc-900 dark:text-white">
-                    Belum Ada Data ID PSN pada Filter Ini
+            <div class="mt-4 flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-zinc-50/50 px-6 py-9 text-center dark:border-zinc-700/80 dark:bg-zinc-950/40">
+                <flux:icon.ticket class="size-8 text-zinc-400 dark:text-zinc-500" />
+                <div class="mt-2 text-sm font-bold text-zinc-900 dark:text-white">
+                    Belum Ada Data ID PSN
                 </div>
-                <p class="mt-1 max-w-md text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                    Setiap pemain baru yang masuk ke menu Online PES 2018 akan otomatis tercatat di sini dengan kuota <strong>Trial {{ $trialHours }} Jam</strong>, atau klik <strong>Daftarkan ID PSN</strong> di kanan atas untuk mengaktifkan lebih dulu.
-                </p>
             </div>
         @endif
     </section>
@@ -345,19 +307,14 @@
         class="max-w-lg md:min-w-lg"
         wire:model="showGrantModal"
     >
-        <form wire:submit="submitGrantModal" class="space-y-5">
-            <div>
-                <flux:heading size="lg">
-                    {{ $isEditingExisting ? 'Kelola Paket Langganan ID PSN' : 'Daftarkan / Aktifkan ID PSN Baru' }}
-                </flux:heading>
-                <flux:text class="mt-1">
-                    Pilih paket masa aktif untuk membuka blokir atau memperpanjang akses pemain ke server.
-                </flux:text>
-            </div>
+        <form wire:submit="submitGrantModal" class="space-y-4">
+            <flux:heading size="lg">
+                {{ $isEditingExisting ? 'Kelola Paket ID PSN' : 'Daftarkan ID PSN' }}
+            </flux:heading>
 
             <flux:input
                 wire:model="formPsnId"
-                label="ID PSN Pemain (Sesuai yang Tertera di PS3)"
+                label="ID PSN Pemain"
                 placeholder="Contoh: linggar_gaming"
                 :readonly="$isEditingExisting"
                 required
@@ -365,14 +322,14 @@
 
             <div>
                 <label class="mb-2 block text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                    Pilih Paket Masa Aktif
+                    Paket Masa Aktif
                 </label>
                 @php
                     $presetChoices = [
                         '7d' => 'Paket 7 Hari',
                         '30d' => 'Paket 30 Hari',
                         '90d' => 'Paket 90 Hari',
-                        'trial12h' => "Reset Trial {$trialHours} Jam",
+                        'trial12h' => "Trial {$trialHours} Jam",
                     ];
                     if (auth()->user()?->isSuperAdmin()) {
                         $presetChoices['vip'] = 'VIP Tanpa Batas';
@@ -385,7 +342,7 @@
                             wire:click="$set('formPlanPreset', '{{ $presetKey }}')"
                             @class([
                                 'cursor-pointer rounded-xl border px-3 py-2.5 text-xs font-bold transition',
-                                'border-emerald-600 bg-emerald-50 text-emerald-700 dark:border-emerald-500 dark:bg-emerald-950/60 dark:text-emerald-300' => $formPlanPreset === $presetKey,
+                                'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300' => $formPlanPreset === $presetKey,
                                 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300' => $formPlanPreset !== $presetKey,
                             ])
                         >
@@ -397,8 +354,8 @@
 
             <flux:input
                 wire:model="formNotes"
-                label="Catatan Admin (Opsional — Nomor WA / Nama Member)"
-                placeholder="Contoh: WA 0812-xxxx-xxxx • Lunas Transfer"
+                label="Catatan (Opsional)"
+                placeholder="Contoh: WA 0812-xxxx-xxxx"
             />
 
             <div class="flex justify-end gap-2 pt-2">
@@ -406,7 +363,7 @@
                     Batal
                 </flux:button>
                 <flux:button type="submit" variant="primary" data-test="submit-grant-psn-btn" class="cursor-pointer">
-                    Aktifkan Sekarang
+                    Aktifkan
                 </flux:button>
             </div>
         </form>

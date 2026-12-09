@@ -281,6 +281,8 @@ class PES2018ServerState:
                 'connected_ps3': len(live['consoles']),
                 'active_rooms': len(rooms),
                 'waiting_rooms': waiting_rooms,
+                'quickmatch_queue': len(live['quickmatch_queue']),
+                'queued_players': len(live['quickmatch_queue']) + waiting_rooms,
                 'active_matches': active_matches,
                 'saved_profiles': self.profiles.count_profiles(),
                 'subscription_summary': self.subscriptions.get_summary(),

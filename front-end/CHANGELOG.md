@@ -4,6 +4,16 @@ Seluruh perubahan penting pada antarmuka web monitoring **G442 Playstation — P
 
 ---
 
+## [1.4.0] - 2026-12-09
+
+### Changed
+- **Penyederhanaan Tampilan & Tema Biru (Portal Publik & Dashboard Pengelola):**
+  - Mengubah seluruh palet aksen utama dari hijau menjadi **Biru (`blue-600` / `blue-500`)** baik di `app.css` (aksen Flux UI) maupun seluruh komponen Portal Publik dan Dashboard Pengelola.
+  - Menghapus paragraf deskripsi panjang yang berulang di header halaman dan kartu komponen agar antarmuka lebih padat dan fokus.
+  - Menambahkan & menonjolkan metrik prioritas **Sedang Mengantri (`queued_players`)** berdampingan dengan **Status Server**, **Pemain Terhubung**, dan **Pertandingan Berjalan** di beranda publik maupun dashboard admin.
+
+---
+
 ## [1.3.0] - 2026-12-09
 
 ### Added

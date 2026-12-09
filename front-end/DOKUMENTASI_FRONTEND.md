@@ -88,10 +88,10 @@ Agar orang awam dapat membaca status server hanya dalam sekali lirik, gunakan ar
 ### A. Arti Warna Status (Semantic Colors)
 | Warna Tailwind | Arti pada Dashboard | Contoh Penggunaan |
 | :--- | :--- | :--- |
-| **Hijau (`emerald-500` / `emerald-600`)** | **Aman / Aktif / Bertanding** | Banner *Server Siap Digunakan*, lampu port *Normal*, status *Sedang Bertanding*, IP Primary DNS. |
-| **Kuning (`amber-500` / `amber-600`)** | **Menunggu / Peringatan Ringan** | Room *Menunggu Lawan (1/2)*, lencana *Pakai Sandi*, konsol keluar mendadak (`PS3_ABNORMAL_DISCON`). |
-| **Merah (`rose-500` / `rose-600`)** | **Mati / Gangguan / Perlu Tindakan** | Banner *Server Mati*, lampu port *Mati*, kode error PS3 (`CODE:UQOW108`, `PORT_BIND_ERROR`). |
-| **Biru (`sky-500` / `sky-600`)** | **Informasi / Otomatis** | Antrean *Quick Match*, kotak catatan informasi P2P. |
+| **Biru (`blue-500` / `blue-600`)** | **Utama / Aktif / Menyala Normal** | Banner *Server Siap Digunakan*, tombol utama, lampu port *Normal*, status *Sedang Bertanding*, IP Primary DNS. |
+| **Biru Muda (`sky-500` / `sky-600`)** | **Antrean / Menunggu Lawan** | Angka *Sedang Mengantri*, antrean *Quick Match*, peran *Admin*. |
+| **Kuning (`amber-500` / `amber-600`)** | **Peringatan Ringan** | Room *Menunggu Lawan (1/2)*, lencana *Sandi*, konsol keluar mendadak (`PS3_ABNORMAL_DISCON`). |
+| **Merah (`rose-500` / `rose-600`)** | **Mati / Gangguan / Blokir** | Banner *Server Mati*, lampu port *Mati*, tombol *Matikan Server / Blokir*, kode error PS3. |
 | **Netral (`zinc-50` .. `zinc-950`)** | **Kerangka & Permukaan Kartu** | Latar halaman, kartu (`rounded-2xl`), garis batas (`border-zinc-200 dark:border-zinc-800`). |
 
 ### B. Aturan Wajib Light Mode & Dark Mode

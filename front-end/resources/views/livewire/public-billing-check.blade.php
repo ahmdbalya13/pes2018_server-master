@@ -1,25 +1,19 @@
-<div class="mx-auto max-w-xl space-y-6">
+<div class="mx-auto max-w-xl space-y-5">
     <!-- Search Card -->
-    <section class="rounded-2xl border border-zinc-200 bg-white p-6 shadow-xs sm:p-8 dark:border-zinc-800 dark:bg-zinc-900">
-        <div class="space-y-2">
-            <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-bold text-emerald-700 dark:text-emerald-300">
-                <flux:icon.magnifying-glass class="size-3.5" />
-                Pencarian Billing Pribadi
-            </span>
-            <h1 class="text-xl font-extrabold tracking-tight text-zinc-900 sm:text-2xl dark:text-white">
-                Cek Sisa Waktu Billing Akun PSN
-            </h1>
-            <p class="text-xs leading-relaxed text-zinc-600 sm:text-sm dark:text-zinc-400">
-                Ketik nama akun <strong>ID PSN</strong> Anda secara lengkap pada kolom di bawah untuk memeriksa sisa masa aktif bermain di server.
-            </p>
-        </div>
+    <section class="rounded-2xl border border-zinc-200 bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+        <h1 class="text-xl font-extrabold tracking-tight text-zinc-900 dark:text-white">
+            Cek Sisa Waktu Billing Akun PSN
+        </h1>
+        <p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+            Masukkan ID PSN lengkap sesuai yang tertera di konsol PS3 Anda.
+        </p>
 
-        <form wire:submit="searchPsn" class="mt-6 space-y-4">
+        <form wire:submit="searchPsn" class="mt-5 space-y-4">
             <flux:input
                 wire:model="psnQuery"
                 icon="magnifying-glass"
                 label="Nama Akun ID PSN"
-                placeholder="Ketik ID PSN lengkap Anda..."
+                placeholder="Ketik ID PSN lengkap..."
                 data-test="public-psn-search-input"
                 required
             />
@@ -54,9 +48,9 @@
         @if ($result !== null)
             <section
                 data-test="public-psn-result-card"
-                class="rounded-2xl border border-emerald-200 bg-white p-6 shadow-xs dark:border-emerald-900/60 dark:bg-zinc-900"
+                class="rounded-2xl border border-blue-200 bg-white p-5 shadow-xs dark:border-blue-900/60 dark:bg-zinc-900"
             >
-                <div class="grid gap-4 sm:grid-cols-2">
+                <div class="grid gap-3.5 sm:grid-cols-2">
                     <div class="rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950">
                         <div class="text-xs font-medium text-zinc-500 dark:text-zinc-400">
                             Nama Akun PSN
@@ -70,7 +64,7 @@
                         <div class="text-xs font-medium text-zinc-500 dark:text-zinc-400">
                             Sisa Waktu
                         </div>
-                        <div class="mt-1 text-lg font-extrabold text-emerald-600 dark:text-emerald-400">
+                        <div class="mt-1 text-lg font-extrabold text-blue-600 dark:text-blue-400">
                             {{ $result['remaining_label'] }}
                         </div>
                     </div>
@@ -79,13 +73,13 @@
         @else
             <section
                 data-test="public-psn-not-found"
-                class="rounded-2xl border border-zinc-200 bg-white p-6 text-center shadow-2xs dark:border-zinc-800 dark:bg-zinc-900"
+                class="rounded-2xl border border-zinc-200 bg-white p-5 text-center shadow-2xs dark:border-zinc-800 dark:bg-zinc-900"
             >
                 <div class="text-sm font-bold text-zinc-900 dark:text-white">
                     Akun PSN Tidak Ditemukan
                 </div>
-                <p class="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                    Pastikan ejaan ID PSN diketik lengkap dan persis sesuai dengan akun di PS3 Anda. Jika Anda belum pernah masuk ke menu Online PES 2018 di server ini, kuota uji coba baru akan aktif otomatis saat pertama kali login dari PS3.
+                <p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                    Pastikan ejaan ID PSN lengkap, atau masuk dulu ke menu Online PES 2018 di PS3 untuk mengaktifkan trial awal.
                 </p>
             </section>
         @endif
