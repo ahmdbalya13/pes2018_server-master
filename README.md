@@ -42,6 +42,7 @@ pes2018_server-master/
 │   │   └── pcap_traffic_viewer.py              # Viewer traffic PCAP (HTTP + NCL terdekripsi)
 │   ├── logs/                                   # Folder log runtime (error_tracker.log, pes_server.log, *.jsonl)
 │   ├── data/                                   # Dibuat otomatis saat runtime untuk SQLite (pes2018_rental.db)
+│   ├── setup_power_ubuntu.sh                   # Installer 1x jalan systemd & sudoers terbatas untuk tombol Nyala/Mati web
 │   ├── capture_komunitas.sh                    # Skrip bantu capture paket jaringan riset di Linux
 │   ├── pes_analyzer.py                         # Analyzer tahap awal untuk traffic/handshake
 │   ├── KONTEKS_RISET_PORT_12000.md             # Catatan riset mendalam protokol TCP port 12000
@@ -129,6 +130,7 @@ pes2018_server-master/
 * `GET /api/admin/consoles` — Daftar konsol PS3 aktif di Gate `12000`, kamar Friendly Match, dan antrean Quick Match.
 * `GET /api/admin/logs?limit=30` — Daftar blok insiden terbaru hasil parsing `logs/error_tracker.log`.
 * `GET /api/admin/subscriptions` & `POST /api/admin/subscriptions` — Membaca serta mengelola Trial 12 Jam, paket berlangganan (`+7/30/90 Hari`, `VIP`), blacklist, & *kick* instan konsol aktif.
+* `POST /api/admin/power` — Endpoint lokal khusus `127.0.0.1` (dengan `secret_key`) untuk mematikan mesin server secara aman dari dashboard.
 * `GET /api/profile` & `POST /api/profile` — Membaca dan menambah/mengubah profil pemain di SQLite.
 * `GET /api/admin/status` & `GET /api/lobbies` — Endpoint status dasar & struktur lobi.
 
@@ -140,7 +142,7 @@ Dibangun menggunakan **Laravel 13**, **Livewire 4**, **Flux UI**, dan **Tailwind
 
 ### A. Peta 5 Halaman Utama Dashboard
 1. **Beranda & Status Server (`/dashboard`):**
-   * Banner indikator besar **Server Siap Digunakan** (Hijau) atau **Server Mati / Tidak Terjangkau** (Merah + langkah penanganan operator).
+   * Banner indikator besar **Server Siap Digunakan** (Hijau) atau **Server Mati / Tidak Terjangkau** (Merah) lengkap dengan tombol **Nyalakan Server**, **Restart Server**, dan **Matikan Server** (dilengkapi modal konfirmasi pengaman sesi aktif).
    * Kartu **Primary DNS PS3** berukuran besar dengan tombol **Salin IP** sekali klik, 4 kartu statistik cepat, lampu kesehatan 5 layanan port inti, cuplikan room 1v1, dan peringatan terbaru.
 2. **Konsol PS3 & Room Lobi (`/lobbies`):**
    * Kartu pertandingan *Friendly Match 1v1* (**Tuan Rumah vs Penantang**, status `Menunggu Lawan` / `Sedang Bertanding`, indikator kunci sandi), filter status room, tabel IP konsol PS3 aktif, dan panel antrean *Quick Match*.

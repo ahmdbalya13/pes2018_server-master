@@ -20,6 +20,234 @@ class PesServerDataService
     }
 
     /**
+     * Kendalikan daya mesin server Python ('start', 'stop', 'restart') dari website dashboard.
+     *
+     * @return array{ok: bool, target_state: string, message: string}
+     */
+    public function controlServerPower(string $action): array
+    {
+        $action = strtolower(trim($action));
+        if (! in_array($action, ['start', 'stop', 'restart'], true)) {
+            return [
+                'ok' => false,
+                'target_state' => 'offline',
+                'message' => 'Perintah kontrol daya tidak dikenali.',
+            ];
+        }
+
+        if (! $this->isLiveMode()) {
+            return match ($action) {
+                'start' => [
+                    'ok' => true,
+                    'target_state' => 'online',
+                    'message' => 'Server PES 2018 berhasil dinyalakan (Mode Simulasi).',
+                ],
+                'stop' => [
+                    'ok' => true,
+                    'target_state' => 'offline',
+                    'message' => 'Server PES 2018 telah dimatikan dengan aman (Mode Simulasi).',
+                ],
+                'restart' => [
+                    'ok' => true,
+                    'target_state' => 'online',
+                    'message' => 'Server PES 2018 berhasil dimulai ulang / restart (Mode Simulasi).',
+                ],
+            };
+        }
+
+        if ($action === 'stop') {
+            return $this->stopLiveServer();
+        }
+
+        if ($action === 'start') {
+            return $this->startLiveServer();
+        }
+
+        $stopResult = $this->stopLiveServer();
+        if (! $stopResult['ok']) {
+            return $stopResult;
+        }
+
+        usleep(300_000);
+        $startResult = $this->startLiveServer();
+        if ($startResult['ok']) {
+            $startResult['message'] = 'Server PES 2018 berhasil di-restart dan siap digunakan kembali!';
+        }
+
+        return $startResult;
+    }
+
+    public function isServerReachable(): bool
+    {
+        try {
+            $resp = Http::timeout(1)
+                ->acceptJson()
+                ->get($this->apiUrl('/api/admin/status'));
+
+            return $resp->successful();
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    protected function shouldUseSystemd(): bool
+    {
+        $driver = strtolower((string) config('services.pes_server.power_driver', 'auto'));
+        if ($driver === 'systemd') {
+            return true;
+        }
+        if ($driver === 'process' || PHP_OS_FAMILY === 'Windows') {
+            return false;
+        }
+
+        $service = (string) config('services.pes_server.systemd_service', 'pes2018');
+
+        return is_file("/etc/systemd/system/{$service}.service");
+    }
+
+    /**
+     * @return array{ok: bool, target_state: string, message: string}
+     */
+    protected function stopLiveServer(): array
+    {
+        if (! $this->isServerReachable()) {
+            return [
+                'ok' => true,
+                'target_state' => 'offline',
+                'message' => 'Server PES 2018 sudah dalam kondisi mati.',
+            ];
+        }
+
+        if ($this->shouldUseSystemd()) {
+            $service = escapeshellarg((string) config('services.pes_server.systemd_service', 'pes2018'));
+            @exec("sudo -n systemctl stop {$service} 2>&1");
+        }
+
+        if ($this->isServerReachable()) {
+            try {
+                Http::timeout(2)
+                    ->acceptJson()
+                    ->post($this->apiUrl('/api/admin/power'), [
+                        'action' => 'stop',
+                        'secret' => (string) config('services.pes_server.secret_key', ''),
+                    ]);
+            } catch (Throwable) {
+                // Server may close socket immediately during shutdown
+            }
+        }
+
+        for ($i = 0; $i < 12; $i++) {
+            usleep(250_000);
+            if (! $this->isServerReachable()) {
+                return [
+                    'ok' => true,
+                    'target_state' => 'offline',
+                    'message' => 'Mesin server PES 2018 berhasil dimatikan dengan aman.',
+                ];
+            }
+        }
+
+        // Last-resort PID termination if PID file exists
+        $pidFile = (string) config('services.pes_server.pid_file', '');
+        if ($pidFile !== '' && is_file($pidFile)) {
+            $pid = (int) trim((string) @file_get_contents($pidFile));
+            if ($pid > 0) {
+                if (PHP_OS_FAMILY === 'Windows') {
+                    @exec("taskkill /PID {$pid} /F >NUL 2>&1");
+                } else {
+                    @exec("kill -15 {$pid} >/dev/null 2>&1");
+                }
+                usleep(400_000);
+            }
+        }
+
+        if (! $this->isServerReachable()) {
+            return [
+                'ok' => true,
+                'target_state' => 'offline',
+                'message' => 'Mesin server PES 2018 berhasil dihentikan.',
+            ];
+        }
+
+        return [
+            'ok' => false,
+            'target_state' => 'online',
+            'message' => 'Server masih berjalan. Jika di Ubuntu/VPS, pastikan skrip setup_power_ubuntu.sh sudah dijalankan.',
+        ];
+    }
+
+    /**
+     * @return array{ok: bool, target_state: string, message: string}
+     */
+    protected function startLiveServer(): array
+    {
+        if ($this->isServerReachable()) {
+            return [
+                'ok' => true,
+                'target_state' => 'online',
+                'message' => 'Server PES 2018 sudah menyala.',
+            ];
+        }
+
+        if ($this->shouldUseSystemd()) {
+            $service = escapeshellarg((string) config('services.pes_server.systemd_service', 'pes2018'));
+            $out = [];
+            $code = 0;
+            @exec("sudo -n systemctl start {$service} 2>&1", $out, $code);
+            if ($code !== 0) {
+                return [
+                    'ok' => false,
+                    'target_state' => 'offline',
+                    'message' => 'Izin systemctl belum aktif. Jalankan "sudo bash back-end/setup_power_ubuntu.sh" satu kali di server Ubuntu.',
+                ];
+            }
+        } else {
+            $backendDir = (string) config('services.pes_server.backend_dir', base_path('../back-end'));
+            $realBackendDir = realpath($backendDir) ?: $backendDir;
+            $entryScript = $realBackendDir.DIRECTORY_SEPARATOR.'core'.DIRECTORY_SEPARATOR.'server.py';
+
+            if (! is_file($entryScript)) {
+                return [
+                    'ok' => false,
+                    'target_state' => 'offline',
+                    'message' => 'File back-end/core/server.py tidak ditemukan.',
+                ];
+            }
+
+            $pythonBin = (string) config('services.pes_server.python_bin', PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3');
+            @mkdir($realBackendDir.DIRECTORY_SEPARATOR.'logs', 0775, true);
+
+            if (PHP_OS_FAMILY === 'Windows') {
+                $psPython = str_replace("'", "''", $pythonBin);
+                $psWorkDir = str_replace("'", "''", $realBackendDir);
+                $cmd = 'powershell -NoProfile -NonInteractive -Command "Start-Process -FilePath \''.$psPython.'\' -ArgumentList \'core/server.py\' -WorkingDirectory \''.$psWorkDir.'\' -WindowStyle Hidden"';
+                @exec($cmd);
+            } else {
+                $escapedDir = escapeshellarg($realBackendDir);
+                $escapedPy = escapeshellarg($pythonBin);
+                @exec("cd {$escapedDir} && nohup {$escapedPy} core/server.py > logs/power_stdout.log 2>&1 </dev/null &");
+            }
+        }
+
+        for ($i = 0; $i < 16; $i++) {
+            usleep(250_000);
+            if ($this->isServerReachable()) {
+                return [
+                    'ok' => true,
+                    'target_state' => 'online',
+                    'message' => 'Server PES 2018 berhasil dinyalakan dan siap digunakan!',
+                ];
+            }
+        }
+
+        return [
+            'ok' => false,
+            'target_state' => 'offline',
+            'message' => 'Server belum merespons di Port 5739. Di Linux/VPS, jalankan "sudo bash back-end/setup_power_ubuntu.sh" agar panel memiliki izin membuka Port 53 & 80.',
+        ];
+    }
+
+    /**
      * Ambil ringkasan utama untuk halaman `/dashboard` (ServerOverview).
      *
      * @return array{

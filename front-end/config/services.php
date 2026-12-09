@@ -44,6 +44,12 @@ return [
         'poll_seconds' => max(2, (int) env('PES_POLL_INTERVAL_SECONDS', 3)),
         'error_log_path' => env('PES_ERROR_LOG_PATH', base_path('../back-end/logs/error_tracker.log')),
         'sqlite_path' => env('PES_SQLITE_PATH', base_path('../back-end/data/pes2018_rental.db')),
+        'secret_key' => env('PES_SERVER_SECRET', 'g442-pes2018-ps3-local-server'),
+        'power_driver' => env('PES_POWER_DRIVER', 'auto'),
+        'systemd_service' => env('PES_SYSTEMD_SERVICE', 'pes2018'),
+        'python_bin' => env('PES_PYTHON_BIN', PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3'),
+        'backend_dir' => env('PES_BACKEND_DIR', base_path('../back-end')),
+        'pid_file' => env('PES_PID_FILE', base_path('../back-end/logs/server.pid')),
     ],
 
 ];

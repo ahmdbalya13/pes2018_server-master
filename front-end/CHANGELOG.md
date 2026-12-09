@@ -4,6 +4,26 @@ Seluruh perubahan penting pada antarmuka web monitoring **G442 Playstation — P
 
 ---
 
+## [1.2.0] - 2026-12-09
+
+### Added
+- **Kontrol Daya Server (Nyalakan, Matikan, & Restart dari Browser):**
+  - Tombol hijau **Nyalakan Server PES 2018** pada banner merah ketika server mati, serta tombol **Restart Server** dan **Matikan Server** pada banner hijau di `/dashboard` (`ServerOverview`).
+  - Modal konfirmasi keamanan sebelum mematikan/merestart server lengkap dengan peringatan otomatis apabila masih ada konsol PS3 yang terhubung atau pertandingan sedang berjalan.
+  - Endpoint shutdown lokal `POST /api/admin/power` (dibatasi `127.0.0.1` + `secret_key`) dan pencatatan `logs/server.pid` di `back-end/core/server.py`.
+  - Driver lintas platform di `PesServerDataService::controlServerPower()` (mendukung `systemctl` tanpa password di Ubuntu via `back-end/setup_power_ubuntu.sh` serta proses latar belakang PowerShell `Start-Process` di Windows).
+
+---
+
+## [1.1.0] - 2026-12-09
+
+### Added
+- **Manajemen Billing, Free Trial 12 Jam, & Langganan ID PSN (`/subscriptions`):**
+  - Halaman operasional `PsnSubscriptions` untuk memantau masa aktif *Free Trial* 12 jam otomatis per ID PSN, memberikan paket langganan (`+12 Jam`, `7 Hari`, `30 Hari`, atau `VIP Tanpa Batas`), serta tombol **Blokir & Kick** seketika dari Gate TCP `12000`.
+  - Pengaturan saklar fitur Billing, durasi jam trial gratis, dan pesan kontak WhatsApp Admin yang tampil langsung di layar pengumuman TV PS3 saat masa aktif habis.
+
+---
+
 ## [1.0.0] - 2026-12-08
 
 Rilis penuh pertama dashboard monitoring & operasional berbasis **Laravel 13 + Livewire 4 + Flux UI + Tailwind CSS v4** (Tahap 1 s/d Tahap 5).

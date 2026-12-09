@@ -950,6 +950,81 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(len(pushes.get('192.168.1.106', [])), 2)
             self.assertEqual(len(pushes.get('192.168.1.107', [])), 2)
 
+    def test_admin_power_endpoint_validates_secret_and_triggers_shutdown(self):
+        import http.client
+        import json
+        import tempfile
+        import threading
+        from config.config import SERVER_CONFIG
+        from core.server import create_server
+
+        with tempfile.TemporaryDirectory() as td:
+            stop_event = threading.Event()
+            srv, state = create_server(
+                host='127.0.0.1',
+                port=0,
+                db_path=os.path.join(td, 'power_test.db'),
+                log_dir=td,
+            )
+            port = srv.server_port
+
+            def _on_stop():
+                stop_event.set()
+                srv.shutdown()
+
+            state.shutdown_callback = _on_stop
+            server_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            server_thread.start()
+
+            try:
+                # 1. Invalid secret -> HTTP 403
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                conn.request(
+                    'POST',
+                    '/api/admin/power',
+                    body=json.dumps({'action': 'stop', 'secret': 'wrong-secret'}),
+                    headers={'Content-Type': 'application/json'},
+                )
+                resp_bad = conn.getresponse()
+                resp_bad.read()
+                conn.close()
+                self.assertEqual(resp_bad.status, 403)
+                self.assertFalse(stop_event.is_set())
+
+                # 2. Unsupported action -> HTTP 400
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                conn.request(
+                    'POST',
+                    '/api/admin/power',
+                    body=json.dumps({'action': 'reboot_os', 'secret': SERVER_CONFIG['secret_key']}),
+                    headers={'Content-Type': 'application/json'},
+                )
+                resp_invalid_action = conn.getresponse()
+                resp_invalid_action.read()
+                conn.close()
+                self.assertEqual(resp_invalid_action.status, 400)
+
+                # 3. Valid stop request -> HTTP 200 and triggers shutdown callback
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                conn.request(
+                    'POST',
+                    '/api/admin/power',
+                    body=json.dumps({'action': 'stop', 'secret': SERVER_CONFIG['secret_key']}),
+                    headers={'Content-Type': 'application/json'},
+                )
+                resp_ok = conn.getresponse()
+                payload_ok = json.loads(resp_ok.read().decode('utf-8'))
+                conn.close()
+
+                self.assertEqual(resp_ok.status, 200)
+                self.assertEqual(payload_ok.get('status'), 'stopping')
+                self.assertTrue(stop_event.wait(timeout=2.0))
+                server_thread.join(timeout=2.0)
+                self.assertFalse(server_thread.is_alive())
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

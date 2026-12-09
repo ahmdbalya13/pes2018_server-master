@@ -88,6 +88,31 @@
                                 Konsol PS3 di jaringan LAN <strong>{{ $server['rental_name'] }}</strong> sudah dapat masuk ke menu <strong>Online → Friendly Match</strong> untuk membuat room dan bertanding 1v1 tanpa login akun PSN.
                             </p>
                         </div>
+
+                        <!-- Server Power Controls (When Online) -->
+                        <div class="flex flex-wrap items-center gap-2.5 pt-1">
+                            <flux:button
+                                variant="subtle"
+                                size="sm"
+                                icon="arrow-path"
+                                wire:click="confirmPowerAction('restart')"
+                                data-test="power-restart-btn"
+                                class="cursor-pointer border border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-800"
+                            >
+                                Restart Server
+                            </flux:button>
+
+                            <flux:button
+                                variant="danger"
+                                size="sm"
+                                icon="stop"
+                                wire:click="confirmPowerAction('stop')"
+                                data-test="power-stop-btn"
+                                class="cursor-pointer"
+                            >
+                                Matikan Server
+                            </flux:button>
+                        </div>
                     </div>
 
                     <!-- Game Target & Enabled Modes Pills -->
@@ -139,6 +164,22 @@
                                 Panel website ini tetap aktif, tetapi belum dapat terhubung ke program utama server PS3. Selama server mati, konsol PS3 tidak bisa masuk ke lobi Online LAN.
                             </p>
                         </div>
+
+                        <!-- Big One-Click Start Button (When Offline) -->
+                        <div class="flex flex-wrap items-center gap-3 pt-1">
+                            <button
+                                type="button"
+                                wire:click="startServer"
+                                wire:loading.attr="disabled"
+                                wire:target="startServer"
+                                data-test="power-start-btn"
+                                class="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-emerald-500 disabled:opacity-60 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                            >
+                                <flux:icon.play class="size-4" />
+                                <span wire:loading.remove wire:target="startServer">Nyalakan Server PES 2018</span>
+                                <span wire:loading wire:target="startServer">Menyalakan Server...</span>
+                            </button>
+                        </div>
                     </div>
 
                     <!-- Plain-Language Action Steps for Non-Technical Operator -->
@@ -148,9 +189,9 @@
                             Langkah Penanganan Cepat Operator
                         </div>
                         <ol class="mt-2 list-inside list-decimal space-y-1 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
-                            <li>Pastikan komputer server utama menyala dan program server PES 2018 (Python) sudah dijalankan.</li>
-                            <li>Klik tombol <strong>Segarkan</strong> di kanan atas halaman ini setelah server dinyalakan.</li>
-                            <li>Jika server sedang dirawat, pelanggan tetap bisa bermain <strong>Offline 2 Stik</strong> seperti biasa.</li>
+                            <li>Klik tombol hijau <strong>Nyalakan Server PES 2018</strong> di atas untuk menghidupkan mesin server langsung dari panel ini.</li>
+                            <li>Jika di server Ubuntu/VPS pertama kali, pastikan teknisi sudah menjalankan <code>sudo bash back-end/setup_power_ubuntu.sh</code> satu kali.</li>
+                            <li>Selama server sedang dirawat, pelanggan tetap bisa bermain <strong>Offline 2 Stik</strong> seperti biasa.</li>
                         </ol>
                     </div>
                 </div>
@@ -534,4 +575,48 @@
             </div>
         </section>
     </div>
+
+    <!-- Safety Confirmation Modal for Stop / Restart -->
+    <flux:modal
+        name="power-confirm-modal"
+        class="max-w-md md:min-w-md"
+        wire:model="showPowerModal"
+    >
+        <div class="space-y-5">
+            <div class="space-y-2">
+                <flux:heading size="lg">
+                    {{ $pendingPowerAction === 'stop' ? 'Matikan Mesin Server PES 2018?' : 'Restart Mesin Server PES 2018?' }}
+                </flux:heading>
+                <flux:text>
+                    @if ($pendingPowerAction === 'stop')
+                        Seluruh layanan port PS3 (DNS, Login Web, dan Lobi Room) akan dihentikan. Panel website ini tetap aktif sehingga Anda bisa menyalakannya kembali kapan saja.
+                    @else
+                        Server akan dimatikan sejenak lalu dinyalakan ulang secara otomatis (proses sekitar 2–4 detik).
+                    @endif
+                </flux:text>
+            </div>
+
+            @if (($stats['connected_ps3'] ?? 0) > 0 || ($stats['active_matches'] ?? 0) > 0)
+                <div class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs leading-relaxed text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                    <strong>Peringatan Sesi Aktif:</strong> Saat ini terdeteksi <strong>{{ $stats['connected_ps3'] }} konsol PS3 online</strong> dan <strong>{{ $stats['active_matches'] }} pertandingan berjalan</strong>. Melanjutkan aksi ini akan memutus koneksi lobi mereka.
+                </div>
+            @endif
+
+            <div class="flex justify-end gap-2.5">
+                <flux:button type="button" variant="ghost" wire:click="closePowerModal" class="cursor-pointer">
+                    Batal
+                </flux:button>
+
+                <flux:button
+                    type="button"
+                    :variant="$pendingPowerAction === 'stop' ? 'danger' : 'primary'"
+                    wire:click="executeConfirmedPowerAction"
+                    data-test="confirm-power-action-btn"
+                    class="cursor-pointer"
+                >
+                    {{ $pendingPowerAction === 'stop' ? 'Ya, Matikan Server' : 'Ya, Restart Sekarang' }}
+                </flux:button>
+            </div>
+        </div>
+    </flux:modal>
 </div>

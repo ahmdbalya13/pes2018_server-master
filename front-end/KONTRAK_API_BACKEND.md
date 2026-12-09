@@ -160,3 +160,20 @@ Membaca dan menyimpan profil pemain lokal di database SQLite `pes2018_rental.db`
     "formation": "4-3-3"
   }
   ```
+
+### E. `GET /api/admin/subscriptions` & `POST /api/admin/subscriptions`
+Mengelola sistem *Free Trial* 12 jam ID PSN, perpanjangan paket langganan, dan pemblokiran / *auto-kick* langsung dari halaman `/subscriptions`:
+* **`GET /api/admin/subscriptions`** → Mengembalikan `settings`, `stats`, dan daftar `subscriptions` beserta status *online* real-time konsol.
+* **`POST /api/admin/subscriptions`** → Mendukung `action`: `grant`, `block`, `kick`, `delete`, dan `update_settings`.
+
+### F. `POST /api/admin/power` *(Khusus Loopback `127.0.0.1`)*
+Mematikan (*graceful shutdown*) proses server Python dari tombol **Matikan Server / Restart Server** pada beranda `/dashboard`. Wajib dikirim dari host lokal (`127.0.0.1` / `::1`) beserta `secret_key` internal:
+```json
+{
+  "action": "stop",
+  "secret": "g442-pes2018-ps3-local-server"
+}
+```
+Untuk menyalakan server kembali (`start` / `restart`), `PesServerDataService::controlServerPower()` otomatis memilih driver yang sesuai:
+* **Ubuntu / VPS (Produksi):** Menggunakan `sudo -n systemctl start|stop|restart pes2018` setelah menjalankan skrip satu kali `sudo bash back-end/setup_power_ubuntu.sh`.
+* **Windows (Pengembangan Lokal):** Menjalankan proses latar belakang `Start-Process python core/server.py -WindowStyle Hidden` dan memantau kesiapan API di port `5739`.

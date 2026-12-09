@@ -14,6 +14,10 @@ class ServerOverview extends Component
 
     public int $pollSeconds = 3;
 
+    public bool $showPowerModal = false;
+
+    public string $pendingPowerAction = 'stop';
+
     /** @var array<string, mixed> */
     public array $server = [];
 
@@ -54,6 +58,56 @@ class ServerOverview extends Component
             text: $this->server['is_online']
                 ? 'Status server diperbarui — seluruh layanan berjalan normal.'
                 : 'Server PES 2018 masih belum terjangkau (Offline).'
+        );
+    }
+
+    public function startServer(PesServerDataService $dataService): void
+    {
+        $result = $dataService->controlServerPower('start');
+
+        if (! $this->isLiveMode && $result['ok']) {
+            $this->previewMode = 'online';
+        }
+
+        $this->syncFromService($dataService);
+
+        Flux::toast(
+            variant: $result['ok'] ? 'success' : 'danger',
+            text: $result['message']
+        );
+    }
+
+    public function confirmPowerAction(string $action): void
+    {
+        if (! in_array($action, ['stop', 'restart'], true)) {
+            return;
+        }
+
+        $this->pendingPowerAction = $action;
+        $this->showPowerModal = true;
+    }
+
+    public function closePowerModal(): void
+    {
+        $this->showPowerModal = false;
+    }
+
+    public function executeConfirmedPowerAction(PesServerDataService $dataService): void
+    {
+        $action = $this->pendingPowerAction;
+        $this->showPowerModal = false;
+
+        $result = $dataService->controlServerPower($action);
+
+        if (! $this->isLiveMode && $result['ok']) {
+            $this->previewMode = $result['target_state'] === 'offline' ? 'offline' : 'online';
+        }
+
+        $this->syncFromService($dataService);
+
+        Flux::toast(
+            variant: $result['ok'] ? ($action === 'stop' ? 'warning' : 'success') : 'danger',
+            text: $result['message']
         );
     }
 

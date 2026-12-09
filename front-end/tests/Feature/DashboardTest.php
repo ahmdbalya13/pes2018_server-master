@@ -271,4 +271,32 @@ class DashboardTest extends TestCase
             ->call('saveSettings')
             ->assertHasNoErrors();
     }
+
+    public function test_server_overview_power_controls_stop_start_and_restart_server(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+
+        Livewire::test(ServerOverview::class)
+            ->assertSee('Server Siap Digunakan')
+            ->assertSee('Matikan Server')
+            ->assertSee('Restart Server')
+            ->call('confirmPowerAction', 'stop')
+            ->assertSet('showPowerModal', true)
+            ->assertSet('pendingPowerAction', 'stop')
+            ->assertSee('Peringatan Sesi Aktif')
+            ->call('executeConfirmedPowerAction')
+            ->assertSet('showPowerModal', false)
+            ->assertSee('Server Mati / Tidak Terjangkau')
+            ->assertSee('Nyalakan Server PES 2018')
+            ->call('startServer')
+            ->assertSee('Server Siap Digunakan')
+            ->call('confirmPowerAction', 'restart')
+            ->assertSet('showPowerModal', true)
+            ->assertSet('pendingPowerAction', 'restart')
+            ->call('executeConfirmedPowerAction')
+            ->assertSet('showPowerModal', false)
+            ->assertSee('Server Siap Digunakan')
+            ->assertHasNoErrors();
+    }
 }

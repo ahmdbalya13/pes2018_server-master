@@ -53,6 +53,7 @@ class PES2018ServerState:
         self.started_at = time.time()
         self.gate_server = None
         self.ncl_dispatcher = None
+        self.shutdown_callback = None
         self.service_status = {
             'dns': False,
             'http_ntl': False,
@@ -748,6 +749,37 @@ def make_handler(state: PES2018ServerState):
                 self._send_json({'error': f"Unsupported action '{action}'"}, status=400)
                 return
 
+            if path == '/api/admin/power':
+                client_ip = self.client_address[0] if self.client_address else 'unknown'
+                if client_ip not in ('127.0.0.1', '::1', 'localhost'):
+                    self._send_json({'error': 'Power control is restricted to local host only'}, status=403)
+                    return
+
+                expected_secret = str(SERVER_CONFIG.get('secret_key') or '')
+                provided_secret = str(data.get('secret') or '')
+                if expected_secret and provided_secret != expected_secret:
+                    self._send_json({'error': 'Invalid power control secret'}, status=403)
+                    return
+
+                action = str(data.get('action') or '').strip().lower()
+                if action != 'stop':
+                    self._send_json({'error': f"Unsupported power action '{action}'"}, status=400)
+                    return
+
+                cb = getattr(state, 'shutdown_callback', None)
+                if not callable(cb):
+                    self._send_json({'error': 'Shutdown callback unavailable'}, status=503)
+                    return
+
+                self._send_json({'status': 'stopping', 'pid': os.getpid()}, status=200)
+
+                def _delayed_stop():
+                    time.sleep(0.15)
+                    cb()
+
+                threading.Thread(target=_delayed_stop, daemon=True).start()
+                return
+
             client_ip = self.client_address[0] if self.client_address else 'unknown'
             state.record_ntl_request(client_ip, 'POST', self.path, self._headers_dict(), raw_body)
             self._send_json({'error': f'Invalid path: {path}'}, status=404)
@@ -822,7 +854,10 @@ def create_server(host=None, port=None, db_path=None, log_dir='logs', state=None
     host = host or SERVER_CONFIG.get('host', '0.0.0.0')
     port = port if port is not None else SERVER_CONFIG.get('port', 5739)
     state = state or PES2018ServerState(db_path=db_path, log_dir=log_dir)
-    return _ReusableThreadingHTTPServer((host, port), make_handler(state)), state
+    srv = _ReusableThreadingHTTPServer((host, port), make_handler(state))
+    if state.shutdown_callback is None:
+        state.shutdown_callback = srv.shutdown
+    return srv, state
 
 
 if __name__ == '__main__':
@@ -918,10 +953,19 @@ if __name__ == '__main__':
                 shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind DNS port {dns_port}: {e}", exc=e, include_context=False)
         threading.Thread(target=_run_dns, daemon=True).start()
 
-    print(f"[SERVER] PES 2018 (PS3) API Server - {GAME_CONFIG['rental_name']} running on {shared_state.lan_ip}:{main_srv.server_port}")
+    pid_file_path = os.path.join(shared_state.log_dir, 'server.pid')
     try:
-        main_srv.serve_forever()
-    except KeyboardInterrupt:
+        with open(pid_file_path, 'w', encoding='utf-8') as pf:
+            pf.write(str(os.getpid()))
+    except OSError:
+        pass
+
+    shutdown_once = threading.Event()
+
+    def _graceful_shutdown():
+        if shutdown_once.is_set():
+            return
+        shutdown_once.set()
         print("\nShutting down PES 2018 server...")
         shared_state.error_tracker.log_session_stop()
         if gw_fwd:
@@ -934,4 +978,19 @@ if __name__ == '__main__':
             gate_srv.stop()
         if http80_srv:
             http80_srv.shutdown()
+        try:
+            if os.path.exists(pid_file_path):
+                os.remove(pid_file_path)
+        except OSError:
+            pass
         main_srv.shutdown()
+
+    shared_state.shutdown_callback = _graceful_shutdown
+
+    print(f"[SERVER] PES 2018 (PS3) API Server - {GAME_CONFIG['rental_name']} running on {shared_state.lan_ip}:{main_srv.server_port}")
+    try:
+        main_srv.serve_forever()
+    except KeyboardInterrupt:
+        _graceful_shutdown()
+    finally:
+        _graceful_shutdown()
