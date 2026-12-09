@@ -64,6 +64,8 @@ class PES2018GateServer:
             lobbies=getattr(state, 'lobbies', None),
             matches=getattr(state, 'matches', None),
             subscriptions=getattr(state, 'subscriptions', None),
+            public_ip=getattr(state, 'public_ip', None),
+            local_ip=getattr(state, 'local_ip', None),
         )
         if state is not None:
             state.ncl_dispatcher = self.dispatcher

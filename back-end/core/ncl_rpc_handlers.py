@@ -14,6 +14,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
+from config.config import select_advertise_ip
 from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
@@ -162,8 +163,12 @@ class PES2018NCLDispatcher:
         lobbies: Optional[LobbyManager] = None,
         matches: Optional[MatchManager] = None,
         subscriptions: Optional[SubscriptionStore] = None,
+        public_ip: Optional[str] = None,
+        local_ip: Optional[str] = None,
     ):
         self.lan_ip = lan_ip
+        self.public_ip = (public_ip or '').strip() or None
+        self.local_ip = (local_ip or '').strip() or lan_ip
         self.gate_port = int(gate_port)
         self.http_port = int(http_port)
         self.profiles = profiles or PlayerProfileStore()
@@ -466,10 +471,16 @@ class PES2018NCLDispatcher:
                     'list_data': [item],
                 })
 
-    def _http_base(self) -> str:
+    def resolve_ip_for_client(self, client_ip: str = '') -> str:
+        if self.public_ip:
+            return select_advertise_ip(client_ip, public_ip=self.public_ip, local_ip=self.local_ip)
+        return self.lan_ip
+
+    def _http_base(self, client_ip: str = '') -> str:
+        host_ip = self.resolve_ip_for_client(client_ip)
         if self.http_port == 80:
-            return f"http://{self.lan_ip}"
-        return f"http://{self.lan_ip}:{self.http_port}"
+            return f"http://{host_ip}"
+        return f"http://{host_ip}:{self.http_port}"
 
     def _get_or_assign_player(self, client_ip: str, hint_name: Optional[str] = None) -> Dict[str, Any]:
         with self.lock:
@@ -534,10 +545,10 @@ class PES2018NCLDispatcher:
                 pinfo['name'] = hint_name
             return pinfo
 
-    def build_url_list(self) -> List[Dict[str, str]]:
+    def build_url_list(self, client_ip: str = '') -> List[Dict[str, str]]:
         # Keep 12 items (MessagePack fixarray 0x9c) and ~840B (< 1024B) total wire frame
         # so the response fits cleanly without compression and covers all Friendly Match HTTP lookups.
-        base = self._http_base()
+        base = self._http_base(client_ip)
         return [
             {'type': 'EULA_PES', 'url': f'{base}/VT088-U1/eula/eula_pes.txt'},
             {'type': 'EULA_MYCLUB', 'url': f'{base}/VT088-U1/eula/eula_myclub.txt'},
@@ -597,10 +608,11 @@ class PES2018NCLDispatcher:
             # OnlineLoginTaskConnectAccount (@ va=0x00b49054) increments retry_idx and aborts with QIMJ174
             # if retry_idx >= account_count (e.g. if OnlineSystemClient is still finishing GATE disconnect
             # for 1-2 frames). Providing 3 ACCOUNT entries (<=5 max) gives it clean retry headroom.
+            adv_ip = self.resolve_ip_for_client(client_ip)
             svrlist = [
                 {
                     'svrtype': 'GATE',
-                    'svraddr': self.lan_ip,
+                    'svraddr': adv_ip,
                     'svrport': self.gate_port,
                     'player_num': len(self.pid_info),
                     'max_player_num': 100,
@@ -608,7 +620,7 @@ class PES2018NCLDispatcher:
                 },
                 {
                     'svrtype': 'ACCOUNT',
-                    'svraddr': self.lan_ip,
+                    'svraddr': adv_ip,
                     'svrport': self.gate_port,
                     'player_num': len(self.pid_info),
                     'max_player_num': 100,
@@ -616,7 +628,7 @@ class PES2018NCLDispatcher:
                 },
                 {
                     'svrtype': 'ACCOUNT',
-                    'svraddr': self.lan_ip,
+                    'svraddr': adv_ip,
                     'svrport': self.gate_port,
                     'player_num': len(self.pid_info),
                     'max_player_num': 100,
@@ -624,7 +636,7 @@ class PES2018NCLDispatcher:
                 },
                 {
                     'svrtype': 'ACCOUNT',
-                    'svraddr': self.lan_ip,
+                    'svraddr': adv_ip,
                     'svrport': self.gate_port,
                     'player_num': len(self.pid_info),
                     'max_player_num': 100,
@@ -632,7 +644,7 @@ class PES2018NCLDispatcher:
                 },
                 {
                     'svrtype': 'MENU',
-                    'svraddr': self.lan_ip,
+                    'svraddr': adv_ip,
                     'svrport': self.gate_port,
                     'player_num': len(self.pid_info),
                     'max_player_num': 100,
@@ -640,7 +652,7 @@ class PES2018NCLDispatcher:
                 },
                 {
                     'svrtype': 'MENU',
-                    'svraddr': self.lan_ip,
+                    'svraddr': adv_ip,
                     'svrport': self.gate_port,
                     'player_num': len(self.pid_info),
                     'max_player_num': 100,
@@ -657,7 +669,7 @@ class PES2018NCLDispatcher:
 
         if msgid in ('CMD_GET_URLLIST', 'CMD_GET_TRIAL_URLLIST'):
             # Verified @ va=0x015a1c24 & 0x00b7f000: requires url_num (int) + ulist ([{'type': str, 'url': str}])
-            ulist = self.build_url_list()
+            ulist = self.build_url_list(client_ip=client_ip)
             return {
                 'msgid': msgid,
                 'rqid': rqid,

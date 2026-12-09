@@ -1025,6 +1025,81 @@ class TestPES2018Server(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_vps_split_horizon_ip_routing_and_tcp_dns_support(self):
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import PES2018ServerState
+        from network.dns_server import LocalDNS, SimpleDNSServer
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Split-horizon DNS: external players get VPS public IP, same-LAN players get local LAN IP
+            dns = LocalDNS(
+                public_ip='203.175.10.20',
+                local_ip='192.168.1.10',
+                research_mode=False,
+            )
+            q_gate = build_dns_query('pes18-ps3us-gate.cs.konami.net', qtype=1)
+            resp_ext = dns.handle_packet(q_gate, '114.122.45.67')
+            resp_lan = dns.handle_packet(q_gate, '192.168.1.35')
+            self.assertEqual(socket.inet_ntoa(resp_ext[-4:]), '203.175.10.20')
+            self.assertEqual(socket.inet_ntoa(resp_lan[-4:]), '192.168.1.10')
+
+            # Reverse PTR lookup returns NXDOMAIN (rcode=3), never SERVFAIL (rcode=2)
+            q_ptr = build_dns_query('10.1.168.192.in-addr.arpa', qtype=12)
+            resp_ptr = dns.handle_packet(q_ptr, '114.122.45.67')
+            (_, resp_flags, _, _, _, _) = struct.unpack('!HHHHHH', resp_ptr[:12])
+            self.assertEqual(resp_flags & 0x0F, 3)
+
+            # 2. GateInfo.php & NCL CMD_GET_SVRLIST / CMD_GET_URLLIST advertise VPS IP to external players
+            state = PES2018ServerState(
+                db_path=os.path.join(td, 'vps_test.db'),
+                log_dir=td,
+                public_ip='203.175.10.20',
+                local_ip='192.168.1.10',
+            )
+            self.assertIn('http://203.175.10.20/ntl/api/PutLog.php', state.build_gate_info_text('114.122.45.67'))
+            self.assertIn('http://192.168.1.10/ntl/api/PutLog.php', state.build_gate_info_text('192.168.1.35'))
+
+            disp = PES2018NCLDispatcher(
+                lan_ip=state.lan_ip,
+                public_ip='203.175.10.20',
+                local_ip='192.168.1.10',
+                profiles=state.profiles,
+                subscriptions=state.subscriptions,
+            )
+            svr_ext = disp.handle_rpc({'msgid': 'CMD_GET_SVRLIST', 'rqid': 1}, client_ip='114.122.45.67')
+            svr_lan = disp.handle_rpc({'msgid': 'CMD_GET_SVRLIST', 'rqid': 2}, client_ip='192.168.1.35')
+            self.assertEqual(svr_ext['svrlist'][0]['svraddr'], '203.175.10.20')
+            self.assertEqual(svr_lan['svrlist'][0]['svraddr'], '192.168.1.10')
+
+            urls_ext = disp.handle_rpc({'msgid': 'CMD_GET_URLLIST', 'rqid': 3}, client_ip='114.122.45.67')
+            self.assertTrue(urls_ext['ulist'][0]['url'].startswith('http://203.175.10.20/'))
+
+            # 3. SimpleDNSServer answers over TCP Port 53 as well as UDP
+            sock_probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock_probe.bind(('127.0.0.1', 0))
+            free_port = sock_probe.getsockname()[1]
+            sock_probe.close()
+
+            dns_srv = SimpleDNSServer(dns, host='127.0.0.1', port=free_port, enable_tcp=True)
+            t = threading.Thread(target=dns_srv.start, daemon=True)
+            t.start()
+            try:
+                deadline = threading.Event()
+                for _ in range(20):
+                    if dns_srv.tcp_sock is not None:
+                        break
+                    deadline.wait(0.05)
+
+                with socket.create_connection(('127.0.0.1', free_port), timeout=2.0) as tsock:
+                    tsock.sendall(struct.pack('!H', len(q_gate)) + q_gate)
+                    hdr = LocalDNS._recv_exact(tsock, 2)
+                    (rlen,) = struct.unpack('!H', hdr)
+                    tcp_resp = LocalDNS._recv_exact(tsock, rlen)
+                    self.assertEqual(socket.inet_ntoa(tcp_resp[-4:]), '203.175.10.20')
+            finally:
+                dns_srv.stop()
+                t.join(timeout=2.0)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

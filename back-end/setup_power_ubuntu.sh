@@ -2,18 +2,22 @@
 set -euo pipefail
 
 # ==============================================================================
-# Auto-Setup Systemd & Sudoers Terbatas untuk Kontrol Tombol Nyala/Mati Web
-# Jalankan satu kali di Ubuntu / Debian VPS:
-#   sudo bash back-end/setup_power_ubuntu.sh [nama_user_web_opsional]
+# Auto-Setup Systemd, Firewall Port, & Sudoers Tombol Daya Web
+# Cara pakai:
+#   1. Langsung di VPS (IP publik terdeteksi otomatis):
+#        sudo bash back-end/setup_power_ubuntu.sh
+#   2. Menentukan IP Publik VPS secara eksplisit (mis. VPS NAT / Tunnel ke PC):
+#        sudo bash back-end/setup_power_ubuntu.sh 203.175.xx.xxx
 # ==============================================================================
 
 if [[ "${EUID}" -ne 0 ]]; then
     echo "[ERROR] Jalankan skrip ini menggunakan sudo:"
-    echo "        sudo bash back-end/setup_power_ubuntu.sh"
+    echo "        sudo bash back-end/setup_power_ubuntu.sh [IP_PUBLIK_VPS_OPSIONAL]"
     exit 1
 fi
 
 BACKEND_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FRONTEND_DIR="$(cd "${BACKEND_DIR}/.." && pwd)/front-end"
 PYTHON_BIN="$(command -v python3 || true)"
 
 if [[ -z "${PYTHON_BIN}" ]]; then
@@ -21,13 +25,34 @@ if [[ -z "${PYTHON_BIN}" ]]; then
     exit 1
 fi
 
-PANEL_USER="${1:-${SUDO_USER:-www-data}}"
+PUBLIC_IP_ARG=""
+PANEL_USER="${SUDO_USER:-www-data}"
+
+for arg in "$@"; do
+    if [[ "${arg}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        PUBLIC_IP_ARG="${arg}"
+    elif [[ "${arg}" == --public-ip=* ]]; then
+        PUBLIC_IP_ARG="${arg#*=}"
+    else
+        PANEL_USER="${arg}"
+    fi
+done
+
 SERVICE_NAME="pes2018"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 SUDOERS_TMP="/tmp/pes2018-panel.sudoers"
 SUDOERS_FILE="/etc/sudoers.d/pes2018-panel"
 
-echo "[1/4] Membuat systemd unit ${SERVICE_FILE}..."
+ENV_LINE=""
+if [[ -n "${PUBLIC_IP_ARG}" ]]; then
+    ENV_LINE="Environment=\"PES_PUBLIC_IP=${PUBLIC_IP_ARG}\""
+    echo "[INFO] Menggunakan IP Publik VPS untuk pemain luar: ${PUBLIC_IP_ARG}"
+    if [[ -f "${FRONTEND_DIR}/.env" ]]; then
+        sed -i "s/^PES_SERVER_LAN_IP=.*/PES_SERVER_LAN_IP=${PUBLIC_IP_ARG}/" "${FRONTEND_DIR}/.env" || true
+    fi
+fi
+
+echo "[1/5] Membuat systemd unit ${SERVICE_FILE}..."
 cat > "${SERVICE_FILE}" <<EOF
 [Unit]
 Description=PES 2018 (PS3) Local & Community Server - G442 Playstation
@@ -38,6 +63,7 @@ Wants=network-online.target
 Type=simple
 User=root
 WorkingDirectory=${BACKEND_DIR}
+${ENV_LINE}
 ExecStart=${PYTHON_BIN} ${BACKEND_DIR}/core/server.py
 Restart=on-failure
 RestartSec=3
@@ -53,9 +79,22 @@ if id "${PANEL_USER}" >/dev/null 2>&1; then
     chown -R "${PANEL_USER}:${PANEL_USER}" "${BACKEND_DIR}/logs" "${BACKEND_DIR}/data" || true
 fi
 
+echo "[2/5] Membuka port firewall (UFW) jika UFW aktif..."
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw allow 53/udp >/dev/null || true
+    ufw allow 53/tcp >/dev/null || true
+    ufw allow 80/tcp >/dev/null || true
+    ufw allow 443/tcp >/dev/null || true
+    ufw allow 12000/tcp >/dev/null || true
+    ufw allow 3478/udp >/dev/null || true
+    ufw allow 5740/udp >/dev/null || true
+    ufw allow 8080/tcp >/dev/null || true
+    echo "       Port UFW (53, 80, 443, 12000, 3478, 5740, 8080) telah diizinkan."
+fi
+
 SYSTEMCTL_BIN="$(command -v systemctl)"
 
-echo "[2/4] Menyiapkan izin tombol Nyala/Mati tanpa password untuk user '${PANEL_USER}' & 'www-data'..."
+echo "[3/5] Menyiapkan izin tombol Nyala/Mati tanpa password untuk user '${PANEL_USER}' & 'www-data'..."
 {
     echo "# Izin terbatas khusus kontrol service pes2018 dari Dashboard Laravel"
     if id "${PANEL_USER}" >/dev/null 2>&1; then
@@ -70,12 +109,12 @@ chmod 0440 "${SUDOERS_TMP}"
 visudo -cf "${SUDOERS_TMP}"
 mv "${SUDOERS_TMP}" "${SUDOERS_FILE}"
 
-echo "[3/4] Memuat ulang systemd dan mengaktifkan ${SERVICE_NAME}.service..."
+echo "[4/5] Memuat ulang systemd dan mengaktifkan ${SERVICE_NAME}.service..."
 systemctl daemon-reload
 systemctl enable "${SERVICE_NAME}"
 systemctl restart "${SERVICE_NAME}"
 
-echo "[4/4] Selesai! Status layanan saat ini:"
+echo "[5/5] Selesai! Status layanan saat ini:"
 systemctl --no-pager --full status "${SERVICE_NAME}" | head -n 12 || true
 echo ""
-echo "Tombol Nyalakan / Restart / Matikan Server di Dashboard Laravel (Port 8080) kini sudah aktif!"
+echo "Server PES 2018 & kontrol tombol daya Dashboard (Port 8080) sudah aktif!"

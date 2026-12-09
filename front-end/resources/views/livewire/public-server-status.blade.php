@@ -137,7 +137,7 @@
 
                 <div class="flex items-center justify-between rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950">
                     <span class="text-zinc-500 dark:text-zinc-400">Secondary DNS</span>
-                    <span class="font-mono font-bold text-zinc-900 dark:text-white">{{ $server['secondary_dns'] ?? '0.0.0.0' }}</span>
+                    <span class="font-mono font-bold text-zinc-900 dark:text-white">{{ $server['secondary_dns'] ?? '8.8.8.8' }}</span>
                 </div>
             </div>
         </section>

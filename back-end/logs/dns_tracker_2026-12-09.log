@@ -16,3 +16,11 @@
 2026-12-09 17:27:04,636 - INFO - DNS intercepted: 192.168.1.101 -> pes18-ps3.konamionline.com (A)
 2026-12-09 17:27:04,636 - INFO - DNS intercepted: 192.168.1.101 -> ntleu.service.konami.net (A)
 2026-12-09 17:27:04,636 - INFO - DNS intercepted: 192.168.1.101 -> pes18-ps3-gate.cs.konami.net (A)
+2026-12-09 18:35:59,233 - INFO - DNS intercepted: 192.168.1.101 -> pes18-ps3.konamionline.com (A) => 192.168.1.50
+2026-12-09 18:35:59,242 - INFO - DNS intercepted: 192.168.1.101 -> ntleu.service.konami.net (A) => 192.168.1.50
+2026-12-09 18:35:59,242 - INFO - DNS intercepted: 192.168.1.101 -> pes18-ps3-gate.cs.konami.net (A) => 192.168.1.50
+2026-12-09 18:36:01,534 - INFO - DNS intercepted: 114.122.45.67 -> pes18-ps3us-gate.cs.konami.net (A) => 203.175.10.20
+2026-12-09 18:36:01,534 - INFO - DNS intercepted: 192.168.1.35 -> pes18-ps3us-gate.cs.konami.net (A) => 192.168.1.10
+2026-12-09 18:36:01,534 - INFO - DNS forwarded: 114.122.45.67 -> 10.1.168.192.in-addr.arpa (PTR)
+2026-12-09 18:36:01,607 - INFO - DNS server started on 127.0.0.1:52509 (UDP+TCP) -> 203.175.10.20
+2026-12-09 18:36:01,673 - INFO - DNS intercepted: 127.0.0.1 -> pes18-ps3us-gate.cs.konami.net (A) => 203.175.10.20

@@ -3,19 +3,21 @@ import datetime
 import json
 import logging
 import os
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if base_dir not in sys.path:
     sys.path.insert(0, base_dir)
 
-from config.config import DNS_CONFIG, GAME_CONFIG, SERVER_CONFIG, get_local_lan_ip
+from config.config import DNS_CONFIG, GAME_CONFIG, SERVER_CONFIG, get_local_lan_ip, is_private_ipv4, select_advertise_ip
 from core.error_tracker import ErrorTracker
 from core.gate_server import PES2018GateServer
 from game.lobby_manager import LobbyManager
@@ -38,12 +40,16 @@ logger = logging.getLogger('PES2018_SERVER')
 
 
 class PES2018ServerState:
-    def __init__(self, db_path=None, log_dir='logs'):
+    def __init__(self, db_path=None, log_dir='logs', public_ip=None, local_ip=None):
         self.profiles = PlayerProfileStore(db_path=db_path)
         self.subscriptions = SubscriptionStore(db_path=db_path)
         self.lobbies = LobbyManager()
         self.matches = MatchManager()
-        self.lan_ip = DNS_CONFIG.get('target_ip') or get_local_lan_ip()
+        self.local_ip = (local_ip or DNS_CONFIG.get('local_ip') or '').strip() or get_local_lan_ip()
+        self.public_ip = (public_ip or DNS_CONFIG.get('public_ip') or DNS_CONFIG.get('target_ip') or '').strip() or None
+        if not self.public_ip and not is_private_ipv4(self.local_ip):
+            self.public_ip = self.local_ip
+        self.lan_ip = self.public_ip or self.local_ip
         self.gate_port = SERVER_CONFIG.get('gate_tcp_port', 15010)
         self.log_dir = log_dir
         os.makedirs(self.log_dir, exist_ok=True)
@@ -110,14 +116,20 @@ class PES2018ServerState:
         )
         return entry
 
-    def build_gate_info_text(self) -> str:
+    def resolve_ip_for_client(self, client_ip: str = '') -> str:
+        if self.public_ip:
+            return select_advertise_ip(client_ip, public_ip=self.public_ip, local_ip=self.local_ip)
+        return self.lan_ip
+
+    def build_gate_info_text(self, client_ip: str = '') -> str:
         """
         Build Konami NTL GateInfo.php plain-text response verified against EBOOT.ELF @ va=0x012ed970..0x012ede70.
         PS3 libntl splits lines on '\\n' and keys on ':', checking:
           STATUS: 200, API_STATUS: 0, LOG_ACTIVE: 0, SERVER_TIME: <unix>, PUT_LOG_URL: <url>
         """
         http_port = SERVER_CONFIG.get('http_port', 80)
-        base = f"http://{self.lan_ip}" if http_port == 80 else f"http://{self.lan_ip}:{http_port}"
+        adv_ip = self.resolve_ip_for_client(client_ip)
+        base = f"http://{adv_ip}" if http_port == 80 else f"http://{adv_ip}:{http_port}"
         return (
             f"STATUS: 200\n"
             f"API_STATUS: 0\n"
@@ -386,7 +398,7 @@ def make_handler(state: PES2018ServerState):
         def _handle_konami_ntl(self, method: str, raw_body: bytes):
             client_ip = self.client_address[0] if self.client_address else 'unknown'
             state.record_ntl_request(client_ip, method, self.path, self._headers_dict(), raw_body)
-            self._send_text(state.build_gate_info_text(), status=200)
+            self._send_text(state.build_gate_info_text(client_ip=client_ip), status=200)
 
         def _handle_konami_id_api(self, method: str, raw_body: bytes):
             client_ip = self.client_address[0] if self.client_address else 'unknown'
@@ -819,6 +831,8 @@ class _LinuxGatewayForwarder:
     def start(self):
         if not sys.platform.startswith('linux'):
             return
+        if not is_private_ipv4(self.lan_ip):
+            return
         if hasattr(os, 'geteuid') and os.geteuid() != 0:
             return
         cmds = [
@@ -866,30 +880,34 @@ if __name__ == '__main__':
     os.chdir(base_dir)
     os.makedirs('logs', exist_ok=True)
     parser = argparse.ArgumentParser(description="PES 2018 (PS3) Main, NTL HTTP, & Gate 12000 Server")
+    parser.add_argument('--public-ip', default=None, help="Public VPS IPv4 address (e.g. 203.175.xx.xxx) advertised to external PS3 consoles")
     parser.add_argument('--no-port-80', action='store_true', help="Disable binding HTTP port 80 for /ntl/api/GateInfo.php")
+    parser.add_argument('--no-port-443', action='store_true', help="Disable binding HTTPS port 443 for TLS 1.0-1.2 PS3 probes")
     parser.add_argument('--no-gate', action='store_true', help="Disable binding Gate TCP port 12000")
-    parser.add_argument('--no-stun', action='store_true', help="Disable binding STUN UDP port 3478")
-    parser.add_argument('--no-dns', action='store_true', help="Disable binding DNS UDP port 53")
+    parser.add_argument('--no-stun', action='store_true', help="Disable binding STUN UDP ports 3478 & 5740")
+    parser.add_argument('--no-dns', action='store_true', help="Disable binding DNS UDP/TCP port 53")
     parser.add_argument('--no-gateway', action='store_true', help="Disable automatic Linux IPv4 gateway forwarding for PS3 Default Router")
     parser.add_argument('--iface', default=None, help="Linux network interface for gateway forwarding (auto-detected if omitted)")
     parser.add_argument('--gate-tls', action='store_true', help="Enable TLS 1.0-1.2 wrapper on Gate TCP port 12000")
     args = parser.parse_args()
 
-    main_srv, shared_state = create_server()
+    initial_state = PES2018ServerState(public_ip=args.public_ip)
+    main_srv, shared_state = create_server(state=initial_state)
     shared_state.error_tracker.install_global_hooks()
     shared_state.error_tracker.log_session_start(
-        f"lan_ip={shared_state.lan_ip} http={SERVER_CONFIG.get('http_port', 80)} "
-        f"api={main_srv.server_port} gate={shared_state.gate_port}"
+        f"advertise_ip={shared_state.lan_ip} public_ip={shared_state.public_ip} local_ip={shared_state.local_ip} "
+        f"http={SERVER_CONFIG.get('http_port', 80)} api={main_srv.server_port} gate={shared_state.gate_port}"
     )
     print(f"[ERROR_TRACKER] Live single-file error log active at: {shared_state.error_tracker.log_path}")
     http80_srv = None
+    https443_srv = None
     gate_srv = None
-    stun_srv = None
+    stun_srvs = []
     dns_srv = None
     gw_fwd = None
 
-    if not args.no_gateway:
-        gw_fwd = _LinuxGatewayForwarder(lan_ip=shared_state.lan_ip, iface=args.iface)
+    if not args.no_gateway and is_private_ipv4(shared_state.local_ip):
+        gw_fwd = _LinuxGatewayForwarder(lan_ip=shared_state.local_ip, iface=args.iface)
         gw_fwd.start()
 
     if not args.no_port_80:
@@ -905,6 +923,24 @@ if __name__ == '__main__':
         except OSError as e:
             print(f"[WARN] Could not bind port {http_port}: {e}")
             shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind HTTP port {http_port}: {e}", exc=e, include_context=False)
+
+    if not args.no_port_443:
+        https_port = SERVER_CONFIG.get('https_port', 443)
+        cert_file = Path('certs/server.crt')
+        key_file = Path('certs/server.key')
+        if cert_file.is_file() and key_file.is_file():
+            try:
+                https443_srv, _ = create_server(port=https_port, state=shared_state)
+                ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ssl_ctx.load_cert_chain(str(cert_file), str(key_file))
+                ssl_ctx.verify_mode = ssl.CERT_NONE
+                ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1
+                ssl_ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+                https443_srv.socket = ssl_ctx.wrap_socket(https443_srv.socket, server_side=True)
+                threading.Thread(target=https443_srv.serve_forever, daemon=True).start()
+                print(f"[NTL HTTPS] Listening on 0.0.0.0:{https_port} (TLS 1.0-1.2)")
+            except OSError as e:
+                print(f"[WARN] Optional HTTPS port {https_port} not bound: {e}")
 
     if not args.no_gate:
         gate_srv = PES2018GateServer(
@@ -924,22 +960,34 @@ if __name__ == '__main__':
         threading.Thread(target=_run_gate, daemon=True).start()
 
     if not args.no_stun:
-        stun_port = SERVER_CONFIG.get('stun_port', 3478)
-        def _run_stun():
-            try:
-                stun_srv.start()
-            except OSError as e:
-                shared_state.service_status['stun'] = False
-                print(f"[WARN] Could not bind STUN port {stun_port}: {e}")
-                shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind STUN port {stun_port}: {e}", exc=e, include_context=False)
-        stun_srv = STUNServer(port=stun_port, log_dir=shared_state.log_dir)
+        stun_ports = []
+        for sp in (SERVER_CONFIG.get('stun_port', 3478), SERVER_CONFIG.get('pes_stun_port', 5740)):
+            if sp and sp not in stun_ports:
+                stun_ports.append(int(sp))
+
         shared_state.service_status['stun'] = True
-        threading.Thread(target=_run_stun, daemon=True).start()
+        for sp in stun_ports:
+            s_inst = STUNServer(port=sp, log_dir=shared_state.log_dir)
+            stun_srvs.append(s_inst)
+
+            def _run_stun(server_obj=s_inst, port_num=sp):
+                try:
+                    server_obj.start()
+                except OSError as e:
+                    if port_num == SERVER_CONFIG.get('stun_port', 3478):
+                        shared_state.service_status['stun'] = False
+                    print(f"[WARN] Could not bind STUN port {port_num}: {e}")
+                    shared_state.error_tracker.log_error('PORT_BIND_ERROR', f"Could not bind STUN port {port_num}: {e}", exc=e, include_context=False)
+
+            threading.Thread(target=_run_stun, daemon=True).start()
 
     if not args.no_dns:
         dns_host = DNS_CONFIG.get('listen_host', '0.0.0.0')
         dns_port = DNS_CONFIG.get('listen_port', 53)
-        dns_resolver = LocalDNS(target_ip=shared_state.lan_ip)
+        dns_resolver = LocalDNS(
+            public_ip=shared_state.public_ip,
+            local_ip=shared_state.local_ip,
+        )
         dns_srv = SimpleDNSServer(dns_resolver, host=dns_host, port=dns_port)
         shared_state.service_status['dns'] = True
         def _run_dns():
@@ -974,10 +1022,12 @@ if __name__ == '__main__':
             gw_fwd.stop()
         if dns_srv:
             dns_srv.stop()
-        if stun_srv:
-            stun_srv.stop()
+        for s_inst in stun_srvs:
+            s_inst.stop()
         if gate_srv:
             gate_srv.stop()
+        if https443_srv:
+            https443_srv.shutdown()
         if http80_srv:
             http80_srv.shutdown()
         try:

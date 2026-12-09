@@ -8,7 +8,7 @@
         ['step' => 4, 'title' => 'Kabel LAN / Wi-Fi', 'detail' => 'Pilih Wired Connection (disarankan) atau Wireless.'],
         ['step' => 5, 'title' => 'IP Address: Automatic', 'detail' => 'Pilih Automatic.'],
         ['step' => 6, 'title' => 'DHCP Host Name: Do Not Set', 'detail' => 'Pilih Do Not Set.'],
-        ['step' => 7, 'title' => 'DNS Setting: Manual (WAJIB)', 'detail' => "Isi Primary DNS: {$lanIp} dan Secondary DNS: 0.0.0.0"],
+        ['step' => 7, 'title' => 'DNS Setting: Manual (WAJIB)', 'detail' => "Isi Primary DNS: {$lanIp} dan Secondary DNS: 8.8.8.8"],
         ['step' => 8, 'title' => 'MTU: Automatic', 'detail' => 'Pilih Automatic.'],
         ['step' => 9, 'title' => 'Proxy Server: Do Not Use', 'detail' => 'Pilih Do Not Use.'],
         ['step' => 10, 'title' => 'UPnP: Enable', 'detail' => 'Pilih Enable.'],
@@ -60,7 +60,7 @@
 
                     <div class="rounded-xl border border-zinc-200 bg-white px-4 py-2.5 dark:border-zinc-800 dark:bg-zinc-950">
                         <div class="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">Secondary DNS</div>
-                        <div class="mt-0.5 font-mono text-xl font-bold text-zinc-800 dark:text-zinc-200">0.0.0.0</div>
+                        <div class="mt-0.5 font-mono text-xl font-bold text-zinc-800 dark:text-zinc-200">8.8.8.8</div>
                     </div>
                 </div>
             </div>

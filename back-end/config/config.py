@@ -1,14 +1,55 @@
+import ipaddress
+import os
 import socket
 
 
 def get_local_lan_ip() -> str:
-    """Detect the PC's local LAN IP address for PS3 DNS redirection."""
+    """Detect the host's primary outbound IPv4 address (returns public IP directly if running on a non-NAT VPS)."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("8.8.8.8", 80))
             return s.getsockname()[0]
     except OSError:
         return "127.0.0.1"
+
+
+def is_private_ipv4(ip_str: str) -> bool:
+    """Return True if ip_str is an RFC1918 / loopback / link-local IPv4 address."""
+    try:
+        addr = ipaddress.ip_address(str(ip_str).strip())
+        return addr.version == 4 and (addr.is_private or addr.is_loopback or addr.is_link_local)
+    except ValueError:
+        return False
+
+
+def same_private_24_subnet(ip_a: str, ip_b: str) -> bool:
+    """Return True when both IPs are private IPv4 addresses in the same /24 LAN subnet."""
+    if not (is_private_ipv4(ip_a) and is_private_ipv4(ip_b)):
+        return False
+    parts_a = str(ip_a).strip().split('.')
+    parts_b = str(ip_b).strip().split('.')
+    return len(parts_a) == 4 and len(parts_b) == 4 and parts_a[:3] == parts_b[:3]
+
+
+def select_advertise_ip(client_ip: str, public_ip: str = None, local_ip: str = None) -> str:
+    """
+    Split-horizon IP selector:
+    - Same-LAN PS3 clients (e.g. 192.168.1.x talking to 192.168.1.10) receive local_ip for direct LAN speed.
+    - External / internet PS3 clients receive public_ip (e.g. VPS IP 203.175.xx.xxx) whenever configured/detected.
+    """
+    loc = (local_ip or '').strip() or get_local_lan_ip()
+    pub = (public_ip or '').strip()
+    if not pub and not is_private_ipv4(loc):
+        pub = loc
+
+    if pub:
+        if client_ip and same_private_24_subnet(client_ip, loc):
+            return loc
+        if client_ip in ('127.0.0.1', '::1', 'localhost') and is_private_ipv4(loc):
+            return pub
+        return pub
+
+    return loc
 
 
 # Proposal: PES 2018 (PS3) Local Rental Server - G442 Playstation
@@ -53,9 +94,14 @@ PES2018_DOMAINS = [
 DNS_CONFIG = {
     'listen_host': '0.0.0.0',
     'listen_port': 53,
-    # IP Ubuntu Server G442 Playstation di jaringan LAN (ubah ke None untuk auto-detect)
-    'target_ip': '192.168.1.10',
+    # Set PES_PUBLIC_IP (misal IP Publik VPS 203.175.xx.xxx) di environment atau isi di bawah.
+    # Jika None, otomatis mendeteksi IP publik VPS atau IP LAN aktif mesin ini.
+    'target_ip': os.environ.get('PES_PUBLIC_IP') or os.environ.get('PES_SERVER_IP') or None,
+    'public_ip': os.environ.get('PES_PUBLIC_IP') or None,
+    'local_ip': os.environ.get('PES_LOCAL_IP') or None,
     'upstream_dns': '8.8.8.8',
+    'upstream_dns_list': ['8.8.8.8', '1.1.1.1', '8.8.4.4'],
+    'enable_tcp_dns': True,
     'research_mode': True,  # Stage 1: log all DNS queries from PS3
 }
 

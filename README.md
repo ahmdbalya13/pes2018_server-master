@@ -180,14 +180,14 @@ Pendaftaran akun publik (`/register`) ditutup permanen. Akun pengelola terbagi m
 ```bash
 cd back-end
 
-# 1. Jalankan suite pengujian Python (18 unit & integration test)
+# 1. Jalankan suite pengujian Python (19 unit & integration test)
 python3 -m unittest tests/verify_pes2018.py -v
 
-# 2. (Khusus Ubuntu / VPS — Cukup 1x) Pasang service systemd & izin tombol Nyala/Mati web
-sudo bash setup_power_ubuntu.sh
+# 2. (Khusus Ubuntu / VPS — Cukup 1x) Pasang systemd, buka port UFW, & set IP Publik VPS untuk pemain luar
+sudo bash setup_power_ubuntu.sh 203.175.xx.xxx
 
-# Atau jalankan manual di terminal (butuh root/sudo untuk UDP 53 & TCP 80)
-sudo python3 core/server.py
+# Atau jalankan manual di terminal (mendukung flag --public-ip 203.175.xx.xxx)
+sudo python3 core/server.py --public-ip 203.175.xx.xxx
 ```
 
 ### B. Menjalankan Portal & Web Dashboard (`front-end/`)
@@ -207,9 +207,9 @@ php artisan serve --host=0.0.0.0 --port=8080
 ```
 
 * **Akses Browser:** `http://localhost:8080` atau `http://<IP-SERVER>:8080`
-* **Akun Super Admin Awal (Seeder):**
-  * **Email:** `operator@g442.local` *(segera ganti password melalui menu **Ganti Password** setelah login pertama di server produksi)*
-  * **Kata Sandi Awal:** `password`
+* **Akun Awal (Seeder / Perintah Reset `php artisan pes:reset-admin`):**
+  * **Super Admin:** `admin@g442.local` / kata sandi awal `password`
+  * **Admin:** `operator@g442.local` / kata sandi awal `password`
 * **Menjalankan Suite Pengujian Front-End (36 Test Pest):**
   ```bash
   php vendor/bin/pest

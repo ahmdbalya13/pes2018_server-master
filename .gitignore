@@ -1,0 +1,14 @@
+# Python bytecode & cache
+**/__pycache__/
+*.py[cod]
+
+# Runtime logs, PID, & packet captures
+back-end/logs/*.log
+back-end/logs/*.jsonl
+back-end/logs/*.pid
+*.pcap
+
+# Runtime SQLite databases
+back-end/data/*.db
+back-end/data/*.db-wal
+back-end/data/*.db-shm
