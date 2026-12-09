@@ -244,6 +244,69 @@ class PES2018NCLDispatcher:
             pinfo['room_id'] = 0
             pinfo['watching_roomlist'] = False
 
+    def _build_complg_entries(self) -> List[Dict[str, Any]]:
+        """Build active Online Competition definitions (matching competition_komunitas.pcap)."""
+        now = int(time.time())
+        entry_start = now - 3600
+        entry_end = now + 30 * 86400
+        match_start = now - 1800
+        match_end = now + 30 * 86400
+        compe_end = now + 31 * 86400
+
+        def _entry_count(cid: int) -> int:
+            return sum(1 for p in self.pid_info.values() if int(p.get('complg_entry_id', 0)) == cid)
+
+        return [
+            {
+                'compe_license': 'NO_LICENSE',
+                'compe_id': 1,
+                'entry_start_time': entry_start,
+                'entry_end_time': entry_end,
+                'match_start_time': match_start,
+                'match_end_time': match_end,
+                'compe_end_time': compe_end,
+                'compe_name': 'G442 LAN Cup',
+                'status': 'STARTED',
+                'category': 'KONAMI_CHAMPIONSHIP',
+                'entry_limit': [],
+                'entry_limit_division': [],
+                'entry_limit_rating_min': 0,
+                'entry_limit_rating_max': 99999,
+                'entry_limit_team_level_min': 0,
+                'entry_limit_team_level_max': 99999,
+                'player_capacity': 1000,
+                'player_num': _entry_count(1),
+                'guest_count': 0,
+                'banner_file_name': '',
+                'is_coach_mode': 'NO',
+                'is_random_selection': 'NO',
+            },
+            {
+                'compe_license': 'NO_LICENSE',
+                'compe_id': 2,
+                'entry_start_time': entry_start,
+                'entry_end_time': entry_end,
+                'match_start_time': match_start,
+                'match_end_time': match_end,
+                'compe_end_time': compe_end,
+                'compe_name': 'G442 Championship',
+                'status': 'STARTED',
+                'category': 'KONAMI_CHAMPIONSHIP',
+                'entry_limit': [],
+                'entry_limit_division': [],
+                'entry_limit_rating_min': 0,
+                'entry_limit_rating_max': 99999,
+                'entry_limit_team_level_min': 0,
+                'entry_limit_team_level_max': 99999,
+                'player_capacity': 1000,
+                'player_num': _entry_count(2),
+                'guest_count': 0,
+                'banner_file_name': '',
+                'is_coach_mode': 'NO',
+                'is_random_selection': 'NO',
+            },
+        ]
+
     def _build_quickmatch_found_payload(
         self,
         pair: Dict[str, Any],
@@ -982,6 +1045,220 @@ class PES2018NCLDispatcher:
                     'lostGoal': 0,
                     'rating': 400,
                 },
+            }
+
+        if msgid == 'CMD_GET_DIVISION_INFO':
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            target = self.pid_info.get(target_pid, player)
+            return {
+                'msgid': 'CMD_GET_DIVISION_INFO',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'name': str(target['name']),
+                'xuid': 0,
+                'xuid_one': 'NotImplement',
+                'psn_user_id': make_default_psn_user_id(target['pid'], target['name']),
+                'npid': target.get('npid') or make_default_npid(target['name']),
+                'division_info': {
+                    'division': 'D10',
+                    'demotion_point': 7,
+                    'promotion_point': 16,
+                    'doublerank_promotion_point': 24,
+                    'other_match_num': 0,
+                    'match_record': {
+                        'win_count': 0,
+                        'lose_count': 0,
+                        'draw_count': 0,
+                        'win_s_max': 0,
+                        'rating': 400,
+                    },
+                    'match_history_list': [],
+                },
+            }
+
+        if msgid == 'CMD_JOIN_COMPLG_MODE':
+            return {
+                'msgid': 'CMD_JOIN_COMPLG_MODE',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_LEAVE_COMPLG_MODE':
+            return {
+                'msgid': 'CMD_LEAVE_COMPLG_MODE',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_GET_COMPLG_MYENTRY_COMPEID':
+            return {
+                'msgid': 'CMD_GET_COMPLG_MYENTRY_COMPEID',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'compe_id': int(player.get('complg_entry_id', 0)),
+            }
+
+        if msgid == 'CMD_GET_COMPLG_LIST':
+            compe_list_kind = str(rpc.get('compe_list_kind', 'NOW_PLAY'))
+            compe_kind = str(rpc.get('compe_kind', 'KONAMI_CHAMPIONSHIP'))
+            with self.lock:
+                entries = self._build_complg_entries() if compe_list_kind in ('NOW_PLAY', 'ENTRY_OK', 'PLAN', '') else []
+            return {
+                'msgid': 'CMD_GET_COMPLG_LIST',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'compe_list_kind': compe_list_kind,
+                'compe_kind': compe_kind,
+                'compe_num': len(entries),
+                'compe_list': entries,
+            }
+
+        if msgid == 'CMD_GET_COMPLG_INFO':
+            cid = _to_int(rpc.get('compe_id'), 1)
+            with self.lock:
+                entries = self._build_complg_entries()
+            entry = next((e for e in entries if e['compe_id'] == cid), entries[0])
+            compe_data = {
+                'compe_kind': 'LEAGUE',
+                'compe_license': entry['compe_license'],
+                'compe_id': entry['compe_id'],
+                'entry_start_time': entry['entry_start_time'],
+                'entry_end_time': entry['entry_end_time'],
+                'match_start_time': entry['match_start_time'],
+                'match_end_time': entry['match_end_time'],
+                'compe_end_time': entry['compe_end_time'],
+                'compe_name': entry['compe_name'],
+                'status': entry['status'],
+                'category': entry['category'],
+                'entry_limit': entry['entry_limit'],
+                'entry_limit_division': entry['entry_limit_division'],
+                'entry_limit_rating_min': entry['entry_limit_rating_min'],
+                'entry_limit_rating_max': entry['entry_limit_rating_max'],
+                'entry_limit_team_level_min': entry['entry_limit_team_level_min'],
+                'entry_limit_team_level_max': entry['entry_limit_team_level_max'],
+                'player_capacity': entry['player_capacity'],
+                'player_num': entry['player_num'],
+                'guest_count': 0,
+                'banner_file_name': '',
+                'use_national': 'YES',
+                'use_club': 'YES',
+                'useable_team_size': 0,
+                'useable_team_id': [],
+                'ad_file_name': '',
+                'logo_file_name': '',
+            }
+            return {
+                'msgid': 'CMD_GET_COMPLG_INFO',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'compe_data': compe_data,
+            }
+
+        if msgid == 'CMD_JOIN_COMPLG':
+            cid = _to_int(rpc.get('compe_id'), 1)
+            with self.lock:
+                player['complg_entry_id'] = cid
+            return {
+                'msgid': 'CMD_JOIN_COMPLG',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'is_select_team': 'NO',
+            }
+
+        if msgid == 'CMD_ABSTAIN_COMPLG':
+            with self.lock:
+                player['complg_entry_id'] = 0
+                player.pop('complg_team', None)
+            return {
+                'msgid': 'CMD_ABSTAIN_COMPLG',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_LEAVE_COMPLG':
+            return {
+                'msgid': 'CMD_LEAVE_COMPLG',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_SET_COMPLG_TEAM':
+            team_id = _to_int(rpc.get('team_id'), 101)
+            team_name = str(rpc.get('team_name') or player['name'])
+            members = list(rpc.get('member') or [])
+            with self.lock:
+                player['complg_team'] = {
+                    'team_id': team_id,
+                    'team_name': team_name,
+                    'member': members,
+                }
+                qmp = player.setdefault('qm_profile', {})
+                qmp['base_team_id'] = team_id
+                qmp['team_name'] = team_name
+            return {
+                'msgid': 'CMD_SET_COMPLG_TEAM',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_GET_COMPLG_TEAM_DATA':
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            target = self.pid_info.get(target_pid, player)
+            ct = target.get('complg_team') or {}
+            members = list(ct.get('member') or [])
+            return {
+                'msgid': 'CMD_GET_COMPLG_TEAM_DATA',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'pid': int(target['pid']),
+                'team_id': int(ct.get('team_id', 101)),
+                'team_name': str(ct.get('team_name') or target['name']),
+                'name': str(target['name']),
+                'xuid': 0,
+                'xuid_one': 'NotImplement',
+                'psn_user_id': make_default_psn_user_id(target['pid'], target['name']),
+                'member_num': len(members),
+                'member': members,
+            }
+
+        if msgid == 'CMD_GET_COMPLG_MYRESULTS':
+            ct = player.get('complg_team') or {}
+            return {
+                'msgid': 'CMD_GET_COMPLG_MYRESULTS',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'my_rank': 1,
+                'team_id': int(ct.get('team_id', 101)),
+                'team_name': str(ct.get('team_name') or player['name']),
+                'match_result_num': 0,
+                'match_result_list': [],
+            }
+
+        if msgid == 'CMD_REQWATCH_COMPLG_PLAYERNUM':
+            cid = _to_int(rpc.get('compe_id'), 0) or int(player.get('complg_entry_id', 0))
+            with self.lock:
+                if cid:
+                    pnum = sum(1 for p in self.pid_info.values() if int(p.get('complg_entry_id', 0)) == cid)
+                else:
+                    pnum = len(self.pid_info)
+            return {
+                'msgid': 'CMD_REQWATCH_COMPLG_PLAYERNUM',
+                'rqid': rqid,
+                'client': 'NotImplement',
+                'result': 'NOERR',
+                'player_num': max(1, pnum),
             }
 
         if msgid == 'CMD_GET_STORE_PRODUCT_LIST':
@@ -1784,13 +2061,23 @@ class PES2018NCLDispatcher:
                     if k in rpc and rpc[k] is not None:
                         qmp[k] = rpc[k]
 
+                matching_type = str(rpc.get('matching_type', 'OC_QUICK'))
+                compe_id = int(player.get('complg_entry_id', 0)) if matching_type == 'COMPE' else 0
+                player['matching_key'] = (matching_type, compe_id)
+
                 if player['pid'] not in self.quickmatch_queue:
                     self.quickmatch_queue.append(player['pid'])
                 # Drop any disconnected/stale queue entries before pairing
                 self.quickmatch_queue = [qpid for qpid in self.quickmatch_queue if qpid in self.pid_info]
-                if len(self.quickmatch_queue) >= 2:
-                    p1 = self.quickmatch_queue.pop(0)
-                    p2 = self.quickmatch_queue.pop(0)
+                same_mode = [
+                    qpid for qpid in self.quickmatch_queue
+                    if self.pid_info[qpid].get('matching_key', ('OC_QUICK', 0)) == player['matching_key']
+                ]
+                if len(same_mode) >= 2:
+                    p1 = same_mode[0]
+                    p2 = same_mode[1]
+                    self.quickmatch_queue.remove(p1)
+                    self.quickmatch_queue.remove(p2)
                     pair_info = {
                         'pids': [p1, p2],
                         'players': [p1, p2],
@@ -1801,6 +2088,7 @@ class PES2018NCLDispatcher:
                         'game_phase': 'WAIT',
                         'gameenv': {'gametime': 10, 'pkOnOff': 'ON'},
                         'is_quickmatch': True,
+                        'matching_type': matching_type,
                     }
                     self.next_match_id += 1
                     self.quickmatch_pairs[p1] = pair_info
