@@ -114,3 +114,35 @@
 2026-12-09 08:54:04,809 INFO 127.0.0.1 - "POST /VT088-U1/flow/ HTTP/1.1" 200 -
 2026-12-09 08:54:04,814 INFO 127.0.0.1 - "POST // HTTP/1.1" 200 -
 2026-12-09 08:54:04,817 INFO 127.0.0.1 - "POST / HTTP/1.1" 200 -
+2026-12-09 10:32:19,924 INFO Created PES 2018 lobby: G442 Friendly 01 (ID: 1, mode=friendly)
+2026-12-09 10:32:19,924 INFO Created PES 2018 lobby: G442 Friendly 02 (ID: 2, mode=friendly)
+2026-12-09 10:32:19,998 INFO 127.0.0.1 - "GET /api/admin/overview HTTP/1.1" 200 -
+2026-12-09 10:32:20,005 INFO 127.0.0.1 - "GET /api/admin/consoles HTTP/1.1" 200 -
+2026-12-09 10:32:20,025 INFO 127.0.0.1 - "GET /api/admin/logs?limit=5 HTTP/1.1" 200 -
+2026-12-09 10:32:20,523 INFO DNS intercepted: 192.168.1.101 -> pes18-ps3.konamionline.com (A)
+2026-12-09 10:32:20,524 INFO DNS intercepted: 192.168.1.101 -> ntleu.service.konami.net (A)
+2026-12-09 10:32:20,524 INFO DNS intercepted: 192.168.1.101 -> pes18-ps3-gate.cs.konami.net (A)
+2026-12-09 10:32:20,525 INFO Created PES 2018 lobby: G442 Friendly (ID: room1, mode=friendly)
+2026-12-09 10:32:20,525 INFO PES 2018 Match 1 (friendly) started
+2026-12-09 10:32:20,565 INFO 192.168.1.101 - "GET /api/admin/status HTTP/1.1" 200 -
+2026-12-09 10:32:20,567 INFO 192.168.1.101 - "POST /api/game/connect HTTP/1.1" 400 -
+2026-12-09 10:32:20,586 INFO 192.168.1.101 - "POST /api/game/connect HTTP/1.1" 200 -
+2026-12-09 10:32:20,587 INFO Created PES 2018 lobby: G442 Friendly (ID: 4740ab28, mode=friendly)
+2026-12-09 10:32:20,587 INFO 192.168.1.101 - "POST /api/lobbies HTTP/1.1" 201 -
+2026-12-09 10:32:20,587 INFO 192.168.1.101 - "POST /api/lobbies/join HTTP/1.1" 200 -
+2026-12-09 10:32:20,588 INFO 192.168.1.101 - "POST /ntl/api/GateInfo.php HTTP/1.1" 200 -
+2026-12-09 10:32:20,591 INFO 192.168.1.101 - "GET /VT088-U1/info/info_us.txt HTTP/1.1" 200 -
+2026-12-09 10:32:20,630 INFO Created PES 2018 lobby: G442 Friendly 01 (ID: 1, mode=friendly)
+2026-12-09 10:32:20,630 INFO Created PES 2018 lobby: G442 Friendly 02 (ID: 2, mode=friendly)
+2026-12-09 10:32:20,948 INFO Created PES 2018 lobby: G442 Friendly 01 (ID: 1, mode=friendly)
+2026-12-09 10:32:20,948 INFO Created PES 2018 lobby: G442 Friendly 02 (ID: 2, mode=friendly)
+2026-12-09 10:32:21,050 INFO 127.0.0.1 - "POST /api/admin/subscriptions HTTP/1.1" 200 -
+2026-12-09 10:32:21,099 INFO 127.0.0.1 - "POST /api/admin/subscriptions HTTP/1.1" 200 -
+2026-12-09 10:32:21,605 INFO Created PES 2018 lobby: G442 Friendly 01 (ID: 1, mode=friendly)
+2026-12-09 10:32:21,605 INFO Created PES 2018 lobby: G442 Friendly 02 (ID: 2, mode=friendly)
+2026-12-09 10:32:21,846 INFO Created PES 2018 lobby: G442 Friendly 01 (ID: 1, mode=friendly)
+2026-12-09 10:32:21,846 INFO Created PES 2018 lobby: G442 Friendly 02 (ID: 2, mode=friendly)
+2026-12-09 10:32:22,075 INFO 127.0.0.1 - "POST //VT088-U1/webapi/ HTTP/1.1" 200 -
+2026-12-09 10:32:22,096 INFO 127.0.0.1 - "POST /VT088-U1/flow/ HTTP/1.1" 200 -
+2026-12-09 10:32:22,108 INFO 127.0.0.1 - "POST // HTTP/1.1" 200 -
+2026-12-09 10:32:22,111 INFO 127.0.0.1 - "POST / HTTP/1.1" 200 -
