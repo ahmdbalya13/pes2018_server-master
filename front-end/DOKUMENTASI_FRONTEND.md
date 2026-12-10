@@ -86,20 +86,22 @@ Jalankan seluruh perintah dari dalam direktori `front-end/`:
 Agar orang awam dapat membaca status server hanya dalam sekali lirik, gunakan arti warna secara konsisten:
 
 ### A. Arti Warna Status (Semantic Colors)
+Setiap warna diberi satu peran khusus dan setiap indikator status wajib disertai teks atau ikon (tidak mengandalkan warna saja):
+
 | Warna Tailwind | Arti pada Dashboard | Contoh Penggunaan |
 | :--- | :--- | :--- |
-| **Biru (`blue-500` / `blue-600`)** | **Utama / Aktif / Menyala Normal** | Banner *Server Siap Digunakan*, tombol utama, lampu port *Normal*, status *Sedang Bertanding*, IP Primary DNS. |
-| **Biru Muda (`sky-500` / `sky-600`)** | **Antrean / Menunggu Lawan** | Angka *Sedang Mengantri*, antrean *Quick Match*, peran *Admin*. |
-| **Kuning (`amber-500` / `amber-600`)** | **Peringatan Ringan** | Room *Menunggu Lawan (1/2)*, lencana *Sandi*, konsol keluar mendadak (`PS3_ABNORMAL_DISCON`). |
-| **Merah (`rose-500` / `rose-600`)** | **Mati / Gangguan / Blokir** | Banner *Server Mati*, lampu port *Mati*, tombol *Matikan Server / Blokir*, kode error PS3. |
-| **Netral (`zinc-50` .. `zinc-950`)** | **Kerangka & Permukaan Kartu** | Latar halaman, kartu (`rounded-2xl`), garis batas (`border-zinc-200 dark:border-zinc-800`). |
+| **Biru (`blue-500` / `blue-600`)** | **Tautan, Tombol Utama, & Menu Aktif** | Tombol *Nyalakan Server*, *Salin*, *+30 Hari*, tautan *Panduan DNS →*, menu aktif di sidebar & tab filter. |
+| **Hijau (`emerald-500` / `emerald-600`)** | **Server & Port Normal** | Status *Server Siap Digunakan*, titik hijau *Status Port (`5/5 aktif`)*, status *Sedang Bertanding*, paket *Aktif*. |
+| **Kuning (`amber-500` / `amber-600`)** | **Peringatan** | Room *Menunggu Lawan (1/2)*, masa aktif *Expired*, konsol keluar mendadak (`PS3_ABNORMAL_DISCON`). |
+| **Merah (`red-500` / `red-600`)** | **Error & Aksi Berbahaya** | Banner *Server Mati*, port bermasalah, *outline* merah pada tombol *Matikan Server* (merah penuh hanya pada tombol konfirmasi di dalam modal). |
+| **Abu-abu (`zinc-50` .. `zinc-950`)** | **Informasi Netral & Ikon Dekoratif** | Kerangka kartu, ikon statistik, info netral. Teks kecil memakai `text-zinc-600 dark:text-zinc-300` untuk kontras ≥ 4,5:1. |
 
 ### B. Aturan Wajib Light Mode & Dark Mode
 Dashboard mendukung pergantian tema 1-klik lewat tombol Matahari/Bulan di sidebar (`$flux.dark = ! $flux.dark`). Setiap membuat kartu atau teks baru, **selalu pasangkan warna terang dan gelapnya**:
 * **Kartu Utama:** `rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900`
 * **Sub-Kartu / Kotak Dalam:** `rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/60`
 * **Judul Utama:** `font-bold text-zinc-900 dark:text-white`
-* **Teks Penjelas:** `text-zinc-600 dark:text-zinc-400`
+* **Teks Kecil / Penjelas (Kontras ≥ 4,5:1):** `text-zinc-600 dark:text-zinc-300`
 * **Data Teknis (IP, Port, Formasi, Kode Error):** Selalu tambahkan class `font-mono` agar angka mudah dibaca operator.
 
 ### C. Responsivitas Layar (HP Kasir vs Monitor PC)
@@ -120,7 +122,7 @@ Tanpa harus menyalakan PS3 atau server Python, Anda dapat menguji seluruh kondis
    * Di `/dashboard`: uji tampilan **Server Hidup** vs **Server Mati**.
    * Di `/lobbies`: uji tampilan **Ramai Pemain** vs **Kosong** (*empty state*).
    * Di `/logs`: uji tampilan **Contoh Gangguan** vs **Kondisi Bersih**.
-3. Saat diintegrasikan ke server Python nyata (`PES_DASHBOARD_DATA_MODE=live`), tombol simulasi tersebut otomatis hilang dan digantikan indikator **Live Auto-Refresh (3d)** (`wire:poll.3s="pollRefresh"`).
+3. Saat diintegrasikan ke server Python nyata (`PES_DASHBOARD_DATA_MODE=live`), tombol simulasi tersebut otomatis hilang dan digantikan indikator **Auto-refresh 3 dtk** (`wire:poll.3s="pollRefresh"`).
 
 ---
 

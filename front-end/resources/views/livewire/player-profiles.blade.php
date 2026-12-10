@@ -58,7 +58,7 @@
             <div class="mt-4 overflow-x-auto">
                 <table class="w-full text-start text-sm">
                     <thead>
-                        <tr class="border-b border-zinc-200 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:border-zinc-800 dark:text-zinc-400">
+                        <tr class="border-b border-zinc-200 text-xs font-semibold tracking-wider text-zinc-600 uppercase dark:border-zinc-800 dark:text-zinc-300">
                             <th class="pb-3 text-start">Nama Tampilan</th>
                             <th class="pb-3 text-start">ID Akun</th>
                             <th class="pb-3 text-start">Tim Favorit</th>
@@ -86,7 +86,7 @@
                                         {{ $profile['formation'] }}
                                     </span>
                                 </td>
-                                <td class="py-3 pe-3 text-xs text-zinc-500 dark:text-zinc-400">
+                                <td class="py-3 pe-3 text-xs text-zinc-600 dark:text-zinc-300">
                                     {{ $profile['updated_at'] }}
                                 </td>
                                 <td class="py-3 text-end">

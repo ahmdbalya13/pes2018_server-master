@@ -99,38 +99,50 @@
         </section>
     @endif
 
-    <!-- 4 Summary KPI Cards -->
-    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div class="rounded-2xl border border-zinc-200 bg-white p-4 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Berlangganan</span>
-                <span class="rounded bg-blue-50 px-2 py-0.5 text-xs font-bold text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">Aktif</span>
+    <!-- 4 Summary KPI Cards (Baris Lebih Pendek) -->
+    <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div class="flex items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 py-3 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
+            <div>
+                <div class="text-xs font-semibold text-zinc-600 dark:text-zinc-300">Berlangganan</div>
+                <span class="mt-1 inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                    <flux:icon.check-circle class="size-3 text-emerald-600 dark:text-emerald-400" />
+                    Aktif
+                </span>
             </div>
-            <div class="mt-1.5 text-3xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['active'] }}</div>
+            <div class="text-2xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['active'] }}</div>
         </div>
 
-        <div class="rounded-2xl border border-zinc-200 bg-white p-4 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Trial {{ $trialHours }} Jam</span>
-                <span class="rounded bg-sky-50 px-2 py-0.5 text-xs font-bold text-sky-700 dark:bg-sky-950/60 dark:text-sky-400">Trial</span>
+        <div class="flex items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 py-3 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
+            <div>
+                <div class="text-xs font-semibold text-zinc-600 dark:text-zinc-300">Trial {{ $trialHours }} Jam</div>
+                <span class="mt-1 inline-flex items-center gap-1 rounded bg-zinc-100 px-2 py-0.5 text-[11px] font-bold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                    <flux:icon.clock class="size-3 text-zinc-500 dark:text-zinc-400" />
+                    Trial
+                </span>
             </div>
-            <div class="mt-1.5 text-3xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['trial'] }}</div>
+            <div class="text-2xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['trial'] }}</div>
         </div>
 
-        <div class="rounded-2xl border border-zinc-200 bg-white p-4 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Habis Masa Aktif</span>
-                <span class="rounded bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-700 dark:bg-amber-950/60 dark:text-amber-400">Expired</span>
+        <div class="flex items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 py-3 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
+            <div>
+                <div class="text-xs font-semibold text-zinc-600 dark:text-zinc-300">Habis Masa Aktif</div>
+                <span class="mt-1 inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                    <flux:icon.exclamation-triangle class="size-3 text-amber-600 dark:text-amber-400" />
+                    Expired
+                </span>
             </div>
-            <div class="mt-1.5 text-3xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['expired'] }}</div>
+            <div class="text-2xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['expired'] }}</div>
         </div>
 
-        <div class="rounded-2xl border border-zinc-200 bg-white p-4 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Diblokir</span>
-                <span class="rounded bg-rose-50 px-2 py-0.5 text-xs font-bold text-rose-700 dark:bg-rose-950/60 dark:text-rose-400">Blokir</span>
+        <div class="flex items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 py-3 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
+            <div>
+                <div class="text-xs font-semibold text-zinc-600 dark:text-zinc-300">Diblokir</div>
+                <span class="mt-1 inline-flex items-center gap-1 rounded bg-red-50 px-2 py-0.5 text-[11px] font-bold text-red-800 dark:bg-red-950/60 dark:text-red-300">
+                    <flux:icon.no-symbol class="size-3 text-red-600 dark:text-red-400" />
+                    Blokir
+                </span>
             </div>
-            <div class="mt-1.5 text-3xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['blocked'] }}</div>
+            <div class="text-2xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['blocked'] }}</div>
         </div>
     </div>
 
@@ -172,7 +184,7 @@
             <div class="mt-4 overflow-x-auto">
                 <table class="w-full text-start text-sm">
                     <thead>
-                        <tr class="border-b border-zinc-200 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:border-zinc-800 dark:text-zinc-400">
+                        <tr class="border-b border-zinc-200 text-xs font-semibold tracking-wider text-zinc-600 uppercase dark:border-zinc-800 dark:text-zinc-300">
                             <th class="pb-3 text-start">ID PSN</th>
                             <th class="pb-3 text-start">Paket</th>
                             <th class="pb-3 text-start">Sisa Waktu</th>
@@ -189,8 +201,8 @@
                                             {{ $sub['psn_id'] }}
                                         </span>
                                         @if ($sub['is_online_now'])
-                                            <span class="inline-flex items-center gap-1 rounded-full bg-blue-500/15 px-2 py-0.5 text-[11px] font-bold text-blue-700 dark:text-blue-300">
-                                                <span class="size-1.5 animate-pulse rounded-full bg-blue-500"></span>
+                                            <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+                                                <span class="size-1.5 animate-pulse rounded-full bg-emerald-500" aria-hidden="true"></span>
                                                 Online
                                             </span>
                                         @endif
@@ -199,23 +211,23 @@
 
                                 <td class="py-3.5 pe-3">
                                     @if ($sub['effective_status'] === 'active')
-                                        <span class="inline-flex items-center gap-1 rounded-full bg-blue-500/15 px-2.5 py-0.5 text-xs font-bold text-blue-700 dark:text-blue-300">
-                                            <flux:icon.check-circle class="size-3.5" />
+                                        <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                                            <flux:icon.check-circle class="size-3.5 text-emerald-600 dark:text-emerald-400" />
                                             {{ $sub['plan_label'] }}
                                         </span>
                                     @elseif ($sub['effective_status'] === 'trial')
-                                        <span class="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-0.5 text-xs font-bold text-sky-700 dark:text-sky-300">
-                                            <flux:icon.clock class="size-3.5" />
+                                        <span class="inline-flex items-center gap-1 rounded-full bg-zinc-200/80 px-2.5 py-0.5 text-xs font-bold text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200">
+                                            <flux:icon.clock class="size-3.5 text-zinc-500 dark:text-zinc-400" />
                                             {{ $sub['plan_label'] }}
                                         </span>
                                     @elseif ($sub['effective_status'] === 'expired')
-                                        <span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-bold text-amber-700 dark:text-amber-300">
-                                            <flux:icon.exclamation-triangle class="size-3.5" />
+                                        <span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+                                            <flux:icon.exclamation-triangle class="size-3.5 text-amber-600 dark:text-amber-400" />
                                             Habis ({{ $sub['plan_label'] }})
                                         </span>
                                     @else
-                                        <span class="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-xs font-bold text-rose-700 dark:text-rose-300">
-                                            <flux:icon.no-symbol class="size-3.5" />
+                                        <span class="inline-flex items-center gap-1 rounded-full bg-red-500/15 px-2.5 py-0.5 text-xs font-bold text-red-800 dark:text-red-300">
+                                            <flux:icon.no-symbol class="size-3.5 text-red-600 dark:text-red-400" />
                                             Diblokir
                                         </span>
                                     @endif
@@ -224,10 +236,10 @@
                                 <td class="py-3.5 pe-3">
                                     <div @class([
                                         'font-semibold',
-                                        'text-blue-700 dark:text-blue-400' => $sub['effective_status'] === 'active',
-                                        'text-sky-700 dark:text-sky-400' => $sub['effective_status'] === 'trial',
-                                        'text-amber-700 dark:text-amber-400' => $sub['effective_status'] === 'expired',
-                                        'text-rose-700 dark:text-rose-400' => $sub['effective_status'] === 'blocked',
+                                        'text-emerald-800 dark:text-emerald-300' => $sub['effective_status'] === 'active',
+                                        'text-zinc-700 dark:text-zinc-200' => $sub['effective_status'] === 'trial',
+                                        'text-amber-800 dark:text-amber-300' => $sub['effective_status'] === 'expired',
+                                        'text-red-700 dark:text-red-300' => $sub['effective_status'] === 'blocked',
                                     ])>
                                         {{ $sub['remaining_label'] }}
                                     </div>
@@ -238,7 +250,7 @@
                                         {{ $sub['last_ip'] }}
                                     </div>
                                     @if ($sub['notes'] !== '')
-                                        <div class="max-w-xs truncate text-xs text-zinc-500 dark:text-zinc-400" title="{{ $sub['notes'] }}">
+                                        <div class="max-w-xs truncate text-xs text-zinc-600 dark:text-zinc-300" title="{{ $sub['notes'] }}">
                                             {{ $sub['notes'] }}
                                         </div>
                                     @endif
@@ -246,7 +258,7 @@
 
                                 <td class="py-3.5 text-end">
                                     @if ($sub['effective_status'] === 'blocked' && ! auth()->user()?->isSuperAdmin())
-                                        <span class="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-400">
+                                        <span class="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-300">
                                             <flux:icon.lock-closed class="size-3.5" />
                                             Dikunci Super Admin
                                         </span>
@@ -273,15 +285,15 @@
                                             </flux:button>
 
                                             @if ($sub['effective_status'] !== 'blocked' && auth()->user()?->isSuperAdmin())
-                                                <flux:button
-                                                    variant="danger"
-                                                    size="sm"
+                                                <button
+                                                    type="button"
                                                     wire:click="blockAndKick('{{ $sub['psn_id'] }}')"
                                                     data-test="block-psn-{{ $sub['psn_id'] }}"
-                                                    class="cursor-pointer"
+                                                    class="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-50 dark:border-red-500/70 dark:bg-transparent dark:text-red-300 dark:hover:bg-red-950/40"
                                                 >
+                                                    <flux:icon.no-symbol class="size-3.5" />
                                                     Blokir & Kick
-                                                </flux:button>
+                                                </button>
                                             @endif
                                         </div>
                                     @endif

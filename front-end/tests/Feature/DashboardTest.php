@@ -46,12 +46,13 @@ class DashboardTest extends TestCase
 
         Livewire::test(ServerOverview::class)
             ->assertSee('Server Siap Digunakan')
-            ->assertSee('5 / 5 Layanan Aktif')
+            ->assertSee('5/5 aktif')
+            ->assertSee('Daftar Room')
             ->assertSee('G442 Bilik Utama #1')
             ->call('setPreviewMode', 'offline')
             ->assertSee('Server Mati / Tidak Terjangkau')
             ->assertSee('Mesin Server PES 2018 Belum Menyala')
-            ->assertSee('0 / 5 Layanan Aktif')
+            ->assertSee('0/5 aktif')
             ->assertSee('Langkah Penanganan Cepat Operator')
             ->call('refreshStatus')
             ->assertHasNoErrors();
@@ -179,7 +180,7 @@ class DashboardTest extends TestCase
         $this->actingAs($user);
 
         Livewire::test(ServerOverview::class)
-            ->assertSee('Live Auto-Refresh')
+            ->assertSee('Auto-refresh 3 dtk')
             ->assertDontSee('Simulasi UI:')
             ->assertSee('Live Python Match')
             ->assertSee('2 jam 0 menit')
@@ -421,5 +422,64 @@ class DashboardTest extends TestCase
             ->assertDontSee('0812-xxxx-111')
             ->assertDontSee('budi_pes2018')
             ->assertHasNoErrors();
+    }
+
+    public function test_primary_dns_ip_uses_single_source_and_short_uptime_label_is_non_redundant(): void
+    {
+        config([
+            'services.pes_server.data_mode' => 'live',
+            'services.pes_server.api_url' => 'http://127.0.0.1:5739',
+            'services.pes_server.lan_ip' => '192.168.1.10',
+            'services.pes_server.error_log_path' => '',
+        ]);
+
+        Http::fake([
+            'http://127.0.0.1:5739/api/admin/overview' => Http::response([
+                'status' => 'online',
+                'rental_name' => 'G442 Playstation',
+                'lan_ip' => '192.168.1.185',
+                'gate_tcp_port' => 12000,
+                'uptime_seconds' => 25,
+                'services' => [
+                    'dns' => true,
+                    'http_ntl' => true,
+                    'gate_ncl' => true,
+                    'stun' => true,
+                    'internal_api' => true,
+                ],
+                'stats' => [
+                    'connected_ps3' => 0,
+                    'active_rooms' => 0,
+                    'waiting_rooms' => 0,
+                    'active_matches' => 0,
+                    'saved_profiles' => 0,
+                ],
+                'active_rooms' => [],
+                'recent_logs' => [],
+            ], 200),
+            'http://127.0.0.1:5739/api/admin/logs*' => Http::response(['entries' => []], 200),
+        ]);
+
+        $user = User::factory()->create();
+        $this->actingAs($user);
+
+        $this->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee('192.168.1.185')
+            ->assertDontSee('192.168.1.10')
+            ->assertSee('Baru saja menyala')
+            ->assertDontSee('Aktif Baru')
+            ->assertSee('Auto-refresh 3 dtk')
+            ->assertSee('5/5 aktif');
+
+        $this->get(route('guide'))
+            ->assertOk()
+            ->assertSee('192.168.1.185')
+            ->assertDontSee('192.168.1.10');
+
+        $this->get(route('public.guide'))
+            ->assertOk()
+            ->assertSee('192.168.1.185')
+            ->assertDontSee('192.168.1.10');
     }
 }

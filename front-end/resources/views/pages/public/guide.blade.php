@@ -1,5 +1,5 @@
 @php
-    $lanIp = config('services.pes_server.lan_ip', '192.168.1.10');
+    $lanIp = app(\App\Services\PesServerDataService::class)->getPrimaryDnsIp();
 
     $ps3Steps = [
         ['step' => 1, 'title' => 'Network Settings', 'detail' => 'Di menu PS3 (XMB), pilih Settings → Network Settings.'],

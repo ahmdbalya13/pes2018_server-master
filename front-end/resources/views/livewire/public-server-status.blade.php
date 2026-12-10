@@ -1,29 +1,24 @@
 <div wire:poll.{{ $pollSeconds }}s="pollRefresh" class="space-y-5">
-    <!-- Hero Status Banner (Compact & High-Contrast Blue) -->
+    <!-- Hero Status Banner (Susun Vertikal: Status Hijau/Kuning/Merah, Tombol Utama Biru) -->
     @if ($healthState === 'online')
-        <section class="rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50/90 via-white to-white p-5 shadow-xs sm:p-6 dark:border-blue-900/60 dark:from-blue-950/40 dark:via-zinc-900 dark:to-zinc-900">
-            <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                <div class="space-y-1.5">
-                    <div class="flex flex-wrap items-center gap-2">
-                        <span class="inline-flex items-center gap-2 rounded-full border border-blue-300 bg-blue-100/80 px-3 py-1 text-xs font-bold tracking-wide text-blue-800 uppercase dark:border-blue-800 dark:bg-blue-950/80 dark:text-blue-300">
-                            <span class="relative flex size-2.5">
-                                <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-75"></span>
-                                <span class="relative inline-flex size-2.5 rounded-full bg-blue-500"></span>
-                            </span>
-                            Server Menyala Normal
-                        </span>
+        <section class="rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50/70 via-white to-white p-5 shadow-xs sm:p-6 dark:border-emerald-900/60 dark:from-emerald-950/30 dark:via-zinc-900 dark:to-zinc-900">
+            <div class="flex flex-col gap-3.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-100/90 px-3 py-1 text-xs font-bold tracking-wide text-emerald-900 uppercase dark:border-emerald-800 dark:bg-emerald-950/90 dark:text-emerald-300">
+                        <flux:icon.check-circle class="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                        Server Menyala Normal
+                    </span>
 
-                        <span class="rounded-full border border-zinc-200 bg-white px-2.5 py-1 text-xs font-semibold text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
-                            {{ $crowdLabel }} • Aktif {{ $server['uptime_label'] ?? '-' }}
-                        </span>
-                    </div>
-
-                    <h1 class="text-xl font-extrabold tracking-tight text-zinc-900 sm:text-2xl dark:text-white">
-                        Server PES 2018 (PS3) Siap Dimainkan
-                    </h1>
+                    <span class="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                        {{ $crowdLabel }} • {{ $server['uptime_phrase'] ?? ($server['uptime_label'] ?? '-') }}
+                    </span>
                 </div>
 
-                <div class="flex flex-wrap gap-2">
+                <h1 class="text-xl font-extrabold tracking-tight text-zinc-900 sm:text-2xl dark:text-white">
+                    Server PES 2018 (PS3) Siap Dimainkan
+                </h1>
+
+                <div class="flex flex-wrap gap-2 pt-0.5">
                     <flux:button size="sm" variant="primary" :href="route('public.guide')" icon="book-open" wire:navigate>
                         Panduan DNS
                     </flux:button>
@@ -34,10 +29,10 @@
             </div>
         </section>
     @elseif ($healthState === 'degraded')
-        <section class="rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50/90 via-white to-white p-5 shadow-xs sm:p-6 dark:border-amber-900/60 dark:from-amber-950/40 dark:via-zinc-900 dark:to-zinc-900">
-            <div class="space-y-1.5">
-                <span class="inline-flex items-center gap-2 rounded-full border border-amber-300 bg-amber-100 px-3 py-1 text-xs font-bold tracking-wide text-amber-800 uppercase dark:border-amber-800 dark:bg-amber-950/90 dark:text-amber-300">
-                    <span class="size-2.5 rounded-full bg-amber-500"></span>
+        <section class="rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50/80 via-white to-white p-5 shadow-xs sm:p-6 dark:border-amber-900/60 dark:from-amber-950/35 dark:via-zinc-900 dark:to-zinc-900">
+            <div class="space-y-2">
+                <span class="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-100 px-3 py-1 text-xs font-bold tracking-wide text-amber-900 uppercase dark:border-amber-800 dark:bg-amber-950/90 dark:text-amber-300">
+                    <flux:icon.exclamation-triangle class="size-3.5 text-amber-600 dark:text-amber-400" />
                     Terdeteksi Gangguan Layanan
                 </span>
                 <h1 class="text-xl font-extrabold tracking-tight text-zinc-900 sm:text-2xl dark:text-white">
@@ -46,10 +41,10 @@
             </div>
         </section>
     @else
-        <section class="rounded-2xl border border-rose-200 bg-gradient-to-br from-rose-50/95 via-white to-white p-5 shadow-xs sm:p-6 dark:border-rose-900/70 dark:from-rose-950/40 dark:via-zinc-900 dark:to-zinc-900">
-            <div class="space-y-1.5">
-                <span class="inline-flex items-center gap-2 rounded-full border border-rose-300 bg-rose-100 px-3 py-1 text-xs font-bold tracking-wide text-rose-800 uppercase dark:border-rose-800 dark:bg-rose-950/90 dark:text-rose-300">
-                    <span class="size-2.5 rounded-full bg-rose-600 dark:bg-rose-500"></span>
+        <section class="rounded-2xl border border-red-200 bg-gradient-to-br from-red-50/85 via-white to-white p-5 shadow-xs sm:p-6 dark:border-red-900/70 dark:from-red-950/35 dark:via-zinc-900 dark:to-zinc-900">
+            <div class="space-y-2">
+                <span class="inline-flex items-center gap-1.5 rounded-full border border-red-300 bg-red-100 px-3 py-1 text-xs font-bold tracking-wide text-red-900 uppercase dark:border-red-800 dark:bg-red-950/90 dark:text-red-300">
+                    <flux:icon.x-circle class="size-3.5 text-red-600 dark:text-red-400" />
                     Server Sedang Mati
                 </span>
                 <h1 class="text-xl font-extrabold tracking-tight text-zinc-900 sm:text-2xl dark:text-white">
@@ -59,44 +54,36 @@
         </section>
     @endif
 
-    <!-- 4 Key Priority Live Counters -->
-    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Pemain Online Saat Ini</div>
-            <div class="mt-2 flex items-baseline gap-1.5">
-                <span class="text-3xl font-extrabold text-blue-600 dark:text-blue-400">{{ $stats['connected_ps3'] ?? 0 }}</span>
-                <span class="text-xs font-medium text-zinc-500 dark:text-zinc-400">pemain</span>
+    <!-- Satu Baris Statistik Ringkas -->
+    <section
+        aria-label="Statistik pemain server"
+        class="rounded-2xl border border-zinc-200 bg-white px-4 py-3 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900"
+    >
+        <div class="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:divide-x lg:divide-zinc-200 dark:lg:divide-zinc-800">
+            <div class="flex items-center justify-between gap-2 px-1 py-1 lg:pe-4">
+                <span class="text-xs font-semibold text-zinc-600 dark:text-zinc-300">Pemain Online Saat Ini</span>
+                <span class="text-xl font-extrabold text-zinc-900 dark:text-white">{{ $stats['connected_ps3'] ?? 0 }}</span>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 px-1 py-1 lg:px-4">
+                <span class="text-xs font-semibold text-zinc-600 dark:text-zinc-300">Sedang Mengantri</span>
+                <span class="text-xl font-extrabold text-zinc-900 dark:text-white">{{ $stats['queued_players'] ?? 0 }}</span>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 px-1 py-1 lg:px-4">
+                <span class="text-xs font-semibold text-zinc-600 dark:text-zinc-300">Pertandingan Berjalan</span>
+                <span class="text-xl font-extrabold text-zinc-900 dark:text-white">{{ $stats['active_matches'] ?? 0 }}</span>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 px-1 py-1 lg:ps-4">
+                <span class="text-xs font-semibold text-zinc-600 dark:text-zinc-300">Room Terbuka</span>
+                <span class="text-xl font-extrabold text-zinc-900 dark:text-white">{{ $stats['waiting_rooms'] ?? 0 }}</span>
             </div>
         </div>
+    </section>
 
-        <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Sedang Mengantri</div>
-            <div class="mt-2 flex items-baseline gap-1.5">
-                <span class="text-3xl font-extrabold text-sky-600 dark:text-sky-400">{{ $stats['queued_players'] ?? 0 }}</span>
-                <span class="text-xs font-medium text-zinc-500 dark:text-zinc-400">mencari lawan</span>
-            </div>
-        </div>
-
-        <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Pertandingan Berjalan</div>
-            <div class="mt-2 flex items-baseline gap-1.5">
-                <span class="text-3xl font-extrabold text-indigo-600 dark:text-indigo-400">{{ $stats['active_matches'] ?? 0 }}</span>
-                <span class="text-xs font-medium text-zinc-500 dark:text-zinc-400">laga aktif</span>
-            </div>
-        </div>
-
-        <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Room Terbuka</div>
-            <div class="mt-2 flex items-baseline gap-1.5">
-                <span class="text-3xl font-extrabold text-zinc-900 dark:text-white">{{ $stats['waiting_rooms'] ?? 0 }}</span>
-                <span class="text-xs font-medium text-zinc-500 dark:text-zinc-400">kamar 1v1</span>
-            </div>
-        </div>
-    </div>
-
-    <!-- Bottom Compact Row: DNS Copy + Service Health -->
-    <div class="grid gap-5 lg:grid-cols-12">
-        <!-- DNS Quick Card -->
+    <!-- DNS Konsol PS3 + Ringkasan Layanan -->
+    <div class="grid gap-4 lg:grid-cols-12">
         <section
             x-data="{
                 copied: false,
@@ -118,59 +105,69 @@
                     </a>
                 </div>
 
-                <div class="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5 dark:border-blue-900/60 dark:bg-blue-950/30">
-                    <div class="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">Primary DNS</div>
-                    <div class="mt-0.5 flex items-center justify-between gap-2">
-                        <span class="font-mono text-2xl font-extrabold text-blue-600 dark:text-blue-400">
-                            {{ $server['lan_ip'] ?? config('services.pes_server.lan_ip', '192.168.1.10') }}
-                        </span>
-                        <button
-                            type="button"
-                            x-on:click="copyIp('{{ $server['lan_ip'] ?? config('services.pes_server.lan_ip', '192.168.1.10') }}')"
-                            class="cursor-pointer rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
-                        >
-                            <span x-show="!copied">Salin</span>
-                            <span x-show="copied" x-cloak class="text-blue-600 dark:text-blue-400">Tersalin</span>
-                        </button>
+                <div class="flex items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-3 dark:border-zinc-700/80 dark:bg-zinc-950">
+                    <div>
+                        <div class="text-[11px] font-medium text-zinc-600 dark:text-zinc-300">Primary DNS</div>
+                        <div class="mt-0.5 font-mono text-2xl font-extrabold text-zinc-900 dark:text-white">
+                            {{ $server['lan_ip'] }}
+                        </div>
                     </div>
+
+                    <button
+                        type="button"
+                        x-on:click="copyIp('{{ $server['lan_ip'] }}')"
+                        class="cursor-pointer rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400"
+                    >
+                        <span x-show="!copied">Salin</span>
+                        <span x-show="copied" x-cloak>Tersalin</span>
+                    </button>
                 </div>
 
-                <div class="flex items-center justify-between rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950">
-                    <span class="text-zinc-500 dark:text-zinc-400">Secondary DNS</span>
+                <div class="flex items-center justify-between text-xs">
+                    <span class="font-medium text-zinc-600 dark:text-zinc-300">Secondary DNS</span>
                     <span class="font-mono font-bold text-zinc-900 dark:text-white">{{ $server['secondary_dns'] ?? '8.8.8.8' }}</span>
                 </div>
             </div>
         </section>
 
-        <!-- Compact Service Health -->
-        <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs lg:col-span-7 dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="flex items-center justify-between">
-                <h2 class="text-sm font-bold text-zinc-900 dark:text-white">Layanan Jaringan</h2>
-                <span class="text-xs text-zinc-500 dark:text-zinc-400">Dicek {{ $server['last_checked'] ?? '-' }}</span>
+        @php
+            $publicServices = collect($services)->where('key', '!==', 'internal_api')->values()->all();
+            $pubOnlineCount = collect($publicServices)->where('online', true)->count();
+            $pubTotalCount = count($publicServices);
+        @endphp
+        <section class="flex flex-col justify-between rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs lg:col-span-7 dark:border-zinc-800 dark:bg-zinc-900">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                    <h2 class="text-sm font-bold text-zinc-900 dark:text-white">Layanan Jaringan</h2>
+                    @if ($pubOnlineCount === $pubTotalCount)
+                        <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                            <span class="size-2 rounded-full bg-emerald-500" aria-hidden="true"></span>
+                            {{ $pubOnlineCount }}/{{ $pubTotalCount }} aktif
+                        </span>
+                    @else
+                        <span class="inline-flex items-center gap-1.5 rounded-full bg-red-500/15 px-2.5 py-0.5 text-xs font-bold text-red-800 dark:text-red-300">
+                            <flux:icon.exclamation-triangle class="size-3.5 text-red-600 dark:text-red-400" />
+                            {{ $pubOnlineCount }}/{{ $pubTotalCount }} aktif
+                        </span>
+                    @endif
+                </div>
+                <span class="text-xs font-medium text-zinc-600 dark:text-zinc-300">Dicek {{ $server['last_checked'] ?? '-' }}</span>
             </div>
 
-            <div class="mt-3.5 grid gap-2.5 sm:grid-cols-2">
-                @foreach ($services as $svc)
-                    @if ($svc['key'] !== 'internal_api')
-                        <div class="flex items-center justify-between rounded-xl border border-zinc-200/90 bg-zinc-50/70 px-3.5 py-3 dark:border-zinc-800 dark:bg-zinc-950/60">
-                            <span class="text-xs font-bold text-zinc-800 dark:text-zinc-200">
-                                {{ $svc['name'] }}
-                            </span>
-                            @if ($svc['online'])
-                                <span class="inline-flex items-center gap-1 rounded-full bg-blue-500/15 px-2.5 py-0.5 text-[11px] font-bold text-blue-700 dark:text-blue-300">
-                                    <span class="size-1.5 rounded-full bg-blue-500"></span>
-                                    Normal
-                                </span>
-                            @else
-                                <span class="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-bold text-rose-700 dark:text-rose-300">
-                                    <span class="size-1.5 rounded-full bg-rose-500"></span>
-                                    Mati
-                                </span>
-                            @endif
-                        </div>
-                    @endif
+            <ul class="mt-4 grid gap-2.5 sm:grid-cols-2">
+                @foreach ($publicServices as $svc)
+                    <li class="flex items-center gap-2 rounded-xl border border-zinc-200/90 bg-zinc-50/70 px-3.5 py-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950/60">
+                        @if ($svc['online'])
+                            <span class="size-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true"></span>
+                            <span class="sr-only">Aktif:</span>
+                            <span class="font-semibold text-zinc-800 dark:text-zinc-200">{{ $svc['name'] }}</span>
+                        @else
+                            <flux:icon.x-circle class="size-4 shrink-0 text-red-600 dark:text-red-400" />
+                            <span class="font-semibold text-red-700 dark:text-red-300">{{ $svc['name'] }} (Mati)</span>
+                        @endif
+                    </li>
                 @endforeach
-            </div>
+            </ul>
         </section>
     </div>
 </div>

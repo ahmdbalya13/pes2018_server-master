@@ -1,5 +1,5 @@
 @php
-    $lanIp = config('services.pes_server.lan_ip', '192.168.1.10');
+    $lanIp = app(\App\Services\PesServerDataService::class)->getPrimaryDnsIp();
     $dashboardPort = config('services.pes_server.dashboard_port', 8080);
 
     $ps3Steps = [

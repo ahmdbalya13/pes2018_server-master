@@ -37,9 +37,9 @@
             <span class="text-2xl font-extrabold text-zinc-900 dark:text-white">{{ $superAdminCount }} akun</span>
         </div>
 
-        <div class="flex items-center justify-between rounded-2xl border border-zinc-200 bg-white px-5 py-4 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <span class="inline-flex items-center gap-1.5 rounded-full bg-sky-600 px-2.5 py-0.5 text-xs font-bold text-white dark:bg-sky-500">
-                <flux:icon.user class="size-3.5" />
+        <div class="flex items-center justify-between rounded-2xl border border-zinc-200 bg-white px-5 py-3.5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
+            <span class="inline-flex items-center gap-1.5 rounded-full bg-zinc-200/80 px-2.5 py-0.5 text-xs font-bold text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200">
+                <flux:icon.user class="size-3.5 text-zinc-500 dark:text-zinc-400" />
                 Admin
             </span>
             <span class="text-2xl font-extrabold text-zinc-900 dark:text-white">{{ $adminCount }} akun</span>
@@ -59,7 +59,7 @@
         <div class="mt-4 overflow-x-auto">
             <table class="w-full text-start text-sm">
                 <thead>
-                    <tr class="border-b border-zinc-200 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:border-zinc-800 dark:text-zinc-400">
+                    <tr class="border-b border-zinc-200 text-xs font-semibold tracking-wider text-zinc-600 uppercase dark:border-zinc-800 dark:text-zinc-300">
                         <th class="pb-3 text-start">Nama</th>
                         <th class="pb-3 text-start">Email</th>
                         <th class="pb-3 text-start">Peran</th>
@@ -93,8 +93,8 @@
                                         Super Admin
                                     </span>
                                 @else
-                                    <span class="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-0.5 text-xs font-bold text-sky-700 dark:text-sky-300">
-                                        <flux:icon.user class="size-3.5" />
+                                    <span class="inline-flex items-center gap-1 rounded-full bg-zinc-200/80 px-2.5 py-0.5 text-xs font-bold text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200">
+                                        <flux:icon.user class="size-3.5 text-zinc-500 dark:text-zinc-400" />
                                         Admin
                                     </span>
                                 @endif
@@ -124,16 +124,15 @@
                                             {{ $account->isSuperAdmin() ? 'Jadikan Admin' : 'Jadikan Super Admin' }}
                                         </flux:button>
 
-                                        <flux:button
-                                            variant="danger"
-                                            size="sm"
-                                            icon="trash"
+                                        <button
+                                            type="button"
                                             wire:click="confirmDeleteAccount({{ $account->id }})"
                                             data-test="delete-account-{{ $account->id }}"
-                                            class="cursor-pointer"
+                                            class="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-50 dark:border-red-500/70 dark:bg-transparent dark:text-red-300 dark:hover:bg-red-950/40"
                                         >
+                                            <flux:icon.trash class="size-3.5" />
                                             Hapus
-                                        </flux:button>
+                                        </button>
                                     @endif
                                 </div>
                             </td>

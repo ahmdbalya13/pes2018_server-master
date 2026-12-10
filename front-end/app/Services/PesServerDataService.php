@@ -9,6 +9,8 @@ use Throwable;
 
 class PesServerDataService
 {
+    protected ?string $resolvedDnsIp = null;
+
     public function isLiveMode(): bool
     {
         return config('services.pes_server.data_mode', 'mock') === 'live';
@@ -17,6 +19,20 @@ class PesServerDataService
     public function pollIntervalSeconds(): int
     {
         return max(2, (int) config('services.pes_server.poll_seconds', 3));
+    }
+
+    /**
+     * Satu pintu sumber IP Primary DNS PS3 untuk seluruh halaman (dashboard, panduan admin, & portal publik).
+     */
+    public function getPrimaryDnsIp(): string
+    {
+        if ($this->resolvedDnsIp !== null && $this->resolvedDnsIp !== '') {
+            return $this->resolvedDnsIp;
+        }
+
+        $overview = $this->getOverview('online');
+
+        return (string) ($overview['server']['lan_ip'] ?? config('services.pes_server.lan_ip', '192.168.1.10'));
     }
 
     /**
@@ -261,7 +277,10 @@ class PesServerDataService
     public function getOverview(string $mockScenario = 'online'): array
     {
         if (! $this->isLiveMode()) {
-            return $this->buildMockOverview($mockScenario === 'online');
+            $snapshot = $this->buildMockOverview($mockScenario === 'online');
+            $this->resolvedDnsIp = (string) ($snapshot['server']['lan_ip'] ?? '');
+
+            return $snapshot;
         }
 
         try {
@@ -270,14 +289,22 @@ class PesServerDataService
                 ->get($this->apiUrl('/api/admin/overview'));
 
             if (! $response->successful()) {
-                return $this->buildOfflineOverviewFromFallback();
+                $offline = $this->buildOfflineOverviewFromFallback();
+                $this->resolvedDnsIp = (string) ($offline['server']['lan_ip'] ?? '');
+
+                return $offline;
             }
 
             $payload = $response->json() ?? [];
+            $live = $this->mapLiveOverviewPayload($payload);
+            $this->resolvedDnsIp = (string) ($live['server']['lan_ip'] ?? '');
 
-            return $this->mapLiveOverviewPayload($payload);
+            return $live;
         } catch (Throwable) {
-            return $this->buildOfflineOverviewFromFallback();
+            $offline = $this->buildOfflineOverviewFromFallback();
+            $this->resolvedDnsIp = (string) ($offline['server']['lan_ip'] ?? '');
+
+            return $offline;
         }
     }
 
@@ -549,6 +576,8 @@ class PesServerDataService
         $svcFlags = (array) ($payload['services'] ?? []);
         $rawStats = (array) ($payload['stats'] ?? []);
 
+        $uptimeLabel = $this->formatUptime($uptimeSec);
+
         $server = [
             'is_online' => true,
             'rental_name' => $rentalName,
@@ -558,7 +587,8 @@ class PesServerDataService
             'secondary_dns' => '8.8.8.8',
             'dashboard_port' => $dashboardPort,
             'gate_port' => (int) ($payload['gate_tcp_port'] ?? 12000),
-            'uptime_label' => $this->formatUptime($uptimeSec),
+            'uptime_label' => $uptimeLabel,
+            'uptime_phrase' => $this->formatUptimePhrase($uptimeLabel, true),
             'last_checked' => now()->format('H:i:s'),
             'modes' => [
                 ['label' => 'Friendly Match (1v1)', 'enabled' => (bool) ($modesMap['friendly_match'] ?? true)],
@@ -806,7 +836,7 @@ class PesServerDataService
     protected function formatUptime(int $seconds): string
     {
         if ($seconds < 60) {
-            return 'Baru menyala';
+            return 'Baru saja menyala';
         }
 
         $hours = intdiv($seconds, 3600);
@@ -817,6 +847,19 @@ class PesServerDataService
         }
 
         return "{$minutes} menit";
+    }
+
+    protected function formatUptimePhrase(string $uptimeLabel, bool $isOnline = true): string
+    {
+        if (! $isOnline) {
+            return 'Tidak aktif';
+        }
+
+        if (str_starts_with(mb_strtolower($uptimeLabel), 'baru')) {
+            return 'Baru saja menyala';
+        }
+
+        return "Aktif {$uptimeLabel}";
     }
 
     protected function formatTimestamp(string $raw): string
@@ -947,6 +990,7 @@ class PesServerDataService
                 'dashboard_port' => $dashboardPort,
                 'gate_port' => 12000,
                 'uptime_label' => $isOnline ? '4 jam 18 menit' : 'Tidak aktif',
+                'uptime_phrase' => $isOnline ? 'Aktif 4 jam 18 menit' : 'Tidak aktif',
                 'last_checked' => now()->format('H:i:s'),
                 'modes' => [
                     ['label' => 'Friendly Match (1v1)', 'enabled' => true],

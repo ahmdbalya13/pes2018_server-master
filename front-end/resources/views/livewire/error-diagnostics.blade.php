@@ -3,9 +3,9 @@
     <x-server-page-header title="Pantauan Error & Log">
         <x-slot name="actions">
             @if ($isLiveMode)
-                <span class="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/40 dark:text-blue-300">
-                    <span class="size-2 animate-pulse rounded-full bg-blue-500"></span>
-                    Live Auto-Refresh ({{ $pollSeconds }}d)
+                <span class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200">
+                    <span class="size-2 animate-pulse rounded-full bg-emerald-500" aria-hidden="true"></span>
+                    Auto-refresh {{ $pollSeconds }} dtk
                 </span>
             @else
                 <div
@@ -161,8 +161,8 @@
                     </div>
                 </article>
             @empty
-                <div class="flex flex-col items-center justify-center rounded-2xl border border-blue-200 bg-blue-50/50 px-6 py-10 text-center dark:border-blue-900/50 dark:bg-blue-950/20">
-                    <div class="flex size-11 items-center justify-center rounded-2xl bg-blue-500/15 text-blue-600 dark:text-blue-400">
+                <div class="flex flex-col items-center justify-center rounded-2xl border border-emerald-200 bg-emerald-50/50 px-6 py-10 text-center dark:border-emerald-900/50 dark:bg-emerald-950/20">
+                    <div class="flex size-11 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
                         <flux:icon.check-circle class="size-6" />
                     </div>
                     <h3 class="mt-2.5 text-sm font-bold text-zinc-900 dark:text-white">

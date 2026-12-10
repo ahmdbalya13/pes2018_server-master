@@ -4,7 +4,7 @@
         <h1 class="text-xl font-extrabold tracking-tight text-zinc-900 dark:text-white">
             Cek Sisa Waktu Billing Akun PSN
         </h1>
-        <p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+        <p class="mt-1 text-xs text-zinc-600 dark:text-zinc-300">
             Masukkan ID PSN lengkap sesuai yang tertera di konsol PS3 Anda.
         </p>
 
@@ -52,7 +52,7 @@
             >
                 <div class="grid gap-3.5 sm:grid-cols-2">
                     <div class="rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950">
-                        <div class="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                        <div class="text-xs font-medium text-zinc-600 dark:text-zinc-300">
                             Nama Akun PSN
                         </div>
                         <div class="mt-1 font-mono text-lg font-extrabold text-zinc-900 dark:text-white">
@@ -61,7 +61,7 @@
                     </div>
 
                     <div class="rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950">
-                        <div class="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                        <div class="text-xs font-medium text-zinc-600 dark:text-zinc-300">
                             Sisa Waktu
                         </div>
                         <div class="mt-1 text-lg font-extrabold text-blue-600 dark:text-blue-400">
@@ -78,7 +78,7 @@
                 <div class="text-sm font-bold text-zinc-900 dark:text-white">
                     Akun PSN Tidak Ditemukan
                 </div>
-                <p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                <p class="mt-1 text-xs text-zinc-600 dark:text-zinc-300">
                     Pastikan ejaan ID PSN lengkap, atau masuk dulu ke menu Online PES 2018 di PS3 untuk mengaktifkan trial awal.
                 </p>
             </section>

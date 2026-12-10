@@ -3,9 +3,9 @@
     <x-server-page-header title="Konsol PS3 & Room Lobi">
         <x-slot name="actions">
             @if ($isLiveMode)
-                <span class="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/40 dark:text-blue-300">
-                    <span class="size-2 animate-pulse rounded-full bg-blue-500"></span>
-                    Live Auto-Refresh ({{ $pollSeconds }}d)
+                <span class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200">
+                    <span class="size-2 animate-pulse rounded-full bg-emerald-500" aria-hidden="true"></span>
+                    Auto-refresh {{ $pollSeconds }} dtk
                 </span>
             @else
                 <div
@@ -61,34 +61,34 @@
     @endphp
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div class="rounded-2xl border border-zinc-200 bg-white p-4 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Konsol Terhubung</div>
+            <div class="text-xs font-semibold text-zinc-600 dark:text-zinc-300">Konsol Terhubung</div>
             <div class="mt-1.5 flex items-baseline gap-1.5">
-                <span class="text-2xl font-extrabold text-blue-600 dark:text-blue-400">{{ count($consoles) }}</span>
-                <span class="text-xs text-zinc-500 dark:text-zinc-400">konsol online</span>
+                <span class="text-2xl font-extrabold text-zinc-900 dark:text-white">{{ count($consoles) }}</span>
+                <span class="text-xs text-zinc-600 dark:text-zinc-300">konsol online</span>
             </div>
         </div>
 
         <div class="rounded-2xl border border-zinc-200 bg-white p-4 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Total Mengantri</div>
+            <div class="text-xs font-semibold text-zinc-600 dark:text-zinc-300">Total Mengantri</div>
             <div class="mt-1.5 flex items-baseline gap-1.5">
-                <span class="text-2xl font-extrabold text-sky-600 dark:text-sky-400">{{ $totalQueued }}</span>
-                <span class="text-xs text-zinc-500 dark:text-zinc-400">({{ count($quickMatchQueue) }} QM, {{ $waitingRoomsCount }} room)</span>
+                <span class="text-2xl font-extrabold text-zinc-900 dark:text-white">{{ $totalQueued }}</span>
+                <span class="text-xs text-zinc-600 dark:text-zinc-300">({{ count($quickMatchQueue) }} QM, {{ $waitingRoomsCount }} room)</span>
             </div>
         </div>
 
         <div class="rounded-2xl border border-zinc-200 bg-white p-4 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Sedang Bertanding</div>
+            <div class="text-xs font-semibold text-zinc-600 dark:text-zinc-300">Sedang Bertanding</div>
             <div class="mt-1.5 flex items-baseline gap-1.5">
-                <span class="text-2xl font-extrabold text-indigo-600 dark:text-indigo-400">{{ $playingRoomsCount }}</span>
-                <span class="text-xs text-zinc-500 dark:text-zinc-400">room 1v1</span>
+                <span class="text-2xl font-extrabold text-zinc-900 dark:text-white">{{ $playingRoomsCount }}</span>
+                <span class="text-xs text-zinc-600 dark:text-zinc-300">room 1v1</span>
             </div>
         </div>
 
         <div class="rounded-2xl border border-zinc-200 bg-white p-4 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Total Room Lobi</div>
+            <div class="text-xs font-semibold text-zinc-600 dark:text-zinc-300">Total Room Lobi</div>
             <div class="mt-1.5 flex items-baseline gap-1.5">
                 <span class="text-2xl font-extrabold text-zinc-900 dark:text-white">{{ count($rooms) }}</span>
-                <span class="text-xs text-zinc-500 dark:text-zinc-400">kamar aktif</span>
+                <span class="text-xs text-zinc-600 dark:text-zinc-300">kamar aktif</span>
             </div>
         </div>
     </div>
@@ -124,15 +124,17 @@
                                     </td>
                                     <td class="py-3 pe-3">
                                         @if ($ps3['state'] === 'playing')
-                                            <span class="inline-flex items-center gap-1 rounded-full bg-blue-500/15 px-2.5 py-0.5 text-xs font-semibold text-blue-700 dark:text-blue-300">
+                                            <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                                                <flux:icon.check-circle class="size-3.5 text-emerald-600 dark:text-emerald-400" />
                                                 {{ $ps3['state_label'] }}
                                             </span>
                                         @elseif ($ps3['state'] === 'waiting_room')
-                                            <span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                                            <span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                                                <flux:icon.clock class="size-3.5 text-amber-600 dark:text-amber-400" />
                                                 {{ $ps3['state_label'] }}
                                             </span>
                                         @else
-                                            <span class="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-0.5 text-xs font-semibold text-sky-700 dark:text-sky-300">
+                                            <span class="inline-flex items-center gap-1 rounded-full bg-zinc-200/80 px-2.5 py-0.5 text-xs font-semibold text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200">
                                                 {{ $ps3['state_label'] }}
                                             </span>
                                         @endif
@@ -230,13 +232,13 @@
                         </div>
 
                         @if ($room['status'] === 'playing')
-                            <span class="inline-flex items-center gap-1.5 rounded-full bg-blue-500/15 px-2.5 py-0.5 text-xs font-bold text-blue-700 dark:text-blue-300">
-                                <span class="size-1.5 rounded-full bg-blue-500"></span>
+                            <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                                <flux:icon.check-circle class="size-3.5 text-emerald-600 dark:text-emerald-400" />
                                 {{ $room['status_label'] }}
                             </span>
                         @else
-                            <span class="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-bold text-amber-700 dark:text-amber-300">
-                                <span class="size-1.5 rounded-full bg-amber-500"></span>
+                            <span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+                                <flux:icon.clock class="size-3.5 text-amber-600 dark:text-amber-400" />
                                 {{ $room['status_label'] }}
                             </span>
                         @endif

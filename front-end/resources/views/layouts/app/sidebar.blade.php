@@ -69,18 +69,6 @@
 
             <flux:spacer />
 
-            <div class="mx-2 mb-2 rounded-xl border border-blue-200/80 bg-blue-50/70 px-3 py-2.5 text-xs dark:border-blue-900/60 dark:bg-blue-950/30">
-                <div class="flex items-center justify-between gap-2 font-semibold text-blue-900 dark:text-blue-300">
-                    <span>Primary DNS PS3</span>
-                    <span class="rounded-full bg-blue-500/15 px-2 py-0.5 text-[10px] font-bold text-blue-700 dark:text-blue-300">
-                        PS3
-                    </span>
-                </div>
-                <div class="mt-0.5 font-mono text-sm font-bold tracking-wide text-zinc-900 dark:text-white">
-                    {{ config('services.pes_server.lan_ip', '192.168.1.10') }}
-                </div>
-            </div>
-
             <x-desktop-user-menu class="hidden lg:block" :name="auth()->user()->name" />
         </flux:sidebar>
 

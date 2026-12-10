@@ -4,6 +4,17 @@ Seluruh perubahan penting pada antarmuka web monitoring **G442 Playstation — P
 
 ---
 
+## [1.5.0] - 2026-12-10
+
+### Changed
+- **Revisi Desain, Tata Letak, & Keterbacaan Dashboard G442:**
+  - **P1 — Satu Sumber Data IP DNS & Hapus Duplikasi Sidebar:** Menyatukan sumber IP Primary DNS PS3 melalui `PesServerDataService::getPrimaryDnsIp()` di seluruh halaman (`/dashboard`, `/`, `/guide`, `/panduan`) dan menghapus kotak duplikat Primary DNS dari `layouts/app/sidebar.blade.php`.
+  - **P2 — Tata Letak Mengikuti Kepentingan (Kondisi → Aktivitas → Detail Teknis):** Menyusun kartu status server secara vertikal (*status → judul → info game → tombol*), meringkas 4 kartu statistik menjadi satu baris horizontal pendek, menaikkan **Daftar Room** dan **Catatan & Peringatan Terbaru** ke atas status port, serta mengganti 5 kartu port besar menjadi baris **Status Port** ringkas (`5/5 aktif`) yang hanya memunculkan detail saat ada port bermasalah.
+  - **P2 — Peran Warna Semantik & Kontras ≥ 4,5:1:** Memisahkan peran warna (**Biru** tautan/tombol utama/menu aktif, **Hijau** status server & port normal, **Kuning** peringatan, **Merah** error & aksi berbahaya, **Abu-abu** informasi netral & ikon dekoratif), mengubah tombol **Matikan Server** menjadi *outline* merah (merah penuh hanya di dialog konfirmasi), menyertakan teks/ikon pada setiap status, dan mencerahkan teks abu-abu kecil (`text-zinc-600 dark:text-zinc-300`).
+  - **P3 — Perapian Teks & Label:** Mengganti `Live Auto-Refresh (3d)` menjadi **`Auto-refresh 3 dtk`**, `Aktif Baru menyala` menjadi **`Baru saja menyala`**, `Room Lobi Aktif` (panel bawah) menjadi **`Daftar Room`**, dan 5 badge `"Normal"` menjadi titik hijau dengan ringkasan **`5/5 aktif`**.
+
+---
+
 ## [1.4.0] - 2026-12-09
 
 ### Changed
