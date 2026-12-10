@@ -3,8 +3,11 @@
     <x-server-page-header title="Pantauan Error & Log">
         <x-slot name="actions">
             @if ($isLiveMode)
-                <span class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200">
-                    <span class="size-2 animate-pulse rounded-full bg-emerald-500" aria-hidden="true"></span>
+                <span class="inline-flex items-center gap-2 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow-2xs dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                    <span class="relative flex size-2" aria-hidden="true">
+                        <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
+                        <span class="relative inline-flex size-2 rounded-full bg-emerald-500"></span>
+                    </span>
                     Auto-refresh {{ $pollSeconds }} dtk
                 </span>
             @else

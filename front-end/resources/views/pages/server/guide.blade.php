@@ -47,7 +47,7 @@
                     }
                 }
             }"
-            class="rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50/90 via-white to-white p-5 shadow-2xs dark:border-blue-900/60 dark:from-blue-950/40 dark:via-zinc-900 dark:to-zinc-900"
+            class="rounded-2xl border border-blue-200 bg-blue-50/70 p-5 shadow-2xs dark:border-blue-800/80 dark:bg-blue-950/35"
         >
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="text-sm font-bold text-zinc-900 dark:text-white">

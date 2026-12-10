@@ -239,6 +239,13 @@ class PesServerDataService
                 $cmd = 'powershell -NoProfile -NonInteractive -Command "Start-Process -FilePath \''.$psPython.'\' -ArgumentList \'core/server.py\' -WorkingDirectory \''.$psWorkDir.'\' -WindowStyle Hidden"';
                 @exec($cmd);
             } else {
+                if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+                    return [
+                        'ok' => false,
+                        'target_state' => 'offline',
+                        'message' => 'Port 53 & 80 membutuhkan izin root di Linux/VPS. Jalankan 1x di terminal VPS: sudo bash back-end/setup_power_ubuntu.sh',
+                    ];
+                }
                 $escapedDir = escapeshellarg($realBackendDir);
                 $escapedPy = escapeshellarg($pythonBin);
                 @exec("cd {$escapedDir} && nohup {$escapedPy} core/server.py > logs/power_stdout.log 2>&1 </dev/null &");
