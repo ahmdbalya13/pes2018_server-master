@@ -961,7 +961,7 @@ if __name__ == '__main__':
 
     if not args.no_stun:
         stun_ports = []
-        for sp in (SERVER_CONFIG.get('stun_port', 3478), SERVER_CONFIG.get('pes_stun_port', 5740)):
+        for sp in (SERVER_CONFIG.get('stun_port', 3478), 3479, SERVER_CONFIG.get('pes_stun_port', 5740)):
             if sp and sp not in stun_ports:
                 stun_ports.append(int(sp))
 
