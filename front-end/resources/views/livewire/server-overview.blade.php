@@ -3,8 +3,11 @@
     <x-server-page-header title="Status Server">
         <x-slot name="actions">
             @if ($isLiveMode)
-                <span class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200">
-                    <span class="size-2 animate-pulse rounded-full bg-emerald-500" aria-hidden="true"></span>
+                <span class="inline-flex items-center gap-2 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow-2xs dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                    <span class="relative flex size-2" aria-hidden="true">
+                        <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
+                        <span class="relative inline-flex size-2 rounded-full bg-emerald-500"></span>
+                    </span>
                     Auto-refresh {{ $pollSeconds }} dtk
                 </span>
             @else
@@ -57,17 +60,17 @@
     <!-- ROW 1: Kondisi Server (Susun Vertikal) + Primary DNS PS3 (Satu Sumber Data) -->
     <div class="grid gap-4 xl:grid-cols-12">
         @if ($server['is_online'])
-            <section class="rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50/70 via-white to-white p-5 shadow-xs sm:p-6 xl:col-span-8 dark:border-emerald-900/60 dark:from-emerald-950/30 dark:via-zinc-900 dark:to-zinc-900">
+            <section class="rounded-2xl border border-emerald-300 bg-emerald-50/70 p-5 shadow-xs sm:p-6 xl:col-span-8 dark:border-emerald-800/80 dark:bg-emerald-950/35">
                 <div class="flex flex-col gap-3.5">
                     <!-- 1. Status & Uptime -->
                     <div class="flex flex-wrap items-center justify-between gap-2">
-                        <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-100/90 px-3 py-1 text-xs font-bold tracking-wide text-emerald-900 uppercase dark:border-emerald-800 dark:bg-emerald-950/90 dark:text-emerald-300">
+                        <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-100 px-3 py-1 text-xs font-bold tracking-wide text-emerald-900 uppercase dark:border-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-200">
                             <flux:icon.check-circle class="size-3.5 text-emerald-600 dark:text-emerald-400" />
                             Server Siap Digunakan
                         </span>
 
-                        <span class="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                            <flux:icon.clock class="size-3.5 text-zinc-500 dark:text-zinc-400" />
+                        <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-white/80 px-2.5 py-0.5 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/90 dark:text-zinc-200">
+                            <flux:icon.clock class="size-3.5 text-emerald-600 dark:text-emerald-400" />
                             {{ $server['last_checked'] }} • {{ $server['uptime_phrase'] ?? $server['uptime_label'] }}
                         </span>
                     </div>
@@ -83,15 +86,15 @@
                     </p>
 
                     <!-- 4. Tombol Aksi (Vertikal di Bawah Info Game) -->
-                    <div class="flex flex-wrap items-center gap-2.5 border-t border-zinc-200/80 pt-3.5 dark:border-zinc-800">
+                    <div class="flex flex-wrap items-center gap-2.5 border-t border-emerald-200/70 pt-3.5 dark:border-emerald-900/60">
                         @if (auth()->user()?->isSuperAdmin())
                             <button
                                 type="button"
                                 wire:click="confirmPowerAction('restart')"
                                 data-test="power-restart-btn"
-                                class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-800 shadow-2xs transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+                                class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 shadow-2xs transition hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-200 dark:hover:bg-indigo-900/70"
                             >
-                                <flux:icon.arrow-path class="size-3.5 text-zinc-500 dark:text-zinc-300" />
+                                <flux:icon.arrow-path class="size-3.5 text-indigo-600 dark:text-indigo-400" />
                                 Restart Server
                             </button>
 
@@ -100,14 +103,14 @@
                                 type="button"
                                 wire:click="confirmPowerAction('stop')"
                                 data-test="power-stop-btn"
-                                class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 shadow-2xs transition hover:bg-red-50 dark:border-red-500/70 dark:bg-transparent dark:text-red-300 dark:hover:bg-red-950/40"
+                                class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-red-300 bg-red-50/60 px-3 py-1.5 text-xs font-semibold text-red-700 shadow-2xs transition hover:bg-red-100 dark:border-red-700 dark:bg-red-950/35 dark:text-red-300 dark:hover:bg-red-950/70"
                             >
                                 <flux:icon.stop class="size-3.5" />
                                 Matikan Server
                             </button>
                         @else
-                            <span class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300">
-                                <flux:icon.shield-check class="size-3.5 text-zinc-500 dark:text-zinc-300" />
+                            <span class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs font-medium text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
+                                <flux:icon.shield-check class="size-3.5 text-emerald-600 dark:text-emerald-400" />
                                 Akses Admin (Tombol nyalakan muncul otomatis saat server mati)
                             </span>
                         @endif
@@ -115,7 +118,7 @@
                 </div>
             </section>
         @else
-            <section class="rounded-2xl border border-red-200 bg-gradient-to-br from-red-50/80 via-white to-white p-5 shadow-xs sm:p-6 xl:col-span-8 dark:border-red-900/70 dark:from-red-950/35 dark:via-zinc-900 dark:to-zinc-900">
+            <section class="rounded-2xl border border-red-300 bg-red-50/70 p-5 shadow-xs sm:p-6 xl:col-span-8 dark:border-red-800/80 dark:bg-red-950/35">
                 <div class="flex flex-col gap-3.5">
                     <!-- 1. Status -->
                     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -164,7 +167,7 @@
             </section>
         @endif
 
-        <!-- Kartu Primary DNS PS3 (Satu-satunya Kartu DNS di Halaman) -->
+        <!-- Kartu Primary DNS PS3 (Aksen Biru agar Kontras dari Kartu Status) -->
         <section
             x-data="{
                 copied: false,
@@ -176,11 +179,12 @@
                     }
                 }
             }"
-            class="flex flex-col justify-between rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs sm:p-6 xl:col-span-4 dark:border-zinc-800 dark:bg-zinc-900"
+            class="flex flex-col justify-between rounded-2xl border border-blue-200 bg-blue-50/70 p-5 shadow-xs sm:p-6 xl:col-span-4 dark:border-blue-800/80 dark:bg-blue-950/35"
         >
             <div class="space-y-3">
                 <div class="flex items-center justify-between">
-                    <span class="text-xs font-bold tracking-wider text-zinc-600 uppercase dark:text-zinc-300">
+                    <span class="inline-flex items-center gap-1.5 text-xs font-bold tracking-wider text-blue-800 uppercase dark:text-blue-300">
+                        <flux:icon.globe-alt class="size-3.5 text-blue-600 dark:text-blue-400" />
                         Primary DNS PS3
                     </span>
                     <a
@@ -192,7 +196,7 @@
                     </a>
                 </div>
 
-                <div class="flex items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-3 dark:border-zinc-700/80 dark:bg-zinc-950">
+                <div class="flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-white/90 px-3.5 py-3 dark:border-blue-800/80 dark:bg-blue-950/40">
                     <span class="font-mono text-2xl font-extrabold tracking-tight text-zinc-900 dark:text-white" data-test="primary-dns-ip">
                         {{ $server['lan_ip'] }}
                     </span>
@@ -208,71 +212,82 @@
                 </div>
             </div>
 
-            <div class="mt-3 flex items-center justify-between border-t border-zinc-100 pt-3 text-xs dark:border-zinc-800">
+            <div class="mt-3 flex items-center justify-between border-t border-blue-200/70 pt-3 text-xs dark:border-blue-900/60">
                 <span class="font-medium text-zinc-600 dark:text-zinc-300">Secondary DNS</span>
-                <span class="font-mono font-bold text-zinc-900 dark:text-white">{{ $server['secondary_dns'] }}</span>
+                <span class="rounded bg-blue-100/80 px-2 py-0.5 font-mono font-bold text-blue-900 dark:bg-blue-950 dark:text-blue-200">{{ $server['secondary_dns'] }}</span>
             </div>
         </section>
     </div>
 
-    <!-- ROW 2: Satu Baris Statistik Ringkas (Lebih Pendek, Ikon Abu-Abu Netral) -->
-    <section
-        aria-label="Ringkasan aktivitas pemain"
-        class="rounded-2xl border border-zinc-200 bg-white px-4 py-3 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900"
-    >
-        <div class="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:divide-x lg:divide-zinc-200 dark:lg:divide-zinc-800">
-            <a
-                href="{{ route('lobbies') }}"
-                wire:navigate
-                class="group flex items-center justify-between gap-2 px-1 py-1 lg:pe-4"
-            >
-                <div class="flex items-center gap-2 text-xs font-semibold text-zinc-600 group-hover:text-blue-600 dark:text-zinc-300 dark:group-hover:text-blue-400">
-                    <flux:icon.tv class="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" />
-                    <span>Pemain Terhubung</span>
-                </div>
-                <span class="text-xl font-extrabold text-zinc-900 dark:text-white">
-                    {{ $stats['connected_ps3'] }}
+    <!-- ROW 2: Satu Baris Statistik Ringkas dengan Variasi Warna per Metrik -->
+    <section aria-label="Ringkasan aktivitas pemain" class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <a
+            href="{{ route('lobbies') }}"
+            wire:navigate
+            class="group flex items-center justify-between gap-3 rounded-2xl border border-blue-200 bg-blue-50/60 px-4 py-3 shadow-2xs transition hover:border-blue-300 hover:bg-blue-50 dark:border-blue-900/70 dark:bg-blue-950/35 dark:hover:border-blue-800"
+        >
+            <div class="flex items-center gap-2.5">
+                <span class="inline-flex size-8 shrink-0 items-center justify-center rounded-xl bg-blue-100 text-blue-700 dark:bg-blue-900/60 dark:text-blue-300">
+                    <flux:icon.tv class="size-4" />
                 </span>
-            </a>
-
-            <a
-                href="{{ route('lobbies') }}"
-                wire:navigate
-                class="group flex items-center justify-between gap-2 px-1 py-1 lg:px-4"
-            >
-                <div class="flex items-center gap-2 text-xs font-semibold text-zinc-600 group-hover:text-blue-600 dark:text-zinc-300 dark:group-hover:text-blue-400">
-                    <flux:icon.clock class="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" />
-                    <span>Sedang Mengantri</span>
-                </div>
-                <span class="text-xl font-extrabold text-zinc-900 dark:text-white">
-                    {{ $stats['queued_players'] ?? (($stats['waiting_rooms'] ?? 0) + ($stats['quickmatch_queue'] ?? 0)) }}
-                </span>
-            </a>
-
-            <div class="flex items-center justify-between gap-2 px-1 py-1 lg:px-4">
-                <div class="flex items-center gap-2 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
-                    <flux:icon.trophy class="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" />
-                    <span>Pertandingan Berjalan</span>
-                </div>
-                <span class="text-xl font-extrabold text-zinc-900 dark:text-white">
-                    {{ $stats['active_matches'] }}
+                <span class="text-xs font-semibold text-zinc-700 group-hover:text-blue-700 dark:text-zinc-200 dark:group-hover:text-blue-300">
+                    Pemain Terhubung
                 </span>
             </div>
+            <span class="text-xl font-extrabold text-blue-700 dark:text-blue-300">
+                {{ $stats['connected_ps3'] }}
+            </span>
+        </a>
 
-            <a
-                href="{{ route('lobbies') }}"
-                wire:navigate
-                class="group flex items-center justify-between gap-2 px-1 py-1 lg:ps-4"
-            >
-                <div class="flex items-center gap-2 text-xs font-semibold text-zinc-600 group-hover:text-blue-600 dark:text-zinc-300 dark:group-hover:text-blue-400">
-                    <flux:icon.signal class="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" />
-                    <span>Room Terbuka</span>
-                </div>
-                <span class="text-xl font-extrabold text-zinc-900 dark:text-white">
-                    {{ $stats['waiting_rooms'] }}
+        <a
+            href="{{ route('lobbies') }}"
+            wire:navigate
+            class="group flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/60 px-4 py-3 shadow-2xs transition hover:border-amber-300 hover:bg-amber-50 dark:border-amber-900/70 dark:bg-amber-950/35 dark:hover:border-amber-800"
+        >
+            <div class="flex items-center gap-2.5">
+                <span class="inline-flex size-8 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-900/60 dark:text-amber-300">
+                    <flux:icon.clock class="size-4" />
                 </span>
-            </a>
+                <span class="text-xs font-semibold text-zinc-700 group-hover:text-amber-800 dark:text-zinc-200 dark:group-hover:text-amber-300">
+                    Sedang Mengantri
+                </span>
+            </div>
+            <span class="text-xl font-extrabold text-amber-700 dark:text-amber-300">
+                {{ $stats['queued_players'] ?? (($stats['waiting_rooms'] ?? 0) + ($stats['quickmatch_queue'] ?? 0)) }}
+            </span>
+        </a>
+
+        <div class="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 px-4 py-3 shadow-2xs dark:border-emerald-900/70 dark:bg-emerald-950/35">
+            <div class="flex items-center gap-2.5">
+                <span class="inline-flex size-8 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300">
+                    <flux:icon.trophy class="size-4" />
+                </span>
+                <span class="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                    Pertandingan Berjalan
+                </span>
+            </div>
+            <span class="text-xl font-extrabold text-emerald-700 dark:text-emerald-300">
+                {{ $stats['active_matches'] }}
+            </span>
         </div>
+
+        <a
+            href="{{ route('lobbies') }}"
+            wire:navigate
+            class="group flex items-center justify-between gap-3 rounded-2xl border border-violet-200 bg-violet-50/60 px-4 py-3 shadow-2xs transition hover:border-violet-300 hover:bg-violet-50 dark:border-violet-900/70 dark:bg-violet-950/35 dark:hover:border-violet-800"
+        >
+            <div class="flex items-center gap-2.5">
+                <span class="inline-flex size-8 shrink-0 items-center justify-center rounded-xl bg-violet-100 text-violet-700 dark:bg-violet-900/60 dark:text-violet-300">
+                    <flux:icon.signal class="size-4" />
+                </span>
+                <span class="text-xs font-semibold text-zinc-700 group-hover:text-violet-700 dark:text-zinc-200 dark:group-hover:text-violet-300">
+                    Room Terbuka
+                </span>
+            </div>
+            <span class="text-xl font-extrabold text-violet-700 dark:text-violet-300">
+                {{ $stats['waiting_rooms'] }}
+            </span>
+        </a>
     </section>
 
     <!-- ROW 3 (Naik ke Atas Status Port): Daftar Room + Catatan & Peringatan Terbaru -->
@@ -280,7 +295,12 @@
         <!-- Left: Daftar Room -->
         <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
             <div class="flex items-center justify-between gap-2">
-                <h3 class="text-sm font-bold text-zinc-900 dark:text-white">Daftar Room</h3>
+                <div class="flex items-center gap-2">
+                    <span class="inline-flex size-6 items-center justify-center rounded-lg bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300">
+                        <flux:icon.tv class="size-3.5" />
+                    </span>
+                    <h3 class="text-sm font-bold text-zinc-900 dark:text-white">Daftar Room</h3>
+                </div>
                 <a
                     href="{{ route('lobbies') }}"
                     wire:navigate
@@ -292,10 +312,10 @@
 
             <div class="mt-3.5 space-y-2.5">
                 @forelse ($activeRooms as $room)
-                    <div class="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div class="rounded-xl border border-indigo-200/70 bg-indigo-50/30 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/20">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <div class="flex items-center gap-2">
-                                <span class="rounded bg-zinc-200 px-1.5 py-0.5 font-mono text-xs font-bold text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200">
+                                <span class="rounded-md bg-indigo-100 px-2 py-0.5 font-mono text-xs font-bold text-indigo-800 dark:bg-indigo-900/70 dark:text-indigo-200">
                                     #{{ $room['room_id'] }}
                                 </span>
                                 <span class="text-sm font-bold text-zinc-900 dark:text-white">
@@ -304,28 +324,30 @@
                             </div>
 
                             @if ($room['status'] === 'playing')
-                                <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                                <span class="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
                                     <flux:icon.check-circle class="size-3.5 text-emerald-600 dark:text-emerald-400" />
                                     {{ $room['status_label'] }}
                                 </span>
                             @else
-                                <span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                                <span class="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300">
                                     <flux:icon.clock class="size-3.5 text-amber-600 dark:text-amber-400" />
                                     {{ $room['status_label'] }}
                                 </span>
                             @endif
                         </div>
 
-                        <div class="mt-2.5 grid items-center gap-2 rounded-lg border border-zinc-200/80 bg-white px-3 py-2 text-xs sm:grid-cols-7 dark:border-zinc-800 dark:bg-zinc-900">
+                        <div class="mt-2.5 grid items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs sm:grid-cols-7 dark:border-zinc-800 dark:bg-zinc-900">
                             <div class="truncate font-semibold text-zinc-800 sm:col-span-3 dark:text-zinc-200">
                                 {{ $room['home_player'] }}
                             </div>
-                            <div class="text-center font-extrabold text-zinc-500 sm:col-span-1 dark:text-zinc-400">VS</div>
+                            <div class="text-center sm:col-span-1">
+                                <span class="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-extrabold text-blue-700 dark:bg-blue-950 dark:text-blue-300">VS</span>
+                            </div>
                             <div class="truncate sm:col-span-3 sm:text-end">
                                 @if ($room['away_player'])
                                     <span class="font-semibold text-zinc-800 dark:text-zinc-200">{{ $room['away_player'] }}</span>
                                 @else
-                                    <span class="italic text-zinc-600 dark:text-zinc-300">Menunggu lawan...</span>
+                                    <span class="italic text-amber-700 dark:text-amber-300">Menunggu lawan...</span>
                                 @endif
                             </div>
                         </div>
@@ -344,7 +366,12 @@
         <!-- Right: Catatan & Peringatan Terbaru -->
         <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
             <div class="flex items-center justify-between gap-2">
-                <h3 class="text-sm font-bold text-zinc-900 dark:text-white">Catatan & Peringatan Terbaru</h3>
+                <div class="flex items-center gap-2">
+                    <span class="inline-flex size-6 items-center justify-center rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300">
+                        <flux:icon.bell-alert class="size-3.5" />
+                    </span>
+                    <h3 class="text-sm font-bold text-zinc-900 dark:text-white">Catatan & Peringatan Terbaru</h3>
+                </div>
                 <a
                     href="{{ route('logs') }}"
                     wire:navigate
@@ -409,38 +436,40 @@
                 </h3>
 
                 @if ($onlineCount === $totalServices)
-                    <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                    <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
                         <span class="size-2 rounded-full bg-emerald-500" aria-hidden="true"></span>
                         {{ $onlineCount }}/{{ $totalServices }} aktif
                     </span>
                 @elseif ($onlineCount > 0)
-                    <span class="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+                    <span class="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300">
                         <flux:icon.exclamation-triangle class="size-3.5 text-amber-600 dark:text-amber-400" />
                         {{ $onlineCount }}/{{ $totalServices }} aktif
                     </span>
                 @else
-                    <span class="inline-flex items-center gap-1.5 rounded-full bg-red-500/15 px-2.5 py-0.5 text-xs font-bold text-red-800 dark:text-red-300">
+                    <span class="inline-flex items-center gap-1.5 rounded-full border border-red-300 bg-red-50 px-2.5 py-0.5 text-xs font-bold text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-300">
                         <flux:icon.x-circle class="size-3.5 text-red-600 dark:text-red-400" />
                         {{ $onlineCount }}/{{ $totalServices }} aktif
                     </span>
                 @endif
             </div>
 
-            <!-- Daftar Ringkas Port dengan Titik Hijau (Tanpa 5 Badge "Normal" Berulang) -->
-            <ul class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+            <!-- Daftar Ringkas Port dengan Pill Rapi (Tanpa 5 Badge "Normal" Berulang) -->
+            <ul class="flex flex-wrap items-center gap-2 text-xs">
                 @foreach ($services as $svc)
-                    <li class="inline-flex items-center gap-1.5">
-                        @if ($svc['online'])
+                    @if ($svc['online'])
+                        <li class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 dark:border-emerald-900/70 dark:bg-emerald-950/40">
                             <span class="size-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true"></span>
                             <span class="sr-only">Aktif:</span>
-                            <span class="font-semibold text-zinc-800 dark:text-zinc-200">{{ $svc['name'] }}</span>
-                            <span class="font-mono text-[11px] text-zinc-600 dark:text-zinc-300">({{ $svc['port'] }})</span>
-                        @else
+                            <span class="font-semibold text-zinc-800 dark:text-zinc-100">{{ $svc['name'] }}</span>
+                            <span class="font-mono text-[11px] text-emerald-800 dark:text-emerald-300">({{ $svc['port'] }})</span>
+                        </li>
+                    @else
+                        <li class="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 dark:border-red-800 dark:bg-red-950/50">
                             <flux:icon.x-circle class="size-3.5 shrink-0 text-red-600 dark:text-red-400" />
-                            <span class="font-semibold text-red-700 dark:text-red-300">{{ $svc['name'] }}</span>
+                            <span class="font-semibold text-red-800 dark:text-red-200">{{ $svc['name'] }}</span>
                             <span class="font-mono text-[11px] text-red-700 dark:text-red-300">({{ $svc['port'] }} • Mati)</span>
-                        @endif
-                    </li>
+                        </li>
+                    @endif
                 @endforeach
             </ul>
         </div>
