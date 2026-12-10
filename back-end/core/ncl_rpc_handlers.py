@@ -1984,6 +1984,51 @@ class PES2018NCLDispatcher:
                                     })
                             if not sess.get('is_quickmatch'):
                                 self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess))
+                        elif phase == 'WAITING' and sess.get('status') != 'WAITING':
+                            # Room is now waiting - send UPDATE to all players with current status
+                            sess['status'] = 'WAITING'
+                            room_item = self._build_roomlist_item(sess)
+                            for mpid in sess['players']:
+                                peer = self.pid_info.get(mpid)
+                                if peer and peer.get('ip'):
+                                    self.pending_pushes.setdefault(peer['ip'], []).append({
+                                        'msgid': 'CMD_REQWATCHL_ROOMLIST',
+                                        'rqid': int(peer.get('roomlist_watch_rqid', 1)),
+                                        'client': 'NETCLIENT',
+                                        'result': 'NOERR',
+                                        'list_type': 'UPDATE',
+                                        'list_num': 1,
+                                        'list_key_name': 'room_id',
+                                        'list_data': [room_item],
+                                    })
+                        elif phase == 'PLAY' and sess.get('status') != 'PLAYING':
+                            # Room is now playing - send UPDATE to all players with current status
+                            sess['status'] = 'PLAYING'
+                            room_item = self._build_roomlist_item(sess)
+                            for mpid in sess['players']:
+                                peer = self.pid_info.get(mpid)
+                                if peer and peer.get('ip'):
+                                    self.pending_pushes.setdefault(peer['ip'], []).append({
+                                        'msgid': 'CMD_WATCH_ROOMSTATE',
+                                        'rqid': 1,
+                                        'client': 'NETCLIENT',
+                                        'result': 'NOERR',
+                                        'event': 'StateChanged',
+                                        'owner_pid': int(sess['owner_pid']),
+                                        'state': 'PLAYING',
+                                    })
+                                    self.pending_pushes.setdefault(peer['ip'], []).append({
+                                        'msgid': 'CMD_REQWATCHL_ROOMLIST',
+                                        'rqid': int(peer.get('roomlist_watch_rqid', 1)),
+                                        'client': 'NETCLIENT',
+                                        'result': 'NOERR',
+                                        'list_type': 'UPDATE',
+                                        'list_num': 1,
+                                        'list_key_name': 'room_id',
+                                        'list_data': [room_item],
+                                    })
+                            if not sess.get('is_quickmatch'):
+                                self._push_roomlist_watch_unlocked('UPDATE', room_item)
             return {
                 'msgid': 'CMD_CHANGE_GAMEPHASE',
                 'rqid': rqid,
