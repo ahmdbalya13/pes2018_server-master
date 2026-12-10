@@ -13,7 +13,7 @@ class PesServerDataService
 
     public function isLiveMode(): bool
     {
-        return config('services.pes_server.data_mode', 'mock') === 'live';
+        return config('services.pes_server.data_mode', 'live') === 'live';
     }
 
     public function pollIntervalSeconds(): int

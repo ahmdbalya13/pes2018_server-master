@@ -482,4 +482,17 @@ class DashboardTest extends TestCase
             ->assertSee('192.168.1.185')
             ->assertDontSee('192.168.1.10');
     }
+
+    public function test_dashboard_defaults_to_live_data_mode_in_env_example_and_service(): void
+    {
+        $envExample = (string) file_get_contents(base_path('.env.example'));
+        $this->assertStringContainsString('PES_DASHBOARD_DATA_MODE=live', $envExample);
+        $this->assertStringNotContainsString('PES_DASHBOARD_DATA_MODE=mock', $envExample);
+
+        $servicesConfig = (string) file_get_contents(config_path('services.php'));
+        $this->assertStringContainsString("env('PES_DASHBOARD_DATA_MODE', 'live')", $servicesConfig);
+
+        config(['services.pes_server' => []]);
+        $this->assertTrue(app(\App\Services\PesServerDataService::class)->isLiveMode());
+    }
 }

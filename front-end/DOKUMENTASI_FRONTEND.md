@@ -110,11 +110,13 @@ Dashboard mendukung pergantian tema 1-klik lewat tombol Matahari/Bulan di sideba
 
 ---
 
-## 5. Menguji Variasi Kondisi UI (`mock` vs `live`)
+## 5. Mode Data `live` (Default) & Simulasi UI (`mock`)
 
-Tanpa harus menyalakan PS3 atau server Python, Anda dapat menguji seluruh kondisi tampilan kapan saja:
+Secara bawaan (`.env.example` & `config/services.php`), dashboard langsung berjalan dalam mode **`PES_DASHBOARD_DATA_MODE=live`** (terhubung ke server Python `127.0.0.1:5739` dengan indikator **Auto-refresh 3 dtk**).
 
-1. Pastikan di `front-end/.env` tertulis:
+Jika Anda ingin menguji variasi tampilan UI secara offline tanpa menyalakan PS3 atau server Python:
+
+1. Ubah sementara di `front-end/.env` menjadi:
    ```env
    PES_DASHBOARD_DATA_MODE=mock
    ```
@@ -122,7 +124,7 @@ Tanpa harus menyalakan PS3 atau server Python, Anda dapat menguji seluruh kondis
    * Di `/dashboard`: uji tampilan **Server Hidup** vs **Server Mati**.
    * Di `/lobbies`: uji tampilan **Ramai Pemain** vs **Kosong** (*empty state*).
    * Di `/logs`: uji tampilan **Contoh Gangguan** vs **Kondisi Bersih**.
-3. Saat diintegrasikan ke server Python nyata (`PES_DASHBOARD_DATA_MODE=live`), tombol simulasi tersebut otomatis hilang dan digantikan indikator **Auto-refresh 3 dtk** (`wire:poll.3s="pollRefresh"`).
+3. Kembalikan ke `PES_DASHBOARD_DATA_MODE=live` saat selesai menguji tampilan.
 
 ---
 

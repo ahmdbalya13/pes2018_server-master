@@ -15,11 +15,9 @@ Dokumen ini disiapkan sebagai panduan serah-terima antara **Front-End (Blade + T
 
 ---
 
-## 2. Cara Mengaktifkan Mode Data Nyata (`mock` → `live`)
+## 2. Mode Data Nyata (`live` Secara Default)
 
-Secara bawaan saat pengembangan tampilan Front-End, `.env` memakai mode simulasi (`mock`) agar semua variasi UI (*Server Hidup*, *Server Mati*, *Lobi Ramai*, *Lobi Kosong*) bisa diuji tanpa harus menyalakan server PS3.
-
-Untuk menyambungkan dashboard langsung ke server Python nyata, cukup ubah variabel berikut di file `front-end/.env`:
+Secara bawaan pada `.env.example` dan `config/services.php`, dashboard langsung memakai mode data nyata (`PES_DASHBOARD_DATA_MODE=live`) yang tersambung ke server Python:
 
 ```env
 PES_DASHBOARD_DATA_MODE=live
@@ -29,7 +27,7 @@ PES_POLL_INTERVAL_SECONDS=3
 ```
 
 Saat `PES_DASHBOARD_DATA_MODE=live`:
-1. Tombol **Simulasi UI** di kanan atas halaman otomatis disembunyikan dan diganti indikator **Live Auto-Refresh (3d)** (`wire:poll.3s="pollRefresh"`).
+1. Indikator **Auto-refresh 3 dtk** (`wire:poll.3s="pollRefresh"`) aktif secara otomatis.
 2. Seluruh komponen Livewire mengambil data nyata dari `App\Services\PesServerDataService`.
 3. Jika server Python sedang **mati / belum dinyalakan**, dashboard **tidak akan crash (Error 500)**, melainkan otomatis menampilkan tampilan merah **Server Mati / Tidak Terjangkau** beserta pembacaan *fallback* langsung dari file `../back-end/logs/error_tracker.log`.
 

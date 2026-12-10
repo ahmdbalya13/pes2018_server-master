@@ -36,7 +36,7 @@ return [
     ],
 
     'pes_server' => [
-        'data_mode' => env('PES_DASHBOARD_DATA_MODE', 'mock'),
+        'data_mode' => env('PES_DASHBOARD_DATA_MODE', 'live'),
         'api_url' => rtrim((string) env('PES_SERVER_API_URL', 'http://127.0.0.1:5739'), '/'),
         'lan_ip' => env('PES_SERVER_LAN_IP', '192.168.1.10'),
         'rental_name' => env('PES_RENTAL_NAME', 'G442 Playstation'),
