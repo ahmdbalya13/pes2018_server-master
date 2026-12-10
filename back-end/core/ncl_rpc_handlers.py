@@ -1431,13 +1431,23 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_GET_GAMERELAY':
-            return {
+            resp = {
                 'msgid': 'CMD_GET_GAMERELAY',
                 'rqid': rqid,
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
                 'game_sycom': 'P2P',
             }
+            if player.get('room_id'):
+                # Team Play Lobby (MULTI) expects gamerelay alongside game_sycom=P2P (teamplay_komunitas.pcap rqid=231)
+                resp['gamerelay'] = {
+                    'gamerelay_index': 0,
+                    'grid': 1,
+                    'ip_addr': self.lan_ip,
+                    'port': 3479,
+                    'sg_identifier': '',
+                }
+            return resp
 
         if msgid == 'CMD_GET_GAMERELAY_QUALITYCHECKLIST':
             return {
