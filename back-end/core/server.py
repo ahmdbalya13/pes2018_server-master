@@ -230,19 +230,56 @@ class PES2018ServerState:
                         'is_owner': int(mpid) == owner_pid,
                     }
 
-                home_card = _player_card(p_list[0]) if len(p_list) >= 1 else None
-                away_card = _player_card(p_list[1]) if len(p_list) >= 2 else None
+                def _build_side_card(side_pids: list) -> dict | None:
+                    if not side_pids:
+                        return None
+                    card = _player_card(side_pids[0])
+                    if len(side_pids) > 1:
+                        extra_names = [
+                            str(pid_map.get(int(mp), {}).get('name') or f"PS3-{mp}")
+                            for mp in side_pids[1:]
+                        ]
+                        card['name'] = f"{card['name']} + {', '.join(extra_names)}"
+                        card['team'] = f"Skuad Team Play ({len(side_pids)} pemain)"
+                    return card
+
+                entry_map = rm.get('entry_map') or {}
+                if len(p_list) <= 2 and max_p <= 2:
+                    home_pids = [p_list[0]] if len(p_list) >= 1 else []
+                    away_pids = [p_list[1]] if len(p_list) >= 2 else []
+                else:
+                    home_pids = [
+                        mp for mp in p_list
+                        if str(entry_map.get(mp, {}).get('side', 'HOME')).upper() != 'AWAY'
+                    ]
+                    away_pids = [
+                        mp for mp in p_list
+                        if str(entry_map.get(mp, {}).get('side', 'HOME')).upper() == 'AWAY'
+                    ]
+                    if not home_pids and away_pids:
+                        home_pids = [away_pids.pop(0)]
+
+                home_card = _build_side_card(home_pids)
+                away_card = _build_side_card(away_pids)
                 lobby_id_str = str(rm.get('lobby_id') or '1')
                 lobby_obj = self.lobbies.get_lobby(lobby_id_str)
+                room_mode = str(rm.get('room_mode') or ('teamplay' if max_p > 2 else 'friendly'))
+                default_lobby_name = (
+                    f"G442 Team Play 0{rm.get('block_id', 1)}"
+                    if room_mode == 'teamplay'
+                    else (lobby_obj.room_name if lobby_obj else f"G442 Friendly 0{lobby_id_str}")
+                )
+                lobby_label = str(rm.get('lobby_name') or default_lobby_name)
 
                 rooms.append({
                     'room_id': int(rm.get('room_id') or 0),
-                    'room_name': str(rm.get('name') or 'Friendly Match Room'),
-                    'lobby_name': lobby_obj.room_name if lobby_obj else f"G442 Friendly 0{lobby_id_str}",
+                    'room_name': str(rm.get('name') or ('Team Play Room' if room_mode == 'teamplay' else 'Friendly Match Room')),
+                    'room_mode': room_mode,
+                    'lobby_name': lobby_label,
                     'is_locked': str(rm.get('is_passwd') or 'NO').upper() == 'YES',
                     'status': 'playing' if is_playing else 'waiting',
                     'game_phase': effective_phase,
-                    'status_label': f"Sedang Bertanding ({len(p_list)}/{max_p})" if is_playing else f"Menunggu Lawan ({len(p_list)}/{max_p})",
+                    'status_label': f"Sedang Bertanding ({len(p_list)}/{max_p})" if is_playing else f"Menunggu Pemain ({len(p_list)}/{max_p})" if room_mode == 'teamplay' else f"Menunggu Lawan ({len(p_list)}/{max_p})",
                     'player_count': len(p_list),
                     'max_players': max_p,
                     'home': home_card,
@@ -347,13 +384,19 @@ class PES2018ServerState:
         return kicked
 
 
+def _is_ps3_or_api_http_path(path: str) -> bool:
+    """Return True for Konami PS3 NTL/WebAPI/Flow paths and internal Admin API paths (filters out internet bot 404 scans)."""
+    clean = (path or '/').split('?', 1)[0]
+    return clean.startswith(('/ntl', '/VT088', '/konami', '/api', '/pes'))
+
+
 def make_handler(state: PES2018ServerState):
     class PES2018RequestHandler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             logger.info("%s - %s", self.address_string(), format % args)
 
         def _send_json(self, payload: dict, status: int = 200):
-            if status >= 400:
+            if status >= 400 and (status != 404 or _is_ps3_or_api_http_path(self.path)):
                 client_ip = self.client_address[0] if self.client_address else 'unknown'
                 state.error_tracker.log_error(
                     category='HTTP_ERROR',
@@ -371,7 +414,7 @@ def make_handler(state: PES2018ServerState):
             self.wfile.write(body)
 
         def _send_text(self, text: str, status: int = 200):
-            if status >= 400:
+            if status >= 400 and (status != 404 or _is_ps3_or_api_http_path(self.path)):
                 client_ip = self.client_address[0] if self.client_address else 'unknown'
                 state.error_tracker.log_error(
                     category='HTTP_ERROR',

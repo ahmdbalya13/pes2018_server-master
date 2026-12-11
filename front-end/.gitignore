@@ -1,5 +1,6 @@
 /.phpunit.cache
 /node_modules
+/public/%SystemDrive%
 /public/fonts-manifest.dev.json
 /public/hot
 /public/storage

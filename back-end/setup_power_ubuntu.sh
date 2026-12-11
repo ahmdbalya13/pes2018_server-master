@@ -43,6 +43,10 @@ SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 SUDOERS_TMP="/tmp/pes2018-panel.sudoers"
 SUDOERS_FILE="/etc/sudoers.d/pes2018-panel"
 
+if [[ -f "${FRONTEND_DIR}/.env" ]]; then
+    sed -i "s/^PES_DASHBOARD_DATA_MODE=.*/PES_DASHBOARD_DATA_MODE=live/" "${FRONTEND_DIR}/.env" || true
+fi
+
 ENV_LINE=""
 if [[ -n "${PUBLIC_IP_ARG}" ]]; then
     ENV_LINE="Environment=\"PES_PUBLIC_IP=${PUBLIC_IP_ARG}\""
@@ -52,7 +56,24 @@ if [[ -n "${PUBLIC_IP_ARG}" ]]; then
     fi
 fi
 
-echo "[1/5] Membuat systemd unit ${SERVICE_FILE}..."
+echo "[1/6] Menghentikan proses server.py non-root lama & membebaskan Port 53 (systemd-resolved)..."
+pkill -f "core/server.py" >/dev/null 2>&1 || true
+sleep 1
+
+if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
+    mkdir -p /etc/systemd/resolved.conf.d
+    cat > /etc/systemd/resolved.conf.d/pes2018-dns.conf <<'RESEOF'
+[Resolve]
+DNS=8.8.8.8 1.1.1.1
+DNSStubListener=no
+RESEOF
+    systemctl restart systemd-resolved || true
+    if [[ -f /run/systemd/resolve/resolv.conf ]]; then
+        ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
+    fi
+fi
+
+echo "[2/6] Membuat systemd unit ${SERVICE_FILE}..."
 cat > "${SERVICE_FILE}" <<EOF
 [Unit]
 Description=PES 2018 (PS3) Local & Community Server - G442 Playstation
@@ -79,7 +100,7 @@ if id "${PANEL_USER}" >/dev/null 2>&1; then
     chown -R "${PANEL_USER}:${PANEL_USER}" "${BACKEND_DIR}/logs" "${BACKEND_DIR}/data" || true
 fi
 
-echo "[2/5] Membuka port firewall (UFW) jika UFW aktif..."
+echo "[3/6] Membuka port firewall (UFW) jika UFW aktif..."
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
     ufw allow 53/udp >/dev/null || true
     ufw allow 53/tcp >/dev/null || true
@@ -87,14 +108,15 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: a
     ufw allow 443/tcp >/dev/null || true
     ufw allow 12000/tcp >/dev/null || true
     ufw allow 3478/udp >/dev/null || true
+    ufw allow 3479/udp >/dev/null || true
     ufw allow 5740/udp >/dev/null || true
     ufw allow 8080/tcp >/dev/null || true
-    echo "       Port UFW (53, 80, 443, 12000, 3478, 5740, 8080) telah diizinkan."
+    echo "       Port UFW (53, 80, 443, 12000, 3478, 3479, 5740, 8080) telah diizinkan."
 fi
 
 SYSTEMCTL_BIN="$(command -v systemctl)"
 
-echo "[3/5] Menyiapkan izin tombol Nyala/Mati tanpa password untuk user '${PANEL_USER}' & 'www-data'..."
+echo "[4/6] Menyiapkan izin tombol Nyala/Mati tanpa password untuk user '${PANEL_USER}' & 'www-data'..."
 {
     echo "# Izin terbatas khusus kontrol service pes2018 dari Dashboard Laravel"
     if id "${PANEL_USER}" >/dev/null 2>&1; then
@@ -109,12 +131,12 @@ chmod 0440 "${SUDOERS_TMP}"
 visudo -cf "${SUDOERS_TMP}"
 mv "${SUDOERS_TMP}" "${SUDOERS_FILE}"
 
-echo "[4/5] Memuat ulang systemd dan mengaktifkan ${SERVICE_NAME}.service..."
+echo "[5/6] Memuat ulang systemd dan mengaktifkan ${SERVICE_NAME}.service..."
 systemctl daemon-reload
 systemctl enable "${SERVICE_NAME}"
 systemctl restart "${SERVICE_NAME}"
 
-echo "[5/5] Selesai! Status layanan saat ini:"
+echo "[6/6] Selesai! Status layanan saat ini:"
 systemctl --no-pager --full status "${SERVICE_NAME}" | head -n 12 || true
 echo ""
 echo "Server PES 2018 & kontrol tombol daya Dashboard (Port 8080) sudah aktif!"
