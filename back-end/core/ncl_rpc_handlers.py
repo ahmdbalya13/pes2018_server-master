@@ -297,6 +297,70 @@ class PES2018NCLDispatcher:
             })
         return blocks
 
+    _ACTIVE_ROOM_STATES = ('SETENV', 'DATASYNC', 'PLAYING', 'PLAY', 'STARTED')
+    _LOBBY_PHASES = ('WAIT', 'WAITING', 'LOBBY', 'ROOM')
+
+    def _reset_room_state_unlocked(self, rm: Dict[str, Any]) -> bool:
+        """Return a room to a clean WAITING lobby state (no push). True if a finished/started match was cleared.
+
+        Clears stale match state so a rematch or an invited joiner never inherits the previous match:
+        status/phase back to WAITING, fresh match_id, and every member's ready flag back to FALSE.
+        """
+        was_active = (
+            str(rm.get('status') or '').upper() in self._ACTIVE_ROOM_STATES
+            or str(rm.get('game_phase') or '').upper() in self._ACTIVE_ROOM_STATES
+        )
+        if was_active:
+            rm['match_id'] = self.next_match_id
+            self.next_match_id += 1
+            entry_map = rm.setdefault('entry_map', {})
+            for mpid in rm['players']:
+                side = str((entry_map.get(mpid) or {}).get('side') or 'HOME')
+                entry_map[mpid] = {'entry': 'FALSE', 'side': side}
+        rm['status'] = 'WAITING'
+        rm['game_phase'] = 'WAIT'
+        rm['member_phase'] = {mpid: 'WAIT' for mpid in rm['players']}
+        return was_active
+
+    def _reset_room_to_waiting_unlocked(self, rm: Dict[str, Any]) -> None:
+        """Reset room state and notify every member plus roomlist watchers."""
+        self._reset_room_state_unlocked(rm)
+        room_item = self._build_roomlist_item(rm)
+        for mpid in rm['players']:
+            peer = self.pid_info.get(mpid)
+            if not peer or not peer.get('ip'):
+                continue
+            peer_ip = peer['ip']
+            entries = self._build_room_entries(rm, mpid)
+            self.pending_pushes.setdefault(peer_ip, []).append({
+                'msgid': 'CMD_WATCH_ROOMSTATE',
+                'rqid': 1,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'event': 'StateChanged',
+                'owner_pid': int(rm['owner_pid']),
+                'state': 'WAITING',
+            })
+            self.pending_pushes.setdefault(peer_ip, []).append({
+                'msgid': 'CMD_WATCH_ENTRY_GAME',
+                'rqid': 1,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'entry_count': len(entries),
+                'entrygame': entries,
+            })
+            self.pending_pushes.setdefault(peer_ip, []).append({
+                'msgid': 'CMD_REQWATCHL_ROOMLIST',
+                'rqid': int(peer.get('roomlist_watch_rqid', 1)),
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'list_type': 'UPDATE',
+                'list_num': 1,
+                'list_key_name': 'room_id',
+                'list_data': [room_item],
+            })
+        self._push_roomlist_watch_unlocked('UPDATE', room_item, room=rm)
+
     def _detach_player_from_room_unlocked(self, player: Dict[str, Any]) -> None:
         """Remove player from their current room (notifying peers & scoped watchers) before switching/leaving."""
         rid = int(player.get('room_id') or 0)
@@ -322,7 +386,7 @@ class PES2018NCLDispatcher:
                     rm['owner_name'] = new_owner['name']
                     rm['owner_lang'] = new_owner.get('lang', 'US')
                     owner_changed = True
-                rm['status'] = 'WAITING'
+                self._reset_room_state_unlocked(rm)
                 entries = self._build_room_entries(rm, rm['players'][0])
                 upd_item = self._build_roomlist_item(rm)
                 for mpid in rm['players']:
@@ -1813,7 +1877,15 @@ class PES2018NCLDispatcher:
 
                 is_new_joiner = False
                 if player['pid'] not in room['players']:
+                    # A room with at most one occupant cannot be mid-match: clear any stale
+                    # PLAYING/SETENV state so an invited friend never auto-starts the old match.
+                    if len(room['players']) <= 1 and (
+                        str(room.get('status') or '').upper() != 'WAITING'
+                        or str(room.get('game_phase') or 'WAIT').upper() not in self._LOBBY_PHASES
+                    ):
+                        self._reset_room_to_waiting_unlocked(room)
                     room['players'].append(player['pid'])
+                    room.setdefault('member_phase', {})[player['pid']] = 'WAIT'
                     is_new_joiner = True
                 default_side = 'HOME' if (len(room['players']) % 2 == 1 and int(room.get('max_players') or 2) > 2) else 'AWAY'
                 room.setdefault('entry_map', {}).setdefault(player['pid'], {'entry': 'FALSE', 'side': default_side})
@@ -2253,6 +2325,20 @@ class PES2018NCLDispatcher:
                 sess = self._get_active_session_unlocked(player)
                 if sess:
                     sess['game_phase'] = phase
+                    sess.setdefault('member_phase', {})[player['pid']] = phase
+                    is_real_room = sess is self.rooms.get(int(player.get('room_id') or 0))
+                    if (
+                        is_real_room
+                        and phase.upper() in self._LOBBY_PHASES
+                        and str(sess.get('status') or '').upper() != 'WAITING'
+                    ):
+                        # Match finished: the owner OR every member back in the lobby reopens the room.
+                        everyone_in_lobby = all(
+                            str(sess['member_phase'].get(mpid, '')).upper() in self._LOBBY_PHASES
+                            for mpid in sess['players']
+                        )
+                        if player['pid'] == sess['owner_pid'] or everyone_in_lobby:
+                            self._reset_room_to_waiting_unlocked(sess)
                     if player['pid'] == sess['owner_pid']:
                         if phase in ('SETENV', 'DATASYNC') and sess.get('status') != 'SETENV':
                             sess['status'] = 'SETENV'

@@ -1284,6 +1284,67 @@ class TestPES2018Server(unittest.TestCase):
             self.assertIn('teamplay_p2', tp_dash['away']['name'])
             self.assertIn('teamplay_p4', tp_dash['away']['name'])
 
+    def test_friendly_room_rematch_and_invite_join_do_not_inherit_stale_match(self):
+        import tempfile
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import PES2018ServerState
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state = PES2018ServerState(
+                db_path=os.path.join(tmpdir, 'pes_rematch.db'),
+                log_dir=tmpdir,
+                public_ip='103.127.133.14',
+                local_ip='192.168.1.10',
+            )
+            disp = PES2018NCLDispatcher(
+                lan_ip='103.127.133.14',
+                gate_port=12000,
+                lobbies=state.lobbies,
+                matches=state.matches,
+                profiles=state.profiles,
+                subscriptions=state.subscriptions,
+            )
+            host_ip, guest_ip, late_ip = '192.168.1.71', '192.168.1.72', '192.168.1.73'
+            for idx, ip in enumerate((host_ip, guest_ip, late_ip), start=1):
+                disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': f'rematch_p{idx}'}, client_ip=ip)
+                disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 2, 'online_mode': 'ONLINE_LOBBY'}, client_ip=ip)
+                disp.handle_rpc({'msgid': 'CMD_JOIN_BLOCK', 'rqid': 3, 'block_id': 1}, client_ip=ip)
+
+            room = disp.handle_rpc({'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 10, 'name': 'Rematch', 'max_players': 2}, client_ip=host_ip)
+            rid = room['room_id']
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 11, 'room_id': rid}, client_ip=guest_ip)
+            for ip in (host_ip, guest_ip):
+                disp.handle_rpc({'msgid': 'CMD_ENTRY_GAME', 'rqid': 12, 'entry': 'TRUE', 'side': 'HOME'}, client_ip=ip)
+            first_match_id = disp.rooms[rid]['match_id']
+
+            disp.handle_rpc({'msgid': 'CMD_CHANGE_GAMEPHASE', 'rqid': 13, 'phase': 'SETENV'}, client_ip=host_ip)
+            disp.handle_rpc({'msgid': 'CMD_CHANGE_GAMEPHASE', 'rqid': 14, 'phase': 'PLAY'}, client_ip=host_ip)
+            self.assertEqual(disp.rooms[rid]['status'], 'PLAYING')
+
+            # Match over: the GUEST (non-owner) reports back to lobby first; room stays active until everyone is back
+            disp.handle_rpc({'msgid': 'CMD_CHANGE_GAMEPHASE', 'rqid': 15, 'phase': 'WAIT'}, client_ip=guest_ip)
+            self.assertEqual(disp.rooms[rid]['status'], 'PLAYING')
+            disp.handle_rpc({'msgid': 'CMD_CHANGE_GAMEPHASE', 'rqid': 16, 'phase': 'WAIT'}, client_ip=host_ip)
+            self.assertEqual(disp.rooms[rid]['status'], 'WAITING')
+            self.assertEqual(disp.rooms[rid]['game_phase'], 'WAIT')
+            self.assertNotEqual(disp.rooms[rid]['match_id'], first_match_id)
+            self.assertTrue(all(v['entry'] == 'FALSE' for v in disp.rooms[rid]['entry_map'].values()))
+
+            # Rematch works, then guest leaves mid-match (room must reopen, not stay "playing")
+            disp.handle_rpc({'msgid': 'CMD_CHANGE_GAMEPHASE', 'rqid': 17, 'phase': 'PLAY'}, client_ip=host_ip)
+            self.assertEqual(disp.rooms[rid]['status'], 'PLAYING')
+            disp.handle_rpc({'msgid': 'CMD_LEAVE_ROOM', 'rqid': 18}, client_ip=guest_ip)
+            self.assertEqual(disp.rooms[rid]['status'], 'WAITING')
+
+            # Invited friend joins a lone host whose room still carries stale PLAYING state
+            disp.rooms[rid]['status'] = 'PLAYING'
+            disp.rooms[rid]['game_phase'] = 'PLAY'
+            disp.rooms[rid]['entry_map'][disp.rooms[rid]['owner_pid']]['entry'] = 'TRUE'
+            join = disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 19, 'room_id': rid}, client_ip=late_ip)
+            self.assertEqual(join['result'], 'NOERR')
+            self.assertEqual(disp.rooms[rid]['status'], 'WAITING')
+            self.assertTrue(all(v['entry'] == 'FALSE' for v in disp.rooms[rid]['entry_map'].values()))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
