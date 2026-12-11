@@ -34,8 +34,8 @@ pes2018_server-master/
 │   │   └── subscription_store.py                 # Sistem Free Trial 12 Jam, paket langganan ID PSN, & blacklist SQLite
 │   ├── network/
 │   │   ├── ncl_codec.py                          # Codec Konami NCL (XOR, MD5, Blowfish-ECB, zlib, COMPOUND, MsgPack)
-│   │   ├── dns_server.py                         # DNS server UDP 53 untuk redirect domain Konami ke IP server
-│   │   ├── stun_server.py                        # STUN server UDP 3478 & 5740
+│   │   ├── dns_server.py                         # DNS server UDP & TCP 53 untuk redirect domain Konami ke IP server
+│   │   ├── stun_server.py                        # STUN server UDP 3478, 3479 & 5740
 │   │   └── packet_decoder.py                     # Klasifikasi frame TCP masuk (NCL / TLS / HTTP / Unknown)
 │   ├── tests/
 │   │   └── verify_pes2018.py                     # Suite unit & integration test Python (18 skenario end-to-end)
@@ -111,12 +111,12 @@ pes2018_server-master/
 
 | Layanan | Protokol / Port | Komponen | Fungsi |
 | :--- | :--- | :--- | :--- |
-| **DNS Redirector** | UDP `53` | `back-end` (Python) | Mengarahkan domain Konami dari PS3 ke IP server |
+| **DNS Redirector** | UDP & TCP `53` | `back-end` (Python) | Mengarahkan domain Konami dari PS3 ke IP server (`103.127.133.14`) |
 | **HTTP NTL / WebAPI** | TCP `80` | `back-end` (Python) | Melayani `GateInfo.php`, `/VT088-U1/webapi/`, `/VT088-U1/flow/`, avatar, & telemetri |
 | **HTTPS Probe / TLS** | TCP `443` | `back-end` (Python) | Kompatibilitas TLS 1.0–1.2 PS3 (`certs/server.crt`, `certs/server.key`) |
 | **Internal & Admin API** | TCP `5739` | `back-end` (Python) | Menyuplai data JSON *real-time* (status, konsol, billing PSN, kontrol daya, log) ke Laravel |
 | **Konami NCL Gate/Menu** | TCP `12000` | `back-end` (Python) | Gerbang utama `GATE`, `ACCOUNT`, `MENU`, Friendly Match, Quick Match, Division, & Competition |
-| **STUN Server** | UDP `3478`, `5740` | `back-end` (Python) | Resolusi NAT / pertukaran alamat IP antar konsol PS3 |
+| **STUN & GameRelay** | UDP `3478`, `3479`, `5740` | `back-end` (Python) | Resolusi NAT & relay P2P (1v1 maupun Team Play) |
 | **PES P2P Game Traffic** | UDP `3658`, `5730`, `5731` | Konsol PS3 (P2P) | Komunikasi langsung antar-PS3 selama pertandingan berlangsung |
 | **Portal Publik & Dashboard** | TCP `8080` | `front-end` (Laravel) | Website informasi pemain (publik) & panel kontrol pengelola |
 
@@ -128,6 +128,7 @@ pes2018_server-master/
 * **Target Game:** Pro Evolution Soccer 2018 (`BLUS31612`, Patch `1.05.02`).
 * **Kriptografi & Wire NCL Akurat:** Repeating XOR mask `5b 9f 2e 64`, 448-bit Big-Endian Blowfish-ECB, MD5 `header8_plus_cipher`, urutan header 9-byte `>IIB` bebas `CODE:UQOW108`, `COMPOUND` chunking `1040B`, dan MessagePack v4 RAW-only.
 * **Mode Online yang Didukung:**
+  * **Team Play Lobby (hingga 22 pemain)** — room terisolasi dari Friendly Match, dengan GameRelay UDP `3479`.
   * **Friendly Match Lobby (`OC_FREE`)** — pembuatan room, kunci sandi, sinkronisasi pemain *real-time*, dan P2P match.
   * **Quick Match** — antrean *matchmaking* otomatis terisolasi dari Friendly Match.
   * **Online Division (`OC_RANK`) & Online Competition (`COMPE`)** — profil divisi, daftar turnamen, registrasi tim, dan pemisahan antrean *matchmaking* per mode.
@@ -169,7 +170,7 @@ Pendaftaran akun publik (`/register`) ditutup permanen. Akun pengelola terbagi m
 | **Pantau Lobi (`/lobbies`), Profil (`/players`), Log Error (`/logs`), & Panduan (`/guide`)** | Bisa | **Bisa** |
 
 ### C. Mode Data `mock` vs `live` & Ketahanan Sistem
-* **`PES_DASHBOARD_DATA_MODE=mock`:** Mode simulasi tampilan & pengujian otomatis tanpa harus menyalakan server Python.
+* **`PES_DASHBOARD_DATA_MODE=mock`:** (opsional, bukan default) Mode simulasi tampilan & pengujian otomatis tanpa harus menyalakan server Python.
 * **`PES_DASHBOARD_DATA_MODE=live`:** Pembaruan *real-time* otomatis ke `http://127.0.0.1:5739`. Apabila mesin server Python sedang mati, website tetap berjalan normal tanpa *Error 500*, membaca *fallback* dari SQLite & `logs/error_tracker.log`, serta menyediakan tombol hijau **Nyalakan Server PES 2018**.
 
 ---
@@ -184,10 +185,10 @@ cd back-end
 python3 -m unittest tests/verify_pes2018.py -v
 
 # 2. (Khusus Ubuntu / VPS — Cukup 1x) Pasang systemd, buka port UFW, & set IP Publik VPS untuk pemain luar
-sudo bash setup_power_ubuntu.sh 203.175.xx.xxx
+sudo bash setup_power_ubuntu.sh 103.127.133.14
 
-# Atau jalankan manual di terminal (mendukung flag --public-ip 203.175.xx.xxx)
-sudo python3 core/server.py --public-ip 203.175.xx.xxx
+# Atau jalankan manual di terminal (mendukung flag --public-ip 103.127.133.14)
+sudo python3 core/server.py --public-ip 103.127.133.14
 ```
 
 ### B. Menjalankan Portal & Web Dashboard (`front-end/`)
@@ -210,6 +211,7 @@ php artisan serve --host=0.0.0.0 --port=8080
 * **Akun Awal (Seeder / Perintah Reset `php artisan pes:reset-admin`):**
   * **Super Admin:** `admin@g442.local` / kata sandi awal `password`
   * **Admin:** `operator@g442.local` / kata sandi awal `password`
+  * **DNS PS3 (Primary):** `103.127.133.14` • **Secondary:** `8.8.8.8` — atur via `PES_SERVER_LAN_IP` di `front-end/.env`
 * **Menjalankan Suite Pengujian Front-End (36 Test Pest):**
   ```bash
   php vendor/bin/pest

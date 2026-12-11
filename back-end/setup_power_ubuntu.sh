@@ -6,8 +6,8 @@ set -euo pipefail
 # Cara pakai:
 #   1. Langsung di VPS (IP publik terdeteksi otomatis):
 #        sudo bash back-end/setup_power_ubuntu.sh
-#   2. Menentukan IP Publik VPS secara eksplisit (mis. VPS NAT / Tunnel ke PC):
-#        sudo bash back-end/setup_power_ubuntu.sh 203.175.xx.xxx
+#   2. Menentukan IP Publik VPS secara eksplisit (mis. 103.127.133.14):
+#        sudo bash back-end/setup_power_ubuntu.sh 103.127.133.14
 # ==============================================================================
 
 if [[ "${EUID}" -ne 0 ]]; then
@@ -48,11 +48,17 @@ if [[ -f "${FRONTEND_DIR}/.env" ]]; then
 fi
 
 ENV_LINE=""
+DETECTED_IP="$("${PYTHON_BIN}" -c "import sys; sys.path.insert(0, '${BACKEND_DIR}'); from config.config import get_local_lan_ip; print(get_local_lan_ip())" 2>/dev/null || true)"
 if [[ -n "${PUBLIC_IP_ARG}" ]]; then
     ENV_LINE="Environment=\"PES_PUBLIC_IP=${PUBLIC_IP_ARG}\""
     echo "[INFO] Menggunakan IP Publik VPS untuk pemain luar: ${PUBLIC_IP_ARG}"
     if [[ -f "${FRONTEND_DIR}/.env" ]]; then
         sed -i "s/^PES_SERVER_LAN_IP=.*/PES_SERVER_LAN_IP=${PUBLIC_IP_ARG}/" "${FRONTEND_DIR}/.env" || true
+    fi
+elif [[ -n "${DETECTED_IP}" && "${DETECTED_IP}" != "127.0.0.1" ]]; then
+    echo "[INFO] Menggunakan IP Server terdeteksi otomatis: ${DETECTED_IP}"
+    if [[ -f "${FRONTEND_DIR}/.env" ]]; then
+        sed -i "s/^PES_SERVER_LAN_IP=.*/PES_SERVER_LAN_IP=${DETECTED_IP}/" "${FRONTEND_DIR}/.env" || true
     fi
 fi
 

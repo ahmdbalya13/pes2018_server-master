@@ -17,11 +17,11 @@
     ];
 
     $portReferences = [
-        ['service' => 'DNS Redirector', 'proto' => 'UDP 53'],
+        ['service' => 'DNS Redirector', 'proto' => 'UDP & TCP 53'],
         ['service' => 'Web NTL Login PS3', 'proto' => 'TCP 80'],
         ['service' => 'HTTPS Probe PS3', 'proto' => 'TCP 443'],
         ['service' => 'Gate Utama NCL', 'proto' => 'TCP 12000'],
-        ['service' => 'STUN Server P2P', 'proto' => 'UDP 3478 & 5740'],
+        ['service' => 'STUN & GameRelay P2P', 'proto' => 'UDP 3478, 3479 & 5740'],
         ['service' => 'Traffic Stik P2P PS3', 'proto' => 'UDP 3658, 5730, 5731'],
         ['service' => 'Internal API Python', 'proto' => 'TCP 5739'],
         ['service' => 'Web Dashboard', 'proto' => "TCP {$dashboardPort}"],

@@ -38,7 +38,7 @@
                     </flux:sidebar.item>
 
                     <flux:sidebar.item icon="users" :href="route('players')" :current="request()->routeIs('players')" wire:navigate>
-                        {{ __('Profil Pemain Rental') }}
+                        {{ __('Profil Pemain') }}
                     </flux:sidebar.item>
 
                     <flux:sidebar.item icon="exclamation-triangle" :href="route('logs')" :current="request()->routeIs('logs')" wire:navigate>

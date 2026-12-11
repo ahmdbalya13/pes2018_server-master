@@ -38,7 +38,7 @@ return [
     'pes_server' => [
         'data_mode' => env('PES_DASHBOARD_DATA_MODE', 'live'),
         'api_url' => rtrim((string) env('PES_SERVER_API_URL', 'http://127.0.0.1:5739'), '/'),
-        'lan_ip' => env('PES_SERVER_LAN_IP', '192.168.1.10'),
+        'lan_ip' => env('PES_SERVER_LAN_IP', '103.127.133.14'),
         'rental_name' => env('PES_RENTAL_NAME', 'G442 Playstation'),
         'dashboard_port' => (int) env('PES_DASHBOARD_PORT', 8080),
         'poll_seconds' => max(2, (int) env('PES_POLL_INTERVAL_SECONDS', 3)),

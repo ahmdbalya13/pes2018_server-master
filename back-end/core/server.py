@@ -205,7 +205,7 @@ class PES2018ServerState:
                     'room_id': room_id,
                     'state': state_key,
                     'state_label': state_label,
-                    'nat_label': 'LAN Langsung (Stabil)',
+                    'nat_label': 'LAN Lokal' if is_private_ipv4(ip) else 'Publik Online',
                 })
 
             for rm in raw_rooms:

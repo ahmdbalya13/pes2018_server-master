@@ -35,7 +35,7 @@ def select_advertise_ip(client_ip: str, public_ip: str = None, local_ip: str = N
     """
     Split-horizon IP selector:
     - Same-LAN PS3 clients (e.g. 192.168.1.x talking to 192.168.1.10) receive local_ip for direct LAN speed.
-    - External / internet PS3 clients receive public_ip (e.g. VPS IP 203.175.xx.xxx) whenever configured/detected.
+    - External / internet PS3 clients receive public_ip (e.g. VPS IP 103.127.133.14) whenever configured/detected.
     """
     loc = (local_ip or '').strip() or get_local_lan_ip()
     pub = (public_ip or '').strip()
@@ -61,11 +61,14 @@ GAME_CONFIG = {
     'supported_versions': ['2018'],
     # Phased rollout per Proposal Section 5
     'modes_enabled': {
-        'friendly_match': True,   # Tahap 2 target utama (PvP custom 1v1 antar-PS3)
-        'quick_match': True,      # Tahap berikutnya
-        'saved_lineup': True,     # Profil & lineup per akun rental (bukan kredensial PSN)
-        'coop_11v_com': False,    # Tahap lanjutan (setelah Friendly Match stabil)
-        'custom_11v11': False,    # Target jangka panjang
+        'friendly_match': True,      # Friendly Match Lobby (PvP 1v1 antar-PS3)
+        'team_play': True,           # Team Play Lobby (hingga 22 pemain + GameRelay UDP 3479)
+        'quick_match': True,         # Antrean Matchmaking Otomatis 1v1
+        'online_division': True,     # Online Division (OC_RANK)
+        'online_competition': True,  # Online Competition (COMPE)
+        'saved_lineup': True,        # Profil & formasi pemain SQLite
+        'coop_11v_com': False,
+        'custom_11v11': True,
     },
 }
 
@@ -94,7 +97,7 @@ PES2018_DOMAINS = [
 DNS_CONFIG = {
     'listen_host': '0.0.0.0',
     'listen_port': 53,
-    # Set PES_PUBLIC_IP (misal IP Publik VPS 203.175.xx.xxx) di environment atau isi di bawah.
+    # Set PES_PUBLIC_IP (misal IP Publik VPS 103.127.133.14) di environment atau isi di bawah.
     # Jika None, otomatis mendeteksi IP publik VPS atau IP LAN aktif mesin ini.
     'target_ip': os.environ.get('PES_PUBLIC_IP') or os.environ.get('PES_SERVER_IP') or None,
     'public_ip': os.environ.get('PES_PUBLIC_IP') or None,

@@ -1,4 +1,4 @@
-<x-layouts::auth :title="__('Masuk Panel Operator')">
+<x-layouts::auth :title="__('Login Pengelola Server')">
     <div class="flex flex-col gap-6">
         <x-auth-header
             :title="__('Login Pengelola Server')"
@@ -14,13 +14,13 @@
             <!-- Email Address -->
             <flux:input
                 name="email"
-                :label="__('Email Operator')"
+                :label="__('Email Pengelola')"
                 :value="old('email')"
                 type="email"
                 required
                 autofocus
                 autocomplete="email"
-                placeholder="operator@g442.local"
+                placeholder="admin@g442.local"
             />
 
             <!-- Password -->
@@ -43,7 +43,7 @@
             </div>
 
             <!-- Remember Me -->
-            <flux:checkbox name="remember" :label="__('Ingat perangkat operator ini')" :checked="old('remember')" />
+            <flux:checkbox name="remember" :label="__('Ingat perangkat ini')" :checked="old('remember')" />
 
             <div class="flex items-center justify-end">
                 <flux:button variant="primary" type="submit" class="w-full" data-test="login-button">

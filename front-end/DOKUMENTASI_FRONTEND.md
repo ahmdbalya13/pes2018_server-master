@@ -21,7 +21,7 @@ Jalankan seluruh perintah dari dalam direktori `front-end/`:
 | **Kompilasi Aset Produksi (Wajib Setelah Edit CSS/Blade Baru)** | `npm run build` | Mengompilasi class Tailwind CSS v4 baru dari file `.blade.php` ke folder `public/build/`. |
 | **Menjalankan Uji Otomatis UI & Rute** | `php vendor/bin/pest` | Memastikan tidak ada syntax Blade yang rusak, ikon yang hilang, atau rute yang gagal dibuka (30 test). |
 
-* **Akun Uji Login Operator:** `operator@g442.local` / kata sandi `password` (dibuat melalui `php artisan db:seed`).
+* **Akun Uji Login:** Super Admin `admin@g442.local` & Admin `operator@g442.local`, kata sandi `password` (dibuat melalui `php artisan db:seed`). Primary DNS default: `103.127.133.14`.
 
 ---
 

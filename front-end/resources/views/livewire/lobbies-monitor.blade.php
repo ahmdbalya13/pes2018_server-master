@@ -83,7 +83,7 @@
             <div class="text-xs font-semibold text-emerald-800 dark:text-emerald-300">Sedang Bertanding</div>
             <div class="mt-1.5 flex items-baseline gap-1.5">
                 <span class="text-2xl font-extrabold text-zinc-900 dark:text-white">{{ $playingRoomsCount }}</span>
-                <span class="text-xs text-zinc-600 dark:text-zinc-300">room 1v1</span>
+                <span class="text-xs text-zinc-600 dark:text-zinc-300">room aktif</span>
             </div>
         </div>
 
@@ -191,11 +191,11 @@
         </section>
     </div>
 
-    <!-- SECTION 2: Friendly Match 1v1 Room Cards -->
+    <!-- SECTION 2: Friendly Match & Team Play Room Cards -->
     <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <h2 class="text-sm font-bold text-zinc-900 dark:text-white">
-                Room Friendly Match (1v1)
+                Daftar Room Pertandingan (Friendly & Team Play)
             </h2>
 
             <div class="inline-flex w-fit items-center rounded-lg border border-zinc-200 bg-zinc-100 p-1 text-xs dark:border-zinc-700 dark:bg-zinc-800">
@@ -226,6 +226,11 @@
                             <span class="text-sm font-bold text-zinc-900 dark:text-white">
                                 {{ $room['room_name'] }}
                             </span>
+                            @if (! empty($room['lobby_name']))
+                                <span class="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-300">
+                                    {{ $room['lobby_name'] }}
+                                </span>
+                            @endif
                             @if ($room['is_locked'])
                                 <span class="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-300">
                                     <flux:icon.lock-closed class="size-3" />

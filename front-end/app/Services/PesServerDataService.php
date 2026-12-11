@@ -32,7 +32,7 @@ class PesServerDataService
 
         $overview = $this->getOverview('online');
 
-        return (string) ($overview['server']['lan_ip'] ?? config('services.pes_server.lan_ip', '192.168.1.10'));
+        return (string) ($overview['server']['lan_ip'] ?? config('services.pes_server.lan_ip', '103.127.133.14'));
     }
 
     /**
@@ -351,7 +351,7 @@ class PesServerDataService
                 'pid' => (int) ($c['pid'] ?? 0),
                 'name' => (string) ($c['name'] ?? 'PS3'),
                 'ip' => (string) ($c['ip'] ?? '-'),
-                'nat_label' => (string) ($c['nat_label'] ?? 'LAN Langsung (Stabil)'),
+                'nat_label' => (string) ($c['nat_label'] ?? 'Publik Online'),
                 'state' => (string) ($c['state'] ?? 'online_menu'),
                 'state_label' => (string) ($c['state_label'] ?? 'Aktif di Menu Online'),
                 'connected_since' => 'Sesi aktif',
@@ -360,6 +360,7 @@ class PesServerDataService
             $rooms = array_map(fn (array $r): array => [
                 'room_id' => (int) ($r['room_id'] ?? 0),
                 'room_name' => (string) ($r['room_name'] ?? 'Friendly Match'),
+                'room_mode' => (string) ($r['room_mode'] ?? 'friendly'),
                 'lobby_name' => (string) ($r['lobby_name'] ?? 'G442 Friendly 01'),
                 'is_locked' => (bool) ($r['is_locked'] ?? false),
                 'status' => (string) ($r['status'] ?? 'waiting'),
@@ -538,25 +539,27 @@ class PesServerDataService
      */
     public function getErrorDictionary(): array
     {
+        $dnsIp = (string) config('services.pes_server.lan_ip', '103.127.133.14');
+
         return [
             [
                 'code' => 'CODE:UQOW108',
-                'meaning' => 'Gagal sinkronisasi data Room / lawan saat masuk kamar Friendly Match.',
-                'fix' => 'Minta kedua PS3 keluar ke menu Online utama, lalu buat Room baru dan masuk bergantian.',
+                'meaning' => 'Gagal sinkronisasi data Room / lawan saat masuk kamar Friendly Match atau Team Play.',
+                'fix' => 'Minta pemain keluar ke menu Online utama, lalu buat atau masuk kembali ke Room secara bergantian.',
             ],
             [
                 'code' => 'DNS / Gate Gagal Login',
-                'meaning' => 'PS3 tidak mengarah ke IP server lokal atau kabel LAN kendor.',
-                'fix' => 'Periksa Primary DNS di PS3 harus sama dengan IP Server LAN dan lakukan Test Connection.',
+                'meaning' => 'DNS konsol PS3 belum mengarah ke IP server aktif atau koneksi internet PS3 terputus.',
+                'fix' => "Pastikan Primary DNS di PS3 diisi {$dnsIp}, Secondary DNS 8.8.8.8, lalu coba masuk kembali ke menu Online.",
             ],
             [
                 'code' => 'PORT_BIND_ERROR (53 / 80)',
                 'meaning' => 'Program server gagal membuka port DNS (53) atau Web NTL (80).',
-                'fix' => 'Jalankan server Python memakai sudo/Administrator dan pastikan Apache/Nginx tidak memakai port 80.',
+                'fix' => 'Jalankan "sudo bash back-end/setup_power_ubuntu.sh" di VPS Ubuntu dan pastikan tidak ada layanan lain yang mengunci port 53 atau 80.',
             ],
             [
                 'code' => 'PS3_ABNORMAL_DISCON',
-                'meaning' => 'Konsol PS3 dimatikan paksa atau kabel LAN tercabut saat masih di dalam lobi.',
+                'meaning' => 'Konsol PS3 dimatikan mendadak atau koneksi internet terputus saat masih di dalam lobi.',
                 'fix' => 'Tidak berbahaya — server otomatis membersihkan sisa sesi konsol tersebut.',
             ],
         ];
@@ -575,7 +578,7 @@ class PesServerDataService
      */
     protected function mapLiveOverviewPayload(array $payload): array
     {
-        $lanIp = (string) ($payload['lan_ip'] ?? config('services.pes_server.lan_ip', '192.168.1.10'));
+        $lanIp = (string) ($payload['lan_ip'] ?? config('services.pes_server.lan_ip', '103.127.133.14'));
         $rentalName = (string) ($payload['rental_name'] ?? config('services.pes_server.rental_name', 'G442 Playstation'));
         $dashboardPort = (int) config('services.pes_server.dashboard_port', 8080);
         $uptimeSec = (int) ($payload['uptime_seconds'] ?? 0);
@@ -599,9 +602,10 @@ class PesServerDataService
             'last_checked' => now()->format('H:i:s'),
             'modes' => [
                 ['label' => 'Friendly Match (1v1)', 'enabled' => (bool) ($modesMap['friendly_match'] ?? true)],
+                ['label' => 'Team Play (Hingga 22p)', 'enabled' => (bool) ($modesMap['team_play'] ?? true)],
                 ['label' => 'Quick Match', 'enabled' => (bool) ($modesMap['quick_match'] ?? true)],
+                ['label' => 'Division & Competition', 'enabled' => (bool) (($modesMap['online_division'] ?? true) || ($modesMap['online_competition'] ?? true))],
                 ['label' => 'Formasi Tersimpan', 'enabled' => (bool) ($modesMap['saved_lineup'] ?? true)],
-                ['label' => 'Co-op / 11v11', 'enabled' => (bool) (($modesMap['coop_11v_com'] ?? false) || ($modesMap['custom_11v11'] ?? false))],
             ],
         ];
 
@@ -664,7 +668,7 @@ class PesServerDataService
                 'level' => 'success',
                 'time' => 'Baru saja',
                 'title' => 'Server berjalan stabil tanpa catatan gangguan baru',
-                'summary' => 'Seluruh komunikasi konsol PS3 dan lobi LAN terpantau bersih.',
+                'summary' => 'Seluruh komunikasi konsol PS3 dan lobi pertandingan terpantau bersih.',
             ];
         }
 
@@ -709,7 +713,7 @@ class PesServerDataService
     {
         $category = strtoupper((string) ($entry['category'] ?? 'LOG_WARNING'));
         $message = (string) ($entry['message'] ?? '');
-        $clientIp = (string) ($entry['client_ip'] ?? 'Server Lokal');
+        $clientIp = (string) ($entry['client_ip'] ?? 'Server Utama');
         $rawTimestamp = (string) ($entry['timestamp'] ?? '-');
         $timestamp = $this->formatTimestamp($rawTimestamp);
         $rawTrace = (string) ($entry['raw_trace'] ?? "[{$rawTimestamp}] [{$category}] {$message}");
@@ -730,7 +734,7 @@ class PesServerDataService
                 'plain_cause' => 'Terjadi jeda komunikasi ketika konsol PS3 memuat daftar room atau menyinkronkan lawan.',
                 'steps' => [
                     'Minta pemain menekan OK di layar PS3 lalu keluar ke menu Online utama.',
-                    'Buat Room Friendly Match baru dan pastikan kabel LAN bilik terpasang rapat.',
+                    'Masuk kembali ke Room dan pastikan koneksi internet konsol PS3 stabil.',
                 ],
                 'raw_trace' => $rawTrace,
             ];
@@ -743,13 +747,13 @@ class PesServerDataService
                 'severity' => 'danger',
                 'severity_label' => 'Masalah Server',
                 'code' => 'PORT_BIND_ERROR',
-                'client_ip' => 'Server Lokal',
+                'client_ip' => 'Server Utama',
                 'time' => $timestamp,
                 'title' => 'Salah Satu Port Utama Server Gagal Dibuka',
-                'plain_cause' => 'Program server belum dijalankan dengan sudo/Administrator atau port 53/80 sedang dipakai aplikasi lain.',
+                'plain_cause' => 'Program server belum dijalankan dengan hak akses root/sudo atau port 53/80 sedang dipakai layanan lain.',
                 'steps' => [
-                    'Jalankan ulang server Python dengan hak penuh: sudo python3 core/server.py',
-                    'Pastikan tidak ada web server lain yang memakai Port 80.',
+                    'Jalankan skrip layanan di VPS: sudo bash back-end/setup_power_ubuntu.sh',
+                    'Pastikan tidak ada web server atau DNS stub lain yang mengunci Port 53 dan Port 80.',
                 ],
                 'raw_trace' => $rawTrace,
             ];
@@ -765,10 +769,10 @@ class PesServerDataService
                 'client_ip' => $clientIp,
                 'time' => $timestamp,
                 'title' => "Konsol PS3 ({$clientIp}) Keluar Mendadak dari Sesi Online",
-                'plain_cause' => 'Konsol dimatikan langsung atau koneksi LAN sempat terputus tanpa keluar lewat menu game.',
+                'plain_cause' => 'Konsol dimatikan langsung atau koneksi internet pemain sempat terputus tanpa keluar lewat menu game.',
                 'steps' => [
-                    'Periksa kabel jaringan di bilik terkait jika pemain masih bermain.',
-                    'Sesi lama di server akan dibersihkan otomatis saat PS3 login kembali.',
+                    'Pemain dapat langsung login kembali ke menu Online PES 2018.',
+                    'Sesi lama di server sudah dibersihkan otomatis saat koneksi terputus.',
                 ],
                 'raw_trace' => $rawTrace,
             ];
@@ -937,8 +941,8 @@ class PesServerDataService
             [
                 'key' => 'dns',
                 'name' => 'Pengarah Domain (DNS)',
-                'port' => 'UDP 53',
-                'description' => 'Mengarahkan koneksi Konami dari PS3 ke IP server rental lokal.',
+                'port' => 'UDP & TCP 53',
+                'description' => 'Mengarahkan domain Konami dari PS3 ke IP server PES 2018.',
                 'online' => $dns,
                 'status_label' => $dns ? 'Normal' : 'Mati',
             ],
@@ -954,15 +958,15 @@ class PesServerDataService
                 'key' => 'gate_ncl',
                 'name' => 'Gerbang Lobi & Room (Gate)',
                 'port' => 'TCP 12000',
-                'description' => 'Jalur utama login pemain, pembuatan room Friendly Match, dan mulai tanding.',
+                'description' => 'Jalur utama login pemain, Friendly Match, Team Play, Quick Match, Division, & Competition.',
                 'online' => $gate,
                 'status_label' => $gate ? 'Normal' : 'Mati',
             ],
             [
                 'key' => 'stun',
-                'name' => 'Penghubung Stik P2P (STUN)',
-                'port' => 'UDP 3478 & 5740',
-                'description' => 'Mempertemukan koneksi langsung antar dua konsol PS3 saat pertandingan.',
+                'name' => 'STUN & GameRelay P2P',
+                'port' => 'UDP 3478, 3479 & 5740',
+                'description' => 'Mempertemukan koneksi P2P & relay pertandingan 1v1 maupun Team Play antar-PS3.',
                 'online' => $stun,
                 'status_label' => $stun ? 'Normal' : 'Mati',
             ],
@@ -970,7 +974,7 @@ class PesServerDataService
                 'key' => 'internal_api',
                 'name' => 'Jembatan Data Panel (API)',
                 'port' => 'TCP 5739',
-                'description' => 'Menghubungkan mesin server Python dengan website dashboard operator ini.',
+                'description' => 'Menghubungkan mesin server Python dengan website dashboard pengelola ini.',
                 'online' => $api,
                 'status_label' => $api ? 'Terhubung' : 'Putus',
             ],
@@ -982,7 +986,7 @@ class PesServerDataService
      */
     protected function buildMockOverview(bool $isOnline): array
     {
-        $lanIp = (string) config('services.pes_server.lan_ip', '192.168.1.10');
+        $lanIp = (string) config('services.pes_server.lan_ip', '103.127.133.14');
         $rentalName = (string) config('services.pes_server.rental_name', 'G442 Playstation');
         $dashboardPort = (int) config('services.pes_server.dashboard_port', 8080);
 
@@ -1001,9 +1005,10 @@ class PesServerDataService
                 'last_checked' => now()->format('H:i:s'),
                 'modes' => [
                     ['label' => 'Friendly Match (1v1)', 'enabled' => true],
+                    ['label' => 'Team Play (Hingga 22p)', 'enabled' => true],
                     ['label' => 'Quick Match', 'enabled' => true],
+                    ['label' => 'Division & Competition', 'enabled' => true],
                     ['label' => 'Formasi Tersimpan', 'enabled' => true],
-                    ['label' => 'Co-op / 11v11', 'enabled' => false],
                 ],
             ],
             'stats' => [

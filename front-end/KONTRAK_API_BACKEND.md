@@ -9,7 +9,7 @@ Dokumen ini disiapkan sebagai panduan serah-terima antara **Front-End (Blade + T
 | Layanan | Bahasa / Lokasi | Port | Keterangan Penting |
 | :--- | :--- | :--- | :--- |
 | **Web NTL PS3 (`GateInfo.php`)** | Python (`back-end/core/server.py`) | **TCP `80` & `443`** | **WAJIB dikuasai Python.** Jangan menyalakan Apache/Nginx Laravel di Port `80`! |
-| **DNS, STUN, & Gate NCL PS3** | Python (`back-end/`) | **UDP `53`, `3478`, `5740` & TCP `12000`** | Jalur utama konsol PS3 di LAN. |
+| **DNS, STUN, & Gate NCL PS3** | Python (`back-end/`) | **UDP & TCP `53`, UDP `3478`, `3479`, `5740` & TCP `12000`** | Jalur utama konsol PS3 (publik via VPS `103.127.133.14`). |
 | **Internal HTTP API Python** | Python (`back-end/core/server.py`) | **TCP `5739`** | Sumber data JSON untuk Laravel (`http://127.0.0.1:5739`). |
 | **Dashboard Operator (Laravel)** | PHP Laravel (`front-end/`) | **TCP `8080`** | Jalankan dengan `php artisan serve --host=0.0.0.0 --port=8080` (atau virtual host Nginx di port `8080`). |
 
@@ -22,7 +22,7 @@ Secara bawaan pada `.env.example` dan `config/services.php`, dashboard langsung 
 ```env
 PES_DASHBOARD_DATA_MODE=live
 PES_SERVER_API_URL=http://127.0.0.1:5739
-PES_SERVER_LAN_IP=192.168.1.10
+PES_SERVER_LAN_IP=103.127.133.14
 PES_POLL_INTERVAL_SECONDS=3
 ```
 
@@ -62,7 +62,7 @@ Menyuplai seluruh kebutuhan halaman utama `/dashboard`:
   "version": "2018",
   "platform": "PS3",
   "rental_name": "G442 Playstation",
-  "lan_ip": "192.168.1.10",
+  "lan_ip": "103.127.133.14",
   "gate_tcp_port": 12000,
   "http_port": 80,
   "api_port": 5739,
@@ -79,9 +79,10 @@ Menyuplai seluruh kebutuhan halaman utama `/dashboard`:
   "modes_enabled": {
     "friendly_match": true,
     "quick_match": true,
-    "saved_lineup": true,
-    "coop_11v_com": false,
-    "custom_11v11": false
+    "team_play": true,
+    "online_division": true,
+    "online_competition": true,
+    "saved_lineup": true
   },
   "stats": {
     "connected_ps3": 2,
@@ -107,7 +108,7 @@ Menyuplai daftar konsol PS3 aktif di Gate TCP `12000`, daftar Room Friendly Matc
       "room_id": 101,
       "state": "playing",
       "state_label": "Bertanding di Room #101",
-      "nat_label": "LAN Langsung (Stabil)"
+      "nat_label": "Publik Online"
     }
   ],
   "rooms": [

@@ -1,6 +1,6 @@
 <div class="flex h-full w-full flex-1 flex-col gap-5">
     <!-- Top Header -->
-    <x-server-page-header title="Profil Pemain Rental">
+    <x-server-page-header title="Profil Pemain">
         <x-slot name="actions">
             <flux:button
                 variant="primary"
@@ -128,8 +128,8 @@
 
             <flux:input
                 wire:model="formAccountName"
-                label="ID Akun Lokal"
-                placeholder="Contoh: bilik_05"
+                label="ID Akun / PSN"
+                placeholder="Contoh: linggar_gaming"
                 :readonly="$isEditing"
                 required
             />
@@ -137,7 +137,7 @@
             <flux:input
                 wire:model="formDisplayName"
                 label="Nama Tampilan"
-                placeholder="Contoh: G442 Bilik 05"
+                placeholder="Contoh: Linggar Gaming"
                 required
             />
 
