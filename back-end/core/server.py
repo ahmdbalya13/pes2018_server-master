@@ -147,6 +147,7 @@ class PES2018ServerState:
         quickmatch_active_matches = 0
 
         active_ips = set()
+        active_sessions = set()
         enforce_socket_check = False
         if self.gate_server is not None and getattr(self.gate_server, 'running', False):
             enforce_socket_check = True
@@ -154,8 +155,12 @@ class PES2018ServerState:
                 for addr in self.gate_server.active_clients.keys():
                     if isinstance(addr, tuple) and addr:
                         active_ips.add(str(addr[0]))
+                        if len(addr) > 1 and addr[1]:
+                            active_sessions.add(f"{addr[0]}:{addr[1]}")
                     elif addr:
-                        active_ips.add(str(addr))
+                        key_str = str(addr)
+                        active_sessions.add(key_str)
+                        active_ips.add(key_str.split(':', 1)[0])
 
         disp = self.ncl_dispatcher
         if disp is not None:
@@ -174,12 +179,17 @@ class PES2018ServerState:
 
             for pid, info in pid_map.items():
                 ip = str(info.get('ip') or '')
+                sess_key = str(info.get('session_key') or ip)
                 room_id = int(info.get('room_id') or 0)
                 in_qm = pid in qm_pids
                 in_qm_pair = pid in qm_pairs
 
-                if enforce_socket_check and ip not in active_ips:
-                    continue
+                if enforce_socket_check:
+                    if ':' in sess_key:
+                        if sess_key not in active_sessions:
+                            continue
+                    elif ip not in active_ips:
+                        continue
 
                 if room_id > 0:
                     rm_obj = next((r for r in raw_rooms if int(r.get('room_id', 0)) == room_id), None)
@@ -344,13 +354,11 @@ class PES2018ServerState:
         """Build PSN Online ID billing/trial/subscription overview enriched with live online state."""
         live = self.build_admin_consoles_payload()
         online_names = {str(c.get('name') or '').strip().lower() for c in live['consoles']}
-        online_ips = {str(c.get('ip') or '').strip() for c in live['consoles'] if c.get('ip')}
 
         items = self.subscriptions.list_subscriptions()
         for item in items:
             pkey = str(item.get('psn_key') or '').lower()
-            lip = str(item.get('last_ip') or '').strip()
-            item['is_online_now'] = (pkey in online_names) or (bool(lip) and lip in online_ips and len(online_names) > 0)
+            item['is_online_now'] = bool(pkey) and (pkey in online_names)
 
         return {
             'settings': self.subscriptions.get_settings(),
@@ -359,27 +367,32 @@ class PES2018ServerState:
         }
 
     def kick_psn_or_ip(self, psn_id: str = '', fallback_ip: str = '') -> bool:
-        """Immediately disconnect an active PS3 matching psn_id or IP from Gate TCP 12000."""
-        target_ips = set()
-        if fallback_ip:
-            target_ips.add(str(fallback_ip).strip())
-
+        """Immediately disconnect an active PS3 matching psn_id (or fallback IP) from Gate TCP 12000."""
+        target_sessions = set()
         clean_key = (psn_id or '').strip().lower()
         if clean_key and self.ncl_dispatcher is not None:
             with self.ncl_dispatcher.lock:
                 for info in self.ncl_dispatcher.pid_info.values():
-                    if str(info.get('name') or '').strip().lower() == clean_key and info.get('ip'):
-                        target_ips.add(str(info['ip']))
+                    if str(info.get('name') or '').strip().lower() == clean_key:
+                        sk = str(info.get('session_key') or info.get('ip') or '').strip()
+                        if sk:
+                            target_sessions.add(sk)
+
+        if not target_sessions and fallback_ip:
+            target_sessions.add(str(fallback_ip).strip())
 
         kicked = False
-        for ip in target_ips:
-            if not ip:
+        for target in target_sessions:
+            if not target:
                 continue
             if self.gate_server is not None:
-                if self.gate_server.kick_ip(ip):
+                if ':' in target and hasattr(self.gate_server, 'kick_session'):
+                    if self.gate_server.kick_session(target):
+                        kicked = True
+                elif self.gate_server.kick_ip(target.split(':', 1)[0]):
                     kicked = True
             elif self.ncl_dispatcher is not None:
-                self.ncl_dispatcher.evict_player_session(ip)
+                self.ncl_dispatcher.evict_player_session(target)
                 kicked = True
         return kicked
 
@@ -440,6 +453,7 @@ def make_handler(state: PES2018ServerState):
 
         def _handle_konami_ntl(self, method: str, raw_body: bytes):
             client_ip = self.client_address[0] if self.client_address else 'unknown'
+            logger.info("[NTL] %s %s from %s", method, self.path, client_ip)
             state.record_ntl_request(client_ip, method, self.path, self._headers_dict(), raw_body)
             self._send_text(state.build_gate_info_text(client_ip=client_ip), status=200)
 

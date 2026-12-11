@@ -1345,6 +1345,72 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(disp.rooms[rid]['status'], 'WAITING')
             self.assertTrue(all(v['entry'] == 'FALSE' for v in disp.rooms[rid]['entry_map'].values()))
 
+    def test_two_consoles_sharing_same_ip_stay_isolated_and_online_badge_is_accurate(self):
+        import tempfile
+        from core.gate_server import PES2018GateServer
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import PES2018ServerState
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state = PES2018ServerState(
+                db_path=os.path.join(tmpdir, 'pes_shared_ip.db'),
+                log_dir=tmpdir,
+                public_ip='103.127.133.14',
+                local_ip='192.168.1.10',
+            )
+            disp = PES2018NCLDispatcher(
+                lan_ip='103.127.133.14',
+                gate_port=12000,
+                lobbies=state.lobbies,
+                matches=state.matches,
+                profiles=state.profiles,
+                subscriptions=state.subscriptions,
+            )
+            gate = PES2018GateServer(host='127.0.0.1', port=0, log_dir=tmpdir, use_tls=False, state=state)
+            gate.dispatcher = disp
+            gate.running = True
+            state.gate_server = gate
+            state.ncl_dispatcher = disp
+
+            shared_ip = '182.8.97.0'
+            # Historical account that used the same IP earlier, currently offline
+            state.subscriptions.check_or_start_access('old_account', client_ip=shared_ip)
+
+            # Two consoles behind the same router/CGNAT connect via HTTP then Gate TCP 12000
+            p1 = disp._get_or_assign_player(shared_ip, hint_name='g442_gaming')
+            p2 = disp._get_or_assign_player(shared_ip, hint_name='gaming442_')
+            self.assertNotEqual(p1['pid'], p2['pid'])
+
+            class _FakeSock:
+                def shutdown(self, _how):
+                    pass
+                def close(self):
+                    pass
+
+            import threading
+            sock1, sock2 = _FakeSock(), _FakeSock()
+            gate._register_active_client(f'{shared_ip}:51001', sock1, threading.Lock())
+            gate._register_active_client(f'{shared_ip}:51002', sock2, threading.Lock())
+
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'g442_gaming'}, client_ip=shared_ip, client_port=51001)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'gaming442_'}, client_ip=shared_ip, client_port=51002)
+
+            consoles_payload = state.build_admin_consoles_payload()
+            names = sorted(c['name'] for c in consoles_payload['consoles'])
+            self.assertEqual(names, ['g442_gaming', 'gaming442_'])
+
+            subs_payload = state.build_admin_subscriptions_payload()
+            online_by_id = {row['psn_id']: row['is_online_now'] for row in subs_payload['subscriptions']}
+            self.assertTrue(online_by_id['g442_gaming'])
+            self.assertTrue(online_by_id['gaming442_'])
+            self.assertFalse(online_by_id['old_account'])
+
+            # Kicking g442_gaming disconnects ONLY 182.8.97.0:51001, keeping gaming442_ online
+            self.assertTrue(state.kick_psn_or_ip('g442_gaming', fallback_ip=shared_ip))
+            after_kick = [c['name'] for c in state.build_admin_consoles_payload()['consoles']]
+            self.assertEqual(after_kick, ['gaming442_'])
+
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

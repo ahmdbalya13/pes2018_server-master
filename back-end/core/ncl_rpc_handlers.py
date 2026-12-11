@@ -184,8 +184,10 @@ class PES2018NCLDispatcher:
             self.lobbies.create_lobby('3', 'G442 Team Play 01', mode='teamplay', max_players=100)
             self.lobbies.create_lobby('4', 'G442 Team Play 02', mode='teamplay', max_players=100)
 
-        # Runtime NCL session state keyed by client IP / pid
+        # Runtime NCL session state keyed by session (ip:port or ip), pid, and PSN ID
         self.ip_to_pid: Dict[str, int] = {}
+        self.session_to_pid: Dict[str, int] = {}
+        self.pid_by_psn: Dict[str, int] = {}
         self.pid_info: Dict[int, Dict[str, Any]] = {}
         self.rooms: Dict[int, Dict[str, Any]] = {}
         self.next_room_id: int = 101
@@ -194,15 +196,26 @@ class PES2018NCLDispatcher:
         self.quickmatch_pairs: Dict[int, Dict[str, Any]] = {}
         self.pending_pushes: Dict[str, List[Dict[str, Any]]] = {}
 
-    def _queue_push(self, client_ip: str, msg: Dict[str, Any]) -> None:
+    @staticmethod
+    def _session_key(client_ip: str, client_port: Optional[int] = None) -> str:
+        return f"{client_ip}:{client_port}" if client_port else client_ip
+
+    @staticmethod
+    def _push_target(peer: Optional[Dict[str, Any]]) -> str:
+        if not peer:
+            return ''
+        return str(peer.get('session_key') or peer.get('ip') or '')
+
+    def _queue_push(self, target_key: str, msg: Dict[str, Any]) -> None:
         with self.lock:
-            self.pending_pushes.setdefault(client_ip, []).append(msg)
+            self.pending_pushes.setdefault(target_key, []).append(msg)
 
     def _queue_push_pid(self, target_pid: int, msg: Dict[str, Any]) -> None:
         with self.lock:
             p = self.pid_info.get(int(target_pid))
-            if p and p.get('ip'):
-                self.pending_pushes.setdefault(p['ip'], []).append(msg)
+            target = self._push_target(p)
+            if target:
+                self.pending_pushes.setdefault(target, []).append(msg)
 
     def _get_active_session_unlocked(self, player: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Return active Friendly Match room OR Quick Match pair session for the player."""
@@ -328,11 +341,11 @@ class PES2018NCLDispatcher:
         room_item = self._build_roomlist_item(rm)
         for mpid in rm['players']:
             peer = self.pid_info.get(mpid)
-            if not peer or not peer.get('ip'):
+            peer_target = self._push_target(peer)
+            if not peer or not peer_target:
                 continue
-            peer_ip = peer['ip']
             entries = self._build_room_entries(rm, mpid)
-            self.pending_pushes.setdefault(peer_ip, []).append({
+            self.pending_pushes.setdefault(peer_target, []).append({
                 'msgid': 'CMD_WATCH_ROOMSTATE',
                 'rqid': 1,
                 'client': 'NETCLIENT',
@@ -341,7 +354,7 @@ class PES2018NCLDispatcher:
                 'owner_pid': int(rm['owner_pid']),
                 'state': 'WAITING',
             })
-            self.pending_pushes.setdefault(peer_ip, []).append({
+            self.pending_pushes.setdefault(peer_target, []).append({
                 'msgid': 'CMD_WATCH_ENTRY_GAME',
                 'rqid': 1,
                 'client': 'NETCLIENT',
@@ -349,7 +362,7 @@ class PES2018NCLDispatcher:
                 'entry_count': len(entries),
                 'entrygame': entries,
             })
-            self.pending_pushes.setdefault(peer_ip, []).append({
+            self.pending_pushes.setdefault(peer_target, []).append({
                 'msgid': 'CMD_REQWATCHL_ROOMLIST',
                 'rqid': int(peer.get('roomlist_watch_rqid', 1)),
                 'client': 'NETCLIENT',
@@ -364,7 +377,7 @@ class PES2018NCLDispatcher:
     def _detach_player_from_room_unlocked(self, player: Dict[str, Any]) -> None:
         """Remove player from their current room (notifying peers & scoped watchers) before switching/leaving."""
         rid = int(player.get('room_id') or 0)
-        client_ip = str(player.get('ip') or '')
+        leaver_target = self._push_target(player)
         if rid in self.rooms:
             rm = self.rooms[rid]
             old_owner_pid = rm['owner_pid']
@@ -377,7 +390,7 @@ class PES2018NCLDispatcher:
             if not rm['players']:
                 del_item = self._build_roomlist_item(rm)
                 del self.rooms[rid]
-                self._push_roomlist_watch_unlocked('DEL', del_item, exclude_ips=(client_ip,), room=rm)
+                self._push_roomlist_watch_unlocked('DEL', del_item, exclude_ips=(leaver_target,), room=rm)
             else:
                 owner_changed = False
                 if rm['owner_pid'] == player['pid']:
@@ -391,10 +404,10 @@ class PES2018NCLDispatcher:
                 upd_item = self._build_roomlist_item(rm)
                 for mpid in rm['players']:
                     peer = self.pid_info.get(mpid)
-                    if not peer or not peer.get('ip'):
+                    peer_target = self._push_target(peer)
+                    if not peer or not peer_target:
                         continue
-                    peer_ip = peer['ip']
-                    self.pending_pushes.setdefault(peer_ip, []).append({
+                    self.pending_pushes.setdefault(peer_target, []).append({
                         'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL',
                         'rqid': int(peer.get('roomplayerlist_watch_rqid', 1)),
                         'client': 'NETCLIENT',
@@ -404,7 +417,7 @@ class PES2018NCLDispatcher:
                         'list_key_name': 'pid',
                         'list_data': [leaver_pitem],
                     })
-                    self.pending_pushes.setdefault(peer_ip, []).append({
+                    self.pending_pushes.setdefault(peer_target, []).append({
                         'msgid': 'CMD_WATCH_ENTRY_GAME',
                         'rqid': 1,
                         'client': 'NETCLIENT',
@@ -413,7 +426,7 @@ class PES2018NCLDispatcher:
                         'entrygame': entries,
                     })
                     if owner_changed:
-                        self.pending_pushes.setdefault(peer_ip, []).append({
+                        self.pending_pushes.setdefault(peer_target, []).append({
                             'msgid': 'CMD_WATCH_ROOMSTATE',
                             'rqid': 1,
                             'client': 'NETCLIENT',
@@ -422,21 +435,29 @@ class PES2018NCLDispatcher:
                             'owner_pid': int(rm['owner_pid']),
                             'state': str(rm['status']),
                         })
-                self._push_roomlist_watch_unlocked('UPDATE', upd_item, exclude_ips=(client_ip,), room=rm)
+                self._push_roomlist_watch_unlocked('UPDATE', upd_item, exclude_ips=(leaver_target,), room=rm)
         player['room_id'] = 0
 
-    def evict_player_session(self, client_ip: str) -> None:
-        """Cleanly remove a kicked/expired PS3 client from active rooms and Quick Match queues."""
+    def evict_player_session(self, target_key: str) -> None:
+        """Cleanly remove a kicked/expired PS3 session (ip:port or ip) from active rooms and Quick Match queues."""
         with self.lock:
-            pid = self.ip_to_pid.get(client_ip)
-            if not pid:
-                return
-            self._cleanup_quickmatch_unlocked(pid, unpair_opponent=True)
-            pinfo = self.pid_info.get(pid)
-            if not pinfo:
-                return
-            self._detach_player_from_room_unlocked(pinfo)
-            pinfo['watching_roomlist'] = False
+            target_pids = []
+            if target_key in self.session_to_pid:
+                target_pids.append(self.session_to_pid[target_key])
+            elif ':' not in str(target_key):
+                for pid, pinfo in self.pid_info.items():
+                    if str(pinfo.get('ip') or '') == target_key:
+                        target_pids.append(pid)
+                if not target_pids and target_key in self.ip_to_pid:
+                    target_pids.append(self.ip_to_pid[target_key])
+
+            for pid in list(dict.fromkeys(target_pids)):
+                self._cleanup_quickmatch_unlocked(pid, unpair_opponent=True)
+                pinfo = self.pid_info.get(pid)
+                if not pinfo:
+                    continue
+                self._detach_player_from_room_unlocked(pinfo)
+                pinfo['watching_roomlist'] = False
 
     def _build_complg_entries(self) -> List[Dict[str, Any]]:
         """Build active Online Competition definitions (matching competition_komunitas.pcap)."""
@@ -687,11 +708,12 @@ class PES2018NCLDispatcher:
         room: Optional[Dict[str, Any]] = None,
     ) -> None:
         for p in self.pid_info.values():
-            if not (p.get('watching_roomlist') and p.get('ip') and p['ip'] not in exclude_ips):
+            target = self._push_target(p)
+            if not (p.get('watching_roomlist') and target and target not in exclude_ips and p.get('ip') not in exclude_ips):
                 continue
             if room is not None and not self._room_matches_player_scope(room, p):
                 continue
-            self.pending_pushes.setdefault(p['ip'], []).append({
+            self.pending_pushes.setdefault(target, []).append({
                 'msgid': 'CMD_REQWATCHL_ROOMLIST',
                 'rqid': int(p.get('roomlist_watch_rqid', 1)),
                 'client': 'NETCLIENT',
@@ -713,30 +735,76 @@ class PES2018NCLDispatcher:
             return f"http://{host_ip}"
         return f"http://{host_ip}:{self.http_port}"
 
-    def _get_or_assign_player(self, client_ip: str, hint_name: Optional[str] = None) -> Dict[str, Any]:
+    def _allocate_pid_unlocked(self, client_ip: str) -> int:
+        try:
+            last_octet = int(client_ip.strip().split('.')[-1])
+        except (ValueError, IndexError):
+            last_octet = len(self.pid_info) + 1
+        pid = 10000 + last_octet
+        while pid in self.pid_info:
+            pid += 1000
+        return pid
+
+    def _get_or_assign_player(
+        self,
+        client_ip: str,
+        hint_name: Optional[str] = None,
+        client_port: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        session_key = self._session_key(client_ip, client_port)
+        clean_hint = hint_name.strip() if isinstance(hint_name, str) and hint_name.strip() else None
+        psn_key = clean_hint.lower() if clean_hint and self.subscriptions.is_real_psn_id(clean_hint) else None
+
         with self.lock:
-            if client_ip in self.ip_to_pid:
-                pid = self.ip_to_pid[client_ip]
-            else:
-                # Deterministic per-PS3 LAN PID (e.g. 192.168.1.106 -> 10106) so each rental PS3 unit is unique
-                try:
-                    last_octet = int(client_ip.strip().split('.')[-1])
-                except (ValueError, IndexError):
-                    last_octet = len(self.ip_to_pid) + 1
-                pid = 10000 + last_octet
-                while pid in self.pid_info and self.pid_info[pid]['ip'] != client_ip:
-                    pid += 1000
+            pid = self.session_to_pid.get(session_key)
+            if pid is not None and psn_key:
+                if psn_key in self.pid_by_psn and self.pid_by_psn[psn_key] != pid:
+                    existing_pid = self.pid_by_psn[psn_key]
+                    existing_info = self.pid_info.get(existing_pid, {})
+                    existing_sk = str(existing_info.get('session_key') or '')
+                    if ':' not in existing_sk or existing_sk not in self.session_to_pid:
+                        pid = existing_pid
+                        self.session_to_pid[session_key] = pid
+                elif client_port is None and psn_key not in self.pid_by_psn:
+                    cur_name = str(self.pid_info.get(pid, {}).get('name') or '').strip().lower()
+                    if cur_name and self.subscriptions.is_real_psn_id(cur_name) and cur_name != psn_key:
+                        pid = None
+
+            if pid is None:
+                if psn_key and psn_key in self.pid_by_psn:
+                    pid = self.pid_by_psn[psn_key]
+                elif client_port is None:
+                    if not psn_key and client_ip in self.ip_to_pid:
+                        pid = self.ip_to_pid[client_ip]
+                    else:
+                        pid = self._allocate_pid_unlocked(client_ip)
+                else:
+                    # Claim an unclaimed HTTP-created pid for this IP (if any), else allocate a new pid
+                    # so two PS3 consoles behind the same router/CGNAT get distinct pids.
+                    unclaimed = next(
+                        (
+                            cand_pid for cand_pid, cand in self.pid_info.items()
+                            if cand.get('ip') == client_ip and ':' not in str(cand.get('session_key') or client_ip)
+                        ),
+                        None,
+                    )
+                    pid = unclaimed if unclaimed is not None else self._allocate_pid_unlocked(client_ip)
+
+                self.session_to_pid[session_key] = pid
                 self.ip_to_pid[client_ip] = pid
 
-            default_name = hint_name or f"G442_PS3_{pid % 1000:03d}"
+            if psn_key:
+                self.pid_by_psn[psn_key] = pid
+
+            default_name = clean_hint or f"G442_PS3_{pid % 1000:03d}"
             acct_key = f"ps3_{pid}"
             prof = self.profiles.get_profile(acct_key)
             if not prof:
                 prof = self.profiles.upsert_profile(account_name=acct_key, display_name=default_name)
-            elif hint_name and hint_name != prof.get('display_name'):
+            elif clean_hint and clean_hint != prof.get('display_name'):
                 prof = self.profiles.upsert_profile(
                     account_name=acct_key,
-                    display_name=hint_name,
+                    display_name=clean_hint,
                     preferred_team=prof.get('preferred_team', ''),
                     formation=prof.get('formation', '4-4-2'),
                     lineup=prof.get('lineup', {}),
@@ -747,6 +815,7 @@ class PES2018NCLDispatcher:
                 'account_id': str(pid),
                 'name': prof.get('display_name') or default_name,
                 'ip': client_ip,
+                'session_key': session_key,
                 'udp_port': 5730,
                 'host_addr': make_addr_dict(client_ip, 5730),
                 'reflexive_addr': make_addr_dict(client_ip, 5730),
@@ -774,8 +843,12 @@ class PES2018NCLDispatcher:
                     'is_league': 'NO',
                 },
             })
-            if hint_name:
-                pinfo['name'] = hint_name
+            pinfo['ip'] = client_ip
+            pinfo['session_key'] = session_key
+            pinfo['host_addr'] = make_addr_dict(client_ip, int(pinfo.get('udp_port') or 5730))
+            pinfo['reflexive_addr'] = make_addr_dict(client_ip, int(pinfo.get('udp_port') or 5730))
+            if clean_hint:
+                pinfo['name'] = clean_hint
             return pinfo
 
     def build_url_list(self, client_ip: str = '') -> List[Dict[str, str]]:
@@ -797,18 +870,16 @@ class PES2018NCLDispatcher:
             {'type': 'ADFILE', 'url': f'{base}/VT088-U1/ad/'},
         ]
 
-    def handle_rpc(self, rpc: Dict[str, Any], client_ip: str = '127.0.0.1') -> Dict[str, Any]:
+    def handle_rpc(self, rpc: Dict[str, Any], client_ip: str = '127.0.0.1', client_port: Optional[int] = None) -> Dict[str, Any]:
         msgid = str(rpc.get('msgid', ''))
         rqid = _to_int(rpc.get('rqid'), 1)
         now = int(time.time())
+        session_key = self._session_key(client_ip, client_port)
 
         hint_name = None
         if isinstance(rpc.get('name'), str) and rpc['name'].strip() and msgid in ('CMD_CREATE_PLAYER', 'CMD_SET_CURRENTPLAYER'):
             hint_name = rpc['name'].strip()
-        # Identity is ALWAYS derived from the TCP source IP (one rental PS3 = one pid).
-        # A 'pid' field inside a request may refer to the opponent (e.g. CMD_GET_IPANDPORT_NTL),
-        # so it must never switch the caller's identity.
-        player = self._get_or_assign_player(client_ip, hint_name=hint_name)
+        player = self._get_or_assign_player(client_ip, hint_name=hint_name, client_port=client_port)
 
         # Enforce 12-hour free trial / paid subscription & auto-kick on session and heartbeat commands
         enforced_cmds = (
@@ -823,7 +894,7 @@ class PES2018NCLDispatcher:
         if hint_name or msgid in enforced_cmds:
             sub_access = self.subscriptions.check_or_start_access(player.get('name'), client_ip=client_ip)
             if msgid in enforced_cmds and not sub_access['allowed']:
-                self.evict_player_session(client_ip)
+                self.evict_player_session(session_key)
                 return {
                     'msgid': msgid,
                     'rqid': rqid,
@@ -1899,7 +1970,7 @@ class PES2018NCLDispatcher:
                 joiner_pitem = self._build_roomplayer_item(player, joiner_idx, owner_pid)
 
                 # Pushes to joiner (matched to trafikomunitas.pcap rqid=74)
-                self.pending_pushes.setdefault(client_ip, []).append({
+                self.pending_pushes.setdefault(session_key, []).append({
                     'msgid': 'CMD_WATCH_ENTRY_GAME',
                     'rqid': 1,
                     'client': 'NETCLIENT',
@@ -1907,7 +1978,7 @@ class PES2018NCLDispatcher:
                     'entry_count': len(entries),
                     'entrygame': entries,
                 })
-                self.pending_pushes.setdefault(client_ip, []).append({
+                self.pending_pushes.setdefault(session_key, []).append({
                     'msgid': 'CMD_REQWATCHL_ROOMLIST',
                     'rqid': int(player.get('roomlist_watch_rqid', 1)),
                     'client': 'NETCLIENT',
@@ -1917,7 +1988,7 @@ class PES2018NCLDispatcher:
                     'list_key_name': 'room_id',
                     'list_data': [room_item],
                 })
-                self.pending_pushes.setdefault(client_ip, []).append({
+                self.pending_pushes.setdefault(session_key, []).append({
                     'msgid': 'CMD_WATCH_DECIDE_GAMEENV',
                     'rqid': 1,
                     'client': 'NETCLIENT',
@@ -1932,10 +2003,10 @@ class PES2018NCLDispatcher:
                         if mpid == player['pid']:
                             continue
                         peer = self.pid_info.get(mpid)
-                        if not peer or not peer.get('ip'):
+                        peer_target = self._push_target(peer)
+                        if not peer or not peer_target:
                             continue
-                        peer_ip = peer['ip']
-                        self.pending_pushes.setdefault(peer_ip, []).append({
+                        self.pending_pushes.setdefault(peer_target, []).append({
                             'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL',
                             'rqid': int(peer.get('roomplayerlist_watch_rqid', 1)),
                             'client': 'NETCLIENT',
@@ -1945,7 +2016,7 @@ class PES2018NCLDispatcher:
                             'list_key_name': 'pid',
                             'list_data': [joiner_pitem],
                         })
-                        self.pending_pushes.setdefault(peer_ip, []).append({
+                        self.pending_pushes.setdefault(peer_target, []).append({
                             'msgid': 'CMD_WATCH_ENTRY_GAME',
                             'rqid': 1,
                             'client': 'NETCLIENT',
@@ -1954,7 +2025,7 @@ class PES2018NCLDispatcher:
                             'entrygame': entries,
                         })
 
-                self._push_roomlist_watch_unlocked('UPDATE', room_item, exclude_ips=(client_ip,), room=room)
+                self._push_roomlist_watch_unlocked('UPDATE', room_item, exclude_ips=(session_key,), room=room)
 
             return {
                 'msgid': 'CMD_JOIN_ROOM_NTL',
@@ -2024,7 +2095,7 @@ class PES2018NCLDispatcher:
                     for mpid in rm['players']:
                         peer = self.pid_info.get(mpid)
                         if peer and peer.get('ip') and not peer.get('watching_roomlist'):
-                            self.pending_pushes.setdefault(peer['ip'], []).append({
+                            self.pending_pushes.setdefault(self._push_target(peer), []).append({
                                 'msgid': 'CMD_REQWATCHL_ROOMLIST',
                                 'rqid': int(peer.get('roomlist_watch_rqid', 1)),
                                 'client': 'NETCLIENT',
@@ -2099,7 +2170,7 @@ class PES2018NCLDispatcher:
                     # Creator skips CMD_JOIN_ROOM_NTL, so push initial CMD_WATCH_ENTRY_GAME when alone in room
                     if len(pids) == 1:
                         entries = self._build_room_entries(rm, player['pid'])
-                        self.pending_pushes.setdefault(client_ip, []).append({
+                        self.pending_pushes.setdefault(session_key, []).append({
                             'msgid': 'CMD_WATCH_ENTRY_GAME',
                             'rqid': 1,
                             'client': 'NETCLIENT',
@@ -2194,7 +2265,7 @@ class PES2018NCLDispatcher:
                     for mpid in sess['players']:
                         peer = self.pid_info.get(mpid)
                         if peer and peer.get('ip'):
-                            self.pending_pushes.setdefault(peer['ip'], []).append({
+                            self.pending_pushes.setdefault(self._push_target(peer), []).append({
                                 'msgid': 'CMD_WATCH_ENTRY_GAME',
                                 'rqid': 1,
                                 'client': 'NETCLIENT',
@@ -2256,7 +2327,7 @@ class PES2018NCLDispatcher:
                 for tpid in targets:
                     peer = self.pid_info.get(tpid)
                     if peer and peer.get('ip'):
-                        self.pending_pushes.setdefault(peer['ip'], []).append({
+                        self.pending_pushes.setdefault(self._push_target(peer), []).append({
                             'msgid': 'CMD_WATCH_NOTICE',
                             'rqid': rqid,
                             'client': 'NETCLIENT',
@@ -2277,7 +2348,7 @@ class PES2018NCLDispatcher:
                 for tpid in targets:
                     peer = self.pid_info.get(tpid)
                     if peer and peer.get('ip'):
-                        self.pending_pushes.setdefault(peer['ip'], []).append({
+                        self.pending_pushes.setdefault(self._push_target(peer), []).append({
                             'msgid': 'CMD_WATCH_TEXTCHAT',
                             'rqid': 1,
                             'client': 'NETCLIENT',
@@ -2301,7 +2372,7 @@ class PES2018NCLDispatcher:
                     for mpid in sess['players']:
                         peer = self.pid_info.get(mpid)
                         if peer and peer.get('ip'):
-                            self.pending_pushes.setdefault(peer['ip'], []).append({
+                            self.pending_pushes.setdefault(self._push_target(peer), []).append({
                                 'msgid': 'CMD_WATCH_ROOMSTATE',
                                 'rqid': 1,
                                 'client': 'NETCLIENT',
@@ -2345,7 +2416,7 @@ class PES2018NCLDispatcher:
                             for mpid in sess['players']:
                                 peer = self.pid_info.get(mpid)
                                 if peer and peer.get('ip'):
-                                    self.pending_pushes.setdefault(peer['ip'], []).append({
+                                    self.pending_pushes.setdefault(self._push_target(peer), []).append({
                                         'msgid': 'CMD_WATCH_ROOMSTATE',
                                         'rqid': 1,
                                         'client': 'NETCLIENT',
@@ -2361,7 +2432,7 @@ class PES2018NCLDispatcher:
                             for mpid in sess['players']:
                                 peer = self.pid_info.get(mpid)
                                 if peer and peer.get('ip'):
-                                    self.pending_pushes.setdefault(peer['ip'], []).append({
+                                    self.pending_pushes.setdefault(self._push_target(peer), []).append({
                                         'msgid': 'CMD_WATCH_ROOMSTATE',
                                         'rqid': 1,
                                         'client': 'NETCLIENT',
@@ -2379,7 +2450,7 @@ class PES2018NCLDispatcher:
                             for mpid in sess['players']:
                                 peer = self.pid_info.get(mpid)
                                 if peer and peer.get('ip'):
-                                    self.pending_pushes.setdefault(peer['ip'], []).append({
+                                    self.pending_pushes.setdefault(self._push_target(peer), []).append({
                                         'msgid': 'CMD_REQWATCHL_ROOMLIST',
                                         'rqid': int(peer.get('roomlist_watch_rqid', 1)),
                                         'client': 'NETCLIENT',
@@ -2398,7 +2469,7 @@ class PES2018NCLDispatcher:
                             for mpid in sess['players']:
                                 peer = self.pid_info.get(mpid)
                                 if peer and peer.get('ip'):
-                                    self.pending_pushes.setdefault(peer['ip'], []).append({
+                                    self.pending_pushes.setdefault(self._push_target(peer), []).append({
                                         'msgid': 'CMD_WATCH_ROOMSTATE',
                                         'rqid': 1,
                                         'client': 'NETCLIENT',
@@ -2407,7 +2478,7 @@ class PES2018NCLDispatcher:
                                         'owner_pid': int(sess['owner_pid']),
                                         'state': 'PLAYING',
                                     })
-                                    self.pending_pushes.setdefault(peer['ip'], []).append({
+                                    self.pending_pushes.setdefault(self._push_target(peer), []).append({
                                         'msgid': 'CMD_REQWATCHL_ROOMLIST',
                                         'rqid': int(peer.get('roomlist_watch_rqid', 1)),
                                         'client': 'NETCLIENT',
@@ -2546,7 +2617,7 @@ class PES2018NCLDispatcher:
                         peer = self.pid_info.get(mpid)
                         if peer and peer.get('ip'):
                             watch_rqid = int(peer.get('watch_matching_rqid') or peer.get('start_matching_rqid', 1))
-                            pushes = self.pending_pushes.setdefault(peer['ip'], [])
+                            pushes = self.pending_pushes.setdefault(self._push_target(peer), [])
                             pushes.append(
                                 self._build_quickmatch_found_payload(
                                     pair_info, rqid=watch_rqid, fallback_player=peer, matching_state='FOUND'
@@ -2637,7 +2708,7 @@ class PES2018NCLDispatcher:
                             peer = self.pid_info.get(mpid)
                             if peer and peer.get('ip'):
                                 push_rqid = int(peer.get('watch_matching_rqid') or peer.get('start_matching_rqid', rqid))
-                                self.pending_pushes.setdefault(peer['ip'], []).append({
+                                self.pending_pushes.setdefault(self._push_target(peer), []).append({
                                     'msgid': 'CMD_WATCH_GAMERELAY_CHECK_RES',
                                     'rqid': push_rqid,
                                     'client': 'NETCLIENT',
@@ -2673,7 +2744,7 @@ class PES2018NCLDispatcher:
                         for mpid in sess['players']:
                             peer = self.pid_info.get(mpid)
                             if peer and peer.get('ip') and not peer.get('watching_roomlist'):
-                                self.pending_pushes.setdefault(peer['ip'], []).append({
+                                self.pending_pushes.setdefault(self._push_target(peer), []).append({
                                     'msgid': 'CMD_REQWATCHL_ROOMLIST',
                                     'rqid': int(peer.get('roomlist_watch_rqid', 1)),
                                     'client': 'NETCLIENT',
@@ -2693,7 +2764,7 @@ class PES2018NCLDispatcher:
                 for peer in targets:
                     if peer and peer.get('ip'):
                         watch_rqid = int(peer.get('decide_gameenv_rqid', 1) or 1)
-                        self.pending_pushes.setdefault(peer['ip'], []).append({
+                        self.pending_pushes.setdefault(self._push_target(peer), []).append({
                             'msgid': 'CMD_WATCH_DECIDE_GAMEENV',
                             'rqid': watch_rqid,
                             'client': 'NETCLIENT',

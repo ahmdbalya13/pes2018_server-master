@@ -104,25 +104,28 @@ class PES2018GateServer:
             return NCL_HEADER_SIZE + payload_len
         return None
 
-    def _register_active_client(self, client_ip: str, client_sock: socket.socket, send_lock: threading.Lock):
-        with self.clients_lock:
-            self.active_clients[client_ip] = (client_sock, send_lock)
+    @staticmethod
+    def _session_key(client_ip: str, client_port: int = 0) -> str:
+        return f"{client_ip}:{client_port}" if client_port else client_ip
 
-    def _unregister_active_client(self, client_ip: str, client_sock: socket.socket):
+    def _register_active_client(self, session_key: str, client_sock: socket.socket, send_lock: threading.Lock):
         with self.clients_lock:
-            cur = self.active_clients.get(client_ip)
+            self.active_clients[session_key] = (client_sock, send_lock)
+
+    def _unregister_active_client(self, session_key: str, client_sock: socket.socket):
+        with self.clients_lock:
+            cur = self.active_clients.get(session_key)
             if cur is not None and cur[0] is client_sock:
-                del self.active_clients[client_ip]
+                del self.active_clients[session_key]
 
-    def kick_ip(self, target_ip: str) -> bool:
-        """Force-close active TCP 12000 socket for a kicked/blocked PS3 IP and clean up its session."""
-        if not target_ip:
+    def kick_session(self, session_key: str) -> bool:
+        """Force-close a specific active TCP 12000 session (ip:port or ip) without affecting peers on the same IP."""
+        if not session_key:
             return False
-        entry = None
         with self.clients_lock:
-            entry = self.active_clients.pop(target_ip, None)
+            entry = self.active_clients.pop(session_key, None)
         if self.dispatcher is not None:
-            self.dispatcher.evict_player_session(target_ip)
+            self.dispatcher.evict_player_session(session_key)
         if entry is not None:
             sock, _lock = entry
             try:
@@ -133,9 +136,26 @@ class PES2018GateServer:
                 sock.close()
             except OSError:
                 pass
-            print(f"[GATE:{self.port}] Kicked active PS3 connection for {target_ip}")
+            print(f"[GATE:{self.port}] Kicked active PS3 connection for {session_key}")
             return True
         return False
+
+    def kick_ip(self, target_ip: str) -> bool:
+        """Force-close active TCP 12000 socket(s) matching target_ip and clean up their sessions."""
+        if not target_ip:
+            return False
+        with self.clients_lock:
+            matched_keys = [
+                key for key in self.active_clients.keys()
+                if key == target_ip or key.startswith(f"{target_ip}:")
+            ]
+        kicked = False
+        for key in matched_keys:
+            if self.kick_session(key):
+                kicked = True
+        if not matched_keys and self.dispatcher is not None:
+            self.dispatcher.evict_player_session(target_ip)
+        return kicked
 
     def _send_push_frame(
         self,
@@ -177,30 +197,46 @@ class PES2018GateServer:
         )
         return True
 
-    def _flush_all_pending_pushes(self, caller_ip: str, caller_sock: socket.socket, caller_lock: threading.Lock, seq: int):
+    def _flush_all_pending_pushes(
+        self,
+        caller_ip: str,
+        caller_sock: socket.socket,
+        caller_lock: threading.Lock,
+        seq: int,
+        caller_port: int = 0,
+    ):
         all_pushes = self.dispatcher.pop_all_pending_pushes()
         if not all_pushes:
             return
 
+        caller_key = self._session_key(caller_ip, caller_port)
         # Deliver pushes queued for caller first on the current socket, then cross-PS3 pushes on peer MENU sockets
         ordered_targets = []
-        if caller_ip in all_pushes:
+        if caller_key in all_pushes:
+            ordered_targets.append((caller_key, all_pushes.pop(caller_key)))
+        if caller_ip != caller_key and caller_ip in all_pushes:
             ordered_targets.append((caller_ip, all_pushes.pop(caller_ip)))
         ordered_targets.extend(all_pushes.items())
 
-        for target_ip, push_list in ordered_targets:
-            if target_ip == caller_ip:
+        for target_key, push_list in ordered_targets:
+            target_ip = str(target_key).split(':', 1)[0]
+            if target_key in (caller_key, caller_ip):
                 target_sock, target_lock = caller_sock, caller_lock
             else:
                 with self.clients_lock:
-                    entry = self.active_clients.get(target_ip)
+                    entry = self.active_clients.get(target_key)
+                    if entry is None and ':' not in str(target_key):
+                        for k, v in self.active_clients.items():
+                            if k == target_key or k.startswith(f"{target_key}:"):
+                                entry = v
+                                break
                 if entry is None:
                     continue
                 target_sock, target_lock = entry
 
             for push_map in push_list:
                 # Give caller PS3 200ms after OUT CMD_START_MATCHING to register CmdWatchMatching before FINISH push
-                if target_ip == caller_ip and push_map.get('msgid') == 'CMD_WATCH_MATCHING':
+                if target_key in (caller_key, caller_ip) and push_map.get('msgid') == 'CMD_WATCH_MATCHING':
                     timer = threading.Timer(
                         0.2,
                         self._send_push_frame,
@@ -286,13 +322,18 @@ class PES2018GateServer:
 
         if ncl_info and isinstance(ncl_info.get('msgpack'), dict):
             rpc = ncl_info['msgpack']
+            session_key = self._session_key(client_ip, client_port)
             self.error_tracker.inspect_incoming_rpc(client_ip, rpc, len(data))
             is_disconnect = rpc.get('msgid') == 'CMD_DISCONNECT'
             if not is_disconnect:
-                self._register_active_client(client_ip, client_sock, send_lock)
+                self._register_active_client(session_key, client_sock, send_lock)
             print(f"[GATE:{self.port}] Decrypted RPC: {json.dumps(rpc, default=str)}")
             try:
-                resp_map, reply_bytes = self._build_rpc_response_with_map(ncl_info, client_ip=client_ip)
+                resp_map, reply_bytes = self._build_rpc_response_with_map(
+                    ncl_info,
+                    client_ip=client_ip,
+                    client_port=client_port,
+                )
             except Exception as exc:
                 self.error_tracker.log_error(
                     category='RPC_DISPATCH_ERROR',
@@ -327,11 +368,12 @@ class PES2018GateServer:
                 caller_sock=client_sock,
                 caller_lock=send_lock,
                 seq=seq,
+                caller_port=client_port,
             )
             force_kick = bool(resp_map.get('_force_disconnect'))
             if force_kick:
                 kick_reason = resp_map.get('_kick_reason', 'subscription_expired')
-                print(f"[GATE:{self.port}] [SUBSCRIPTION_KICK] Disconnecting {client_ip} -> {kick_reason}")
+                print(f"[GATE:{self.port}] [SUBSCRIPTION_KICK] Disconnecting {session_key} -> {kick_reason}")
                 self.error_tracker.log_error(
                     category='SUBSCRIPTION_KICK',
                     client_ip=client_ip,
@@ -339,13 +381,15 @@ class PES2018GateServer:
                     include_context=False,
                 )
             if is_disconnect or force_kick:
-                self._unregister_active_client(client_ip, client_sock)
+                self._unregister_active_client(session_key, client_sock)
             return is_disconnect or force_kick
         return False
 
     def handle_client(self, client_sock: socket.socket, addr):
         client_ip, client_port = addr[0], addr[1]
-        print(f"[GATE:{self.port}] Connection accepted from {client_ip}:{client_port} (tls={self.use_tls})")
+        session_key = self._session_key(client_ip, client_port)
+        self.logger.info(f"[GATE:{self.port}] Connection accepted from {session_key} (tls={self.use_tls})")
+        print(f"[GATE:{self.port}] Connection accepted from {session_key} (tls={self.use_tls})")
         self._log_event({
             'timestamp': datetime.now().isoformat(),
             'event': 'connected',
@@ -437,21 +481,21 @@ class PES2018GateServer:
                 exc=e,
             )
         finally:
-            self._unregister_active_client(client_ip, client_sock)
+            self._unregister_active_client(session_key, client_sock)
             try:
                 client_sock.close()
             except OSError:
                 pass
 
-    def _build_rpc_response_with_map(self, ncl_info: dict, client_ip: str = '127.0.0.1'):
+    def _build_rpc_response_with_map(self, ncl_info: dict, client_ip: str = '127.0.0.1', client_port: int = 0):
         rpc = ncl_info['msgpack']
-        resp_map = self.dispatcher.handle_rpc(rpc, client_ip=client_ip)
+        resp_map = self.dispatcher.handle_rpc(rpc, client_ip=client_ip, client_port=client_port or None)
         wire_map = {k: v for k, v in resp_map.items() if not str(k).startswith('_')}
         wire_bytes = self.ncl.encode_rpc_frame(wire_map, seq=int(ncl_info.get('seq', 1)))
         return resp_map, wire_bytes
 
-    def _build_rpc_response(self, ncl_info: dict, client_ip: str = '127.0.0.1') -> bytes:
-        _resp_map, wire_bytes = self._build_rpc_response_with_map(ncl_info, client_ip=client_ip)
+    def _build_rpc_response(self, ncl_info: dict, client_ip: str = '127.0.0.1', client_port: int = 0) -> bytes:
+        _resp_map, wire_bytes = self._build_rpc_response_with_map(ncl_info, client_ip=client_ip, client_port=client_port)
         return wire_bytes
 
     def start(self):
