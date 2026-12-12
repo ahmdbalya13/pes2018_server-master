@@ -9,7 +9,7 @@
         ['step' => 4, 'title' => 'Kabel LAN / Wi-Fi', 'detail' => 'Pilih Wired Connection (disarankan) atau Wireless.'],
         ['step' => 5, 'title' => 'IP Address: Automatic', 'detail' => 'Pilih Automatic.'],
         ['step' => 6, 'title' => 'DHCP Host Name: Do Not Set', 'detail' => 'Pilih Do Not Set.'],
-        ['step' => 7, 'title' => 'DNS Setting: Manual (WAJIB)', 'detail' => "Primary DNS: {$lanIp} • Secondary DNS: 8.8.8.8"],
+        ['step' => 7, 'title' => 'DNS Setting: Manual (WAJIB)', 'detail' => "Primary DNS: {$lanIp} • Secondary DNS: {$lanIp}"],
         ['step' => 8, 'title' => 'MTU: Automatic', 'detail' => 'Pilih Automatic.'],
         ['step' => 9, 'title' => 'Proxy Server: Do Not Use', 'detail' => 'Pilih Do Not Use.'],
         ['step' => 10, 'title' => 'UPnP: Enable', 'detail' => 'Pilih Enable.'],
@@ -72,7 +72,7 @@
 
                     <div class="rounded-xl border border-zinc-200 bg-white px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950">
                         <div class="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">Secondary DNS</div>
-                        <div class="font-mono text-lg font-bold text-zinc-800 dark:text-zinc-200">8.8.8.8</div>
+                        <div class="font-mono text-lg font-bold text-zinc-800 dark:text-zinc-200">{{ $lanIp }}</div>
                     </div>
                 </div>
             </div>
@@ -129,5 +129,31 @@
                 </div>
             </section>
         </div>
+
+        <!-- Download File PES 2018 PS3 (3 Part PKG) -->
+        <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
+            <h2 class="text-sm font-bold text-zinc-900 dark:text-white">
+                Download File PES 2018 PS3 (3 Part PKG)
+            </h2>
+            <div class="mt-3.5 grid gap-3 sm:grid-cols-3">
+                @foreach ([
+                    ['label' => 'Download Part 1', 'file' => 'P3S18_Online_Part_01.pkg'],
+                    ['label' => 'Download Part 2', 'file' => 'P3S18_Online_Part_02.pkg'],
+                    ['label' => 'Download Part 3', 'file' => 'P3S18_Online_Part_03.pkg'],
+                ] as $part)
+                    <a
+                        href="{{ asset('resource/'.$part['file']) }}"
+                        download="{{ $part['file'] }}"
+                        class="flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs transition hover:border-blue-400 hover:bg-blue-100/70 dark:border-blue-900/70 dark:bg-blue-950/35 dark:hover:border-blue-700"
+                    >
+                        <div>
+                            <div class="font-bold text-zinc-900 dark:text-white">{{ $part['label'] }}</div>
+                            <div class="mt-0.5 font-mono text-[11px] text-zinc-600 dark:text-zinc-300">{{ $part['file'] }}</div>
+                        </div>
+                        <flux:icon.arrow-down-tray class="size-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                    </a>
+                @endforeach
+            </div>
+        </section>
     </div>
 </x-layouts::app>

@@ -1,4 +1,4 @@
-# PES 2018 (PS3) Server & Web Dashboard — G442 Playstation
+# PES 2018 (PS3) Server & Web Dashboard — PES PS3 INDONESIA
 
 Sistem server lengkap beserta portal publik pemain dan dashboard web pengelola untuk **Pro Evolution Soccer 2018 (PS3 US `BLUS31612`, Patch `1.05.02`)**. Memungkinkan konsol PS3 terhubung melalui pengaturan DNS untuk masuk ke menu **Online** (**Friendly Match `1v1`**, **Quick Match**, **Online Division**, & **Online Competition**), dilengkapi sistem **Free Trial 12 Jam & Billing Langganan ID PSN**, kontrol daya **Nyala/Mati/Restart Server** dari browser, serta pembagian hak akses **Super Admin & Admin**.
 
@@ -211,7 +211,7 @@ php artisan serve --host=0.0.0.0 --port=8080
 * **Akun Awal (Seeder / Perintah Reset `php artisan pes:reset-admin`):**
   * **Super Admin:** `admin@g442.local` / kata sandi awal `password`
   * **Admin:** `operator@g442.local` / kata sandi awal `password`
-  * **DNS PS3 (Primary):** `103.127.133.14` • **Secondary:** `8.8.8.8` — atur via `PES_SERVER_LAN_IP` di `front-end/.env`
+  * **DNS PS3 (Primary & Secondary):** `103.127.133.14` — atur via `PES_SERVER_LAN_IP` di `front-end/.env`
 * **Menjalankan Suite Pengujian Front-End (36 Test Pest):**
   ```bash
   php vendor/bin/pest

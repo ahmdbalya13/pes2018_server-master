@@ -550,7 +550,7 @@ class PesServerDataService
             [
                 'code' => 'DNS / Gate Gagal Login',
                 'meaning' => 'DNS konsol PS3 belum mengarah ke IP server aktif atau koneksi internet PS3 terputus.',
-                'fix' => "Pastikan Primary DNS di PS3 diisi {$dnsIp}, Secondary DNS 8.8.8.8, lalu coba masuk kembali ke menu Online.",
+                'fix' => "Pastikan Primary DNS & Secondary DNS di PS3 diisi {$dnsIp}, lalu coba masuk kembali ke menu Online.",
             ],
             [
                 'code' => 'PORT_BIND_ERROR (53 / 80)',
@@ -594,7 +594,7 @@ class PesServerDataService
             'game_title' => 'Pro Evolution Soccer 2018 (PS3)',
             'game_edition' => 'BLUS31612 • Patch 1.05.02',
             'lan_ip' => $lanIp,
-            'secondary_dns' => '8.8.8.8',
+            'secondary_dns' => $lanIp,
             'dashboard_port' => $dashboardPort,
             'gate_port' => (int) ($payload['gate_tcp_port'] ?? 12000),
             'uptime_label' => $uptimeLabel,
@@ -997,7 +997,7 @@ class PesServerDataService
                 'game_title' => 'Pro Evolution Soccer 2018 (PS3)',
                 'game_edition' => 'BLUS31612 • Patch 1.05.02',
                 'lan_ip' => $lanIp,
-                'secondary_dns' => '8.8.8.8',
+                'secondary_dns' => $lanIp,
                 'dashboard_port' => $dashboardPort,
                 'gate_port' => 12000,
                 'uptime_label' => $isOnline ? '4 jam 18 menit' : 'Tidak aktif',

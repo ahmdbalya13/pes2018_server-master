@@ -573,14 +573,14 @@ def make_handler(state: PES2018ServerState):
                     self._send_json({'result': 'NOERR', 'url_num': 0, 'ulist': []}, status=200)
                 elif '/eula/' in low_path:
                     self._send_text(
-                        "G442 Playstation Local LAN Server Terms of Use.\r\n",
+                        "PES PS3 INDONESIA Local LAN Server Terms of Use.\r\n",
                         status=200,
                     )
                 else:
                     sub_cfg = state.subscriptions.get_settings()
                     extra_notice = f"\r\n{sub_cfg['admin_contact']}\r\n" if sub_cfg.get('billing_enabled') else ""
                     self._send_text(
-                        f"G442 Playstation - Server Lokal PES 2018 (PS3) siap digunakan.{extra_notice}\r\n",
+                        f"PES PS3 INDONESIA - Server Lokal PES 2018 (PS3) siap digunakan.{extra_notice}\r\n",
                         status=200,
                     )
                 return

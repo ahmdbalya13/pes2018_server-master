@@ -61,7 +61,7 @@ Menyuplai seluruh kebutuhan halaman utama `/dashboard`:
   "game": "Pro Evolution Soccer 2018",
   "version": "2018",
   "platform": "PS3",
-  "rental_name": "G442 Playstation",
+  "rental_name": "PES PS3 INDONESIA",
   "lan_ip": "103.127.133.14",
   "gate_tcp_port": 12000,
   "http_port": 80,

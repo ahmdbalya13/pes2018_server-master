@@ -168,7 +168,7 @@ class TestPES2018Server(unittest.TestCase):
             # Test Konami PS3 info_us.txt endpoint
             code, info_text = call_handler('GET', '/VT088-U1/info/info_us.txt')
             self.assertEqual(code, 200)
-            self.assertIn('G442 Playstation', info_text)
+            self.assertIn('PES PS3 INDONESIA', info_text)
 
     def test_analyzer_report_generation(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

@@ -132,7 +132,7 @@ class DashboardTest extends TestCase
         Http::fake([
             'http://127.0.0.1:5739/api/admin/overview' => Http::response([
                 'status' => 'online',
-                'rental_name' => 'G442 Playstation',
+                'rental_name' => 'PES PS3 INDONESIA',
                 'lan_ip' => '192.168.1.10',
                 'gate_tcp_port' => 12000,
                 'uptime_seconds' => 7200,
@@ -407,7 +407,10 @@ class DashboardTest extends TestCase
 
         $this->get(route('public.guide'))
             ->assertOk()
-            ->assertSee('11 Langkah Pengaturan di Menu PS3');
+            ->assertSee('11 Langkah Pengaturan di Menu PS3')
+            ->assertSee('P3S18_Online_Part_01.pkg')
+            ->assertSee('P3S18_Online_Part_02.pkg')
+            ->assertSee('P3S18_Online_Part_03.pkg');
 
         $this->get(route('public.billing'))
             ->assertOk()
@@ -444,7 +447,7 @@ class DashboardTest extends TestCase
         Http::fake([
             'http://127.0.0.1:5739/api/admin/overview' => Http::response([
                 'status' => 'online',
-                'rental_name' => 'G442 Playstation',
+                'rental_name' => 'PES PS3 INDONESIA',
                 'lan_ip' => '192.168.1.185',
                 'gate_tcp_port' => 12000,
                 'uptime_seconds' => 25,

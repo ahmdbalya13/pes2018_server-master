@@ -17,7 +17,7 @@ class Match:
 
 class MatchManager:
     """
-    Match Manager for PES 2018 (PS3) - G442 Playstation.
+    Match Manager for PES 2018 (PS3) - PES PS3 INDONESIA.
     Primary target: Friendly Match (1v1 PvP custom antar-PS3).
     """
 

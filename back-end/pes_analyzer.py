@@ -149,7 +149,7 @@ class PES2018Stage1Analyzer:
                         sni_seen.add(rec['sni'])
 
         lines = [
-            "=== PES 2018 (PS3) Stage 1 Research Report - G442 Playstation ===",
+            "=== PES 2018 (PS3) Stage 1 Research Report - PES PS3 INDONESIA ===",
             f"Generated: {datetime.now().isoformat()}",
             "",
             "1. Discovered Domains (from DNS Logger):",

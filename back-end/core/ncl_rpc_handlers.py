@@ -177,7 +177,7 @@ class PES2018NCLDispatcher:
         self.subscriptions = subscriptions or SubscriptionStore(db_path=self.profiles.db_path)
         self.lock = threading.Lock()
 
-        # Pre-seed Friendly Match lobbies for G442 Playstation if none exist yet
+        # Pre-seed Friendly Match lobbies for PES PS3 INDONESIA if none exist yet
         if not self.lobbies.active_lobbies:
             self.lobbies.create_lobby('1', 'G442 Friendly 01', mode='friendly', max_players=100)
             self.lobbies.create_lobby('2', 'G442 Friendly 02', mode='friendly', max_players=100)
@@ -727,10 +727,10 @@ class PES2018NCLDispatcher:
                 'msgid': 'CMD_GET_INFOBODY',
                 'rqid': rqid,
                 'result': 'NOERR',
-                'announce_info': 'G442 Playstation - Local LAN Online Server Active.',
+                'announce_info': 'PES PS3 INDONESIA - Local LAN Online Server Active.',
                 'announce_basic_info': {
                     'announce_type': 'INFO',
-                    'title': 'G442 Playstation',
+                    'title': 'PES PS3 INDONESIA',
                     'announce_id': 1,
                     'date': now,
                 },
@@ -1354,7 +1354,7 @@ class PES2018NCLDispatcher:
                 'rqid': rqid,
                 'result': 'NOERR',
                 'has_info': 'NO',
-                'title': 'G442 Playstation',
+                'title': 'PES PS3 INDONESIA',
                 'sentence_intro': 'Server Lokal Friendly Match 1v1',
                 'sentence_info': 'Pilih atau buat Match Room untuk bermain antar-PS3.',
             }

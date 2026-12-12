@@ -120,7 +120,7 @@
 
                 <div class="flex items-center justify-between text-xs">
                     <span class="font-medium text-zinc-600 dark:text-zinc-300">Secondary DNS</span>
-                    <span class="font-mono font-bold text-zinc-900 dark:text-white">{{ $server['secondary_dns'] ?? '8.8.8.8' }}</span>
+                    <span class="font-mono font-bold text-zinc-900 dark:text-white">{{ $server['secondary_dns'] ?? $server['lan_ip'] }}</span>
                 </div>
             </div>
         </section>

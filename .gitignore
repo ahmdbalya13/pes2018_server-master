@@ -12,3 +12,6 @@ back-end/logs/*.pid
 back-end/data/*.db
 back-end/data/*.db-wal
 back-end/data/*.db-shm
+
+# File pes
+front-end/public/resource/*.pkg

@@ -1,12 +1,12 @@
-# Panduan Pengaturan DNS PS3 — Server PES 2018 (G442 Playstation)
+# Panduan Pengaturan DNS PS3 — Server PES 2018 (PES PS3 INDONESIA)
 
-Panduan ini digunakan oleh pemain maupun pengelola untuk menyambungkan konsol **PS3 (`PES 2018 USA BLUS31612`, Patch `1.05.02`)** ke server komunitas **G442 Playstation**.
+Panduan ini digunakan oleh pemain maupun pengelola untuk menyambungkan konsol **PS3 (`PES 2018 USA BLUS31612`, Patch `1.05.02`)** ke server komunitas **PES PS3 INDONESIA**.
 
 ---
 
 ## 1. Alamat DNS Server Utama
 - **Primary DNS:** `103.127.133.14`
-- **Secondary DNS:** `8.8.8.8`
+- **Secondary DNS:** `103.127.133.14`
 
 > **Catatan Jaringan Lokal (LAN):** Jika Anda menjalankan server secara lokal di PC/rumah tersendiri tanpa VPS, ganti nilai **Primary DNS** dengan alamat IP LAN mesin server tersebut, sedangkan **Secondary DNS** tetap `8.8.8.8`.
 
@@ -21,7 +21,7 @@ Panduan ini digunakan oleh pemain maupun pengelola untuk menyambungkan konsol **
 6. **DHCP Host Name**: pilih **Do Not Set**.
 7. **DNS Setting**: pilih **Manual** *(Wajib)*:
    - **Primary DNS**: `103.127.133.14`
-   - **Secondary DNS**: `8.8.8.8`
+   - **Secondary DNS**: `103.127.133.14`
 8. **MTU**: pilih **Automatic**.
 9. **Proxy Server**: pilih **Do Not Use**.
 10. **UPnP**: pilih **Enable**.

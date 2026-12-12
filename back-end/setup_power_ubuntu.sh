@@ -82,7 +82,7 @@ fi
 echo "[2/6] Membuat systemd unit ${SERVICE_FILE}..."
 cat > "${SERVICE_FILE}" <<EOF
 [Unit]
-Description=PES 2018 (PS3) Local & Community Server - G442 Playstation
+Description=PES 2018 (PS3) Local & Community Server - PES PS3 INDONESIA
 After=network-online.target
 Wants=network-online.target
 

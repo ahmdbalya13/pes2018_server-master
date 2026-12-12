@@ -1,6 +1,6 @@
 # Rangkuman Konteks Teknis R&D — Penyelesaian Enkripsi Blowfish Port 12000 (PES 2018 PS3)
 
-Dokumen ini merangkum seluruh temuan terverifikasi dari riset dan pengembangan server lokal **PES 2018 (PlayStation 3)** di **G442 Playstation**, khusus sebagai konteks teknis lengkap untuk menyelesaikan hambatan enkripsi pada **Gate TCP Port `12000`**.
+Dokumen ini merangkum seluruh temuan terverifikasi dari riset dan pengembangan server lokal **PES 2018 (PlayStation 3)** di **PES PS3 INDONESIA**, khusus sebagai konteks teknis lengkap untuk menyelesaikan hambatan enkripsi pada **Gate TCP Port `12000`**.
 
 ---
 

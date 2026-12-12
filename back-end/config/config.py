@@ -52,7 +52,7 @@ def select_advertise_ip(client_ip: str, public_ip: str = None, local_ip: str = N
     return loc
 
 
-# Proposal: PES 2018 (PS3) Local Rental Server - G442 Playstation
+# Proposal: PES 2018 (PS3) Local Rental Server - PES PS3 INDONESIA
 GAME_CONFIG = {
     'title': 'Pro Evolution Soccer 2018',
     'version': '2018',

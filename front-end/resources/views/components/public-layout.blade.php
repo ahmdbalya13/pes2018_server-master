@@ -7,15 +7,20 @@
     <head>
         @include('partials.head', ['title' => $title])
     </head>
-    <body class="flex min-h-screen flex-col justify-between bg-zinc-50 text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100">
+    <body
+        class="flex min-h-screen flex-col justify-between bg-zinc-50 bg-cover bg-center bg-fixed text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100"
+        style="background-image: linear-gradient(rgba(9, 9, 11, 0.78), rgba(9, 9, 11, 0.84)), url('{{ asset('images/' . rawurlencode('background web.PNG')) }}');"
+    >
         <!-- Public Top Navigation -->
         <header class="border-b border-zinc-200/80 bg-white/90 backdrop-blur-xs dark:border-zinc-800/80 dark:bg-zinc-900/90">
             <div class="mx-auto flex w-full max-w-5xl flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
                 <div class="flex items-center justify-between gap-3">
                     <a href="{{ route('home') }}" wire:navigate class="flex items-center gap-2.5">
-                        <div class="flex size-9 items-center justify-center rounded-xl bg-blue-600 text-white shadow-xs dark:bg-blue-500">
-                            <x-app-logo-icon class="size-5" />
-                        </div>
+                        <img
+                            src="{{ asset('images/' . rawurlencode('logo web.PNG')) }}"
+                            alt="{{ config('services.pes_server.rental_name', 'PES PS3 INDONESIA') }}"
+                            class="size-9 rounded-xl object-cover shadow-xs"
+                        />
                         <div class="text-base font-bold tracking-tight text-zinc-900 dark:text-white">
                             {{ config('services.pes_server.rental_name', 'PES PS3 INDONESIA') }}
                         </div>

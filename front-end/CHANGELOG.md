@@ -1,6 +1,6 @@
 # Changelog Front-End (Operator Web Dashboard)
 
-Seluruh perubahan penting pada antarmuka web monitoring **G442 Playstation — PES 2018 Server** (`front-end/`) dicatat pada dokumen ini.
+Seluruh perubahan penting pada antarmuka web monitoring **PES PS3 INDONESIA — PES 2018 Server** (`front-end/`) dicatat pada dokumen ini.
 
 ---
 
@@ -64,7 +64,7 @@ Rilis penuh pertama dashboard monitoring & operasional berbasis **Laravel 13 + L
 
 ### Added
 - **Tahap 1 — Fondasi, Branding, & Kerangka Navigasi:**
-  - Kustomisasi identitas **G442 Playstation** dengan ikon game controller SVG (`components/app-logo-icon.blade.php` & `app-logo.blade.php`).
+  - Kustomisasi identitas **PES PS3 INDONESIA** dengan ikon game controller SVG (`components/app-logo-icon.blade.php` & `app-logo.blade.php`).
   - Konfigurasi standar berjalan di **Port `8080`** (`composer.json` & `.env.example`) agar tidak bentrok dengan Port `80` layanan login Konami NTL PS3.
   - Penataan ulang `layouts/app/sidebar.blade.php` menjadi 5 menu operasional berbahasa Indonesia lengkap dengan kartu pengingat **Primary DNS PS3** dan perpindahan halaman instan `wire:navigate`.
   - Halaman portal depan (`welcome.blade.php`), halaman login operator berbahasa Indonesia (`pages/auth/login.blade.php`), dan seeder akun default `operator@g442.local` (`DatabaseSeeder.php`).
