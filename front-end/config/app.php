@@ -13,7 +13,7 @@ return [
     |
     */
 
-    'name' => env('APP_NAME', 'G442 Playstation'),
+    'name' => env('APP_NAME', 'PES PS3 INDONESIA'),
 
     /*
     |--------------------------------------------------------------------------

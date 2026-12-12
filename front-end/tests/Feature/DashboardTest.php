@@ -398,8 +398,10 @@ class DashboardTest extends TestCase
     {
         $this->get(route('home'))
             ->assertOk()
+            ->assertSee('PES PS3 INDONESIA')
             ->assertSee('Server Menyala Normal')
             ->assertSee('Pemain Online Saat Ini')
+            ->assertDontSee('Login Admin')
             ->assertDontSee('Matikan Server')
             ->assertDontSee('192.168.1.31');
 

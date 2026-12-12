@@ -17,7 +17,7 @@
                             <x-app-logo-icon class="size-5" />
                         </div>
                         <div class="text-base font-bold tracking-tight text-zinc-900 dark:text-white">
-                            {{ config('services.pes_server.rental_name', 'G442 Playstation') }}
+                            {{ config('services.pes_server.rental_name', 'PES PS3 INDONESIA') }}
                         </div>
                     </a>
 
@@ -94,10 +94,6 @@
                                 <flux:button size="sm" variant="primary" :href="route('dashboard')" icon="server-stack" wire:navigate>
                                     Dashboard
                                 </flux:button>
-                            @else
-                                <flux:button size="sm" variant="subtle" :href="route('login')" icon="arrow-right-end-on-rectangle" wire:navigate>
-                                    Login Admin
-                                </flux:button>
                             @endauth
                         @endif
                     </div>
@@ -143,7 +139,7 @@
 
         <!-- Footer -->
         <footer class="border-t border-zinc-200/70 bg-white/60 py-4 text-center text-xs text-zinc-500 dark:border-zinc-800/70 dark:bg-zinc-900/40 dark:text-zinc-500">
-            {{ config('services.pes_server.rental_name', 'G442 Playstation') }} • PES 2018 PS3 (BLUS31612 Patch 1.05.02)
+            {{ config('services.pes_server.rental_name', 'PES PS3 INDONESIA') }} • PES 2018 PS3 (BLUS31612 Patch 1.05.02)
         </footer>
 
         @fluxScripts
