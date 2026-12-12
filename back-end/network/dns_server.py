@@ -79,7 +79,7 @@ def build_dns_empty_response(tx_id: int, req_flags: int, question_bytes: bytes, 
 
 
 class LocalDNS:
-    def __init__(self, target_ip=None, upstream_dns=None, domains=None, research_mode=True, public_ip=None, local_ip=None):
+    def __init__(self, target_ip=None, upstream_dns=None, domains=None, research_mode=True, public_ip=None, local_ip=None, log_dir='logs'):
         self.explicit_target_ip = (target_ip or '').strip() or None
         self.local_ip = (local_ip or DNS_CONFIG.get('local_ip') or '').strip() or get_local_lan_ip()
         self.public_ip = (public_ip or DNS_CONFIG.get('public_ip') or DNS_CONFIG.get('target_ip') or '').strip() or None
@@ -97,16 +97,19 @@ class LocalDNS:
         self.lock = threading.Lock()
         self.discovered_domains = set()
 
-        os.makedirs('logs', exist_ok=True)
-        log_filename = f"logs/dns_tracker_{datetime.now().strftime('%Y-%m-%d')}.log"
-        self.discovery_file = os.path.join('logs', 'dns_discovery.jsonl')
+        os.makedirs(log_dir, exist_ok=True)
+        log_filename = os.path.join(log_dir, f"dns_tracker_{datetime.now().strftime('%Y-%m-%d')}.log")
+        self.discovery_file = os.path.join(log_dir, 'dns_discovery.jsonl')
 
         self.logger = logging.getLogger('PES2018_DNS')
         self.logger.setLevel(logging.DEBUG)
         if not self.logger.handlers:
-            fh = logging.FileHandler(log_filename, encoding='utf-8')
-            fh.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
-            self.logger.addHandler(fh)
+            try:
+                fh = logging.FileHandler(log_filename, encoding='utf-8')
+                fh.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+                self.logger.addHandler(fh)
+            except OSError:
+                self.logger.addHandler(logging.NullHandler())
 
     def resolve_ip_for_client(self, client_ip: str) -> str:
         """Return explicit target_ip if pinned directly, otherwise split-horizon between public VPS IP and local LAN IP."""

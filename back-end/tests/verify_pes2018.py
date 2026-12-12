@@ -33,13 +33,15 @@ class TestPES2018Server(unittest.TestCase):
         self.assertTrue(GAME_CONFIG['modes_enabled']['friendly_match'])
 
     def test_dns_intercepts_pes2018_domains(self):
-        dns = LocalDNS(target_ip='192.168.1.50', research_mode=False)
-        for domain in ('pes18-ps3.konamionline.com', 'ntleu.service.konami.net', 'pes18-ps3-gate.cs.konami.net'):
-            query = build_dns_query(domain, qtype=1)
-            resp = dns.handle_packet(query, '192.168.1.101')
-            self.assertGreater(len(resp), len(query))
-            # Last 4 bytes of A-record response are the IPv4 address
-            self.assertEqual(socket.inet_ntoa(resp[-4:]), '192.168.1.50')
+        import tempfile
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            dns = LocalDNS(target_ip='192.168.1.50', research_mode=False, log_dir=td)
+            for domain in ('pes18-ps3.konamionline.com', 'ntleu.service.konami.net', 'pes18-ps3-gate.cs.konami.net'):
+                query = build_dns_query(domain, qtype=1)
+                resp = dns.handle_packet(query, '192.168.1.101')
+                self.assertGreater(len(resp), len(query))
+                # Last 4 bytes of A-record response are the IPv4 address
+                self.assertEqual(socket.inet_ntoa(resp[-4:]), '192.168.1.50')
 
     def test_packet_decoder_tls_and_stun(self):
         dec = PESPacketDecoder()
@@ -75,7 +77,7 @@ class TestPES2018Server(unittest.TestCase):
         self.assertTrue(mm.start_match(mid))
 
     def test_sqlite_profile_store(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             db_path = os.path.join(tmp, 'rental.db')
             store = PlayerProfileStore(db_path=db_path)
             saved = store.upsert_profile('andi_g442', preferred_team='Real Madrid', formation='4-3-3', lineup={'GK': 'Navas'})
@@ -88,7 +90,7 @@ class TestPES2018Server(unittest.TestCase):
         from core.server import PES2018ServerState, make_handler
         import io
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             db_path = os.path.join(tmp, 'http_test.db')
             state = PES2018ServerState(db_path=db_path, log_dir=tmp)
             handler_cls = make_handler(state)
@@ -169,7 +171,7 @@ class TestPES2018Server(unittest.TestCase):
             self.assertIn('G442 Playstation', info_text)
 
     def test_analyzer_report_generation(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             analyzer = PES2018Stage1Analyzer(log_dir=tmp)
             out = os.path.join(tmp, 'report.txt')
             report = analyzer.generate_report(output_file=out)
@@ -294,7 +296,7 @@ class TestPES2018Server(unittest.TestCase):
             ),
         ]
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             from core.server import PES2018ServerState
 
             state = PES2018ServerState(db_path=os.path.join(tmp, 'test.db'), log_dir=tmp)
@@ -527,7 +529,7 @@ class TestPES2018Server(unittest.TestCase):
         import tempfile
         from core.error_tracker import ErrorTracker
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tracker = ErrorTracker(log_dir=tmp)
             tracker.log_session_start('unit-test')
             tracker.inspect_incoming_rpc('192.168.1.48', {'msgid': 'CMD_SEND_HEARTBEAT', 'rqid': 1}, 104)
@@ -630,7 +632,7 @@ class TestPES2018Server(unittest.TestCase):
             finally:
                 conn.close()
 
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
             db_file = os.path.join(tmpdir, 'pes_test.db')
             srv, state = create_server(host='127.0.0.1', port=0, db_path=db_file, log_dir=tmpdir)
             port = srv.server_port
@@ -685,7 +687,7 @@ class TestPES2018Server(unittest.TestCase):
 
         from core.server import PES2018ServerState
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             state = PES2018ServerState(db_path=os.path.join(tmp, 'qm_test.db'), log_dir=tmp)
             gate = PES2018GateServer(port=0, log_dir=tmp, state=state)
             # Login 2 PS3 consoles
@@ -816,7 +818,7 @@ class TestPES2018Server(unittest.TestCase):
             finally:
                 conn.close()
 
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
             db_file = os.path.join(tmpdir, 'pes_sub_test.db')
             srv, state = create_server(host='127.0.0.1', port=0, db_path=db_file, log_dir=tmpdir)
             port = srv.server_port
@@ -899,7 +901,7 @@ class TestPES2018Server(unittest.TestCase):
         from core.gate_server import PES2018GateServer
         from core.server import PES2018ServerState
 
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             state = PES2018ServerState(db_path=os.path.join(td, 'div_test.db'), log_dir=td)
             gate = PES2018GateServer(port=0, log_dir=td, state=state)
             gate.dispatcher.handle_rpc(
@@ -963,7 +965,7 @@ class TestPES2018Server(unittest.TestCase):
         from config.config import SERVER_CONFIG
         from core.server import create_server
 
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             stop_event = threading.Event()
             srv, state = create_server(
                 host='127.0.0.1',
@@ -1035,12 +1037,13 @@ class TestPES2018Server(unittest.TestCase):
         from core.server import PES2018ServerState
         from network.dns_server import LocalDNS, SimpleDNSServer
 
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             # 1. Split-horizon DNS: external players get VPS public IP, same-LAN players get local LAN IP
             dns = LocalDNS(
                 public_ip='203.175.10.20',
                 local_ip='192.168.1.10',
                 research_mode=False,
+                log_dir=td,
             )
             q_gate = build_dns_query('pes18-ps3us-gate.cs.konami.net', qtype=1)
             resp_ext = dns.handle_packet(q_gate, '114.122.45.67')
@@ -1111,7 +1114,7 @@ class TestPES2018Server(unittest.TestCase):
         from core.ncl_rpc_handlers import PES2018NCLDispatcher
         from core.server import PES2018ServerState
 
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
             state = PES2018ServerState(
                 db_path=os.path.join(tmpdir, 'pes.db'),
                 log_dir=tmpdir,
@@ -1196,7 +1199,7 @@ class TestPES2018Server(unittest.TestCase):
         from core.ncl_rpc_handlers import PES2018NCLDispatcher
         from core.server import PES2018ServerState
 
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
             state = PES2018ServerState(
                 db_path=os.path.join(tmpdir, 'pes_iso.db'),
                 log_dir=tmpdir,
@@ -1289,7 +1292,7 @@ class TestPES2018Server(unittest.TestCase):
         from core.ncl_rpc_handlers import PES2018NCLDispatcher
         from core.server import PES2018ServerState
 
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
             state = PES2018ServerState(
                 db_path=os.path.join(tmpdir, 'pes_rematch.db'),
                 log_dir=tmpdir,
@@ -1351,7 +1354,7 @@ class TestPES2018Server(unittest.TestCase):
         from core.ncl_rpc_handlers import PES2018NCLDispatcher
         from core.server import PES2018ServerState
 
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
             state = PES2018ServerState(
                 db_path=os.path.join(tmpdir, 'pes_shared_ip.db'),
                 log_dir=tmpdir,
