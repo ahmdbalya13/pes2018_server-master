@@ -766,7 +766,7 @@ class PES2018NCLDispatcher:
 
         with self.lock:
             pid = self.session_to_pid.get(session_key)
-            if pid is not None and psn_key:
+            if pid is not None and psn_key and client_port is None:
                 if psn_key in self.pid_by_psn and self.pid_by_psn[psn_key] != pid:
                     existing_pid = self.pid_by_psn[psn_key]
                     existing_info = self.pid_info.get(existing_pid, {})
@@ -774,13 +774,13 @@ class PES2018NCLDispatcher:
                     if ':' not in existing_sk or existing_sk not in self.session_to_pid:
                         pid = existing_pid
                         self.session_to_pid[session_key] = pid
-                elif client_port is None and psn_key not in self.pid_by_psn:
+                elif psn_key not in self.pid_by_psn:
                     cur_name = str(self.pid_info.get(pid, {}).get('name') or '').strip().lower()
                     if cur_name and self.subscriptions.is_real_psn_id(cur_name) and cur_name != psn_key:
                         pid = None
 
             if pid is None:
-                if psn_key and psn_key in self.pid_by_psn:
+                if psn_key and psn_key in self.pid_by_psn and client_port is None:
                     pid = self.pid_by_psn[psn_key]
                 elif client_port is None:
                     if not psn_key and client_ip in self.ip_to_pid:
@@ -788,20 +788,23 @@ class PES2018NCLDispatcher:
                     else:
                         pid = self._allocate_pid_unlocked(client_ip)
                 else:
-                    # Claim an unclaimed pid OR take over a pre-menu (http/gate/account) pid on the same IP
-                    # so overlapping GATE -> ACCOUNT -> MENU sockets never spawn duplicate pids.
-                    # Only consoles already active in 'menu' stage block reuse, so a 2nd PS3 gets its own pid.
-                    unclaimed = next(
-                        (
-                            cand_pid for cand_pid, cand in self.pid_info.items()
-                            if cand.get('ip') == client_ip
-                            and (
-                                str(cand.get('session_key') or '') not in self.session_to_pid
-                                or cand.get('stage', 'http') in ('http', 'gate', 'account')
-                            )
-                        ),
-                        None,
-                    )
+                    # Prefer an active in-progress login (http/gate/account) on this IP (newest first)
+                    # so ACCOUNT CMD_LOGIN and MENU CMD_LOGIN + CMD_SET_CURRENTPLAYER always share the exact same pid.
+                    in_progress = [
+                        cand_pid for cand_pid, cand in self.pid_info.items()
+                        if cand.get('ip') == client_ip and cand.get('stage', 'http') in ('http', 'gate', 'account')
+                    ]
+                    if in_progress:
+                        unclaimed = in_progress[-1]
+                    else:
+                        unclaimed = next(
+                            (
+                                cand_pid for cand_pid, cand in self.pid_info.items()
+                                if cand.get('ip') == client_ip
+                                and str(cand.get('session_key') or '') not in self.session_to_pid
+                            ),
+                            None,
+                        )
                     pid = unclaimed if unclaimed is not None else self._allocate_pid_unlocked(client_ip)
                     if unclaimed is not None:
                         old_sk = str(self.pid_info[pid].get('session_key') or '')

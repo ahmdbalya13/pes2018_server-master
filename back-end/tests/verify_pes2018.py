@@ -1419,12 +1419,23 @@ class TestPES2018Server(unittest.TestCase):
             acct_sock = _FakeSock()
             menu_sock = _FakeSock()
             gate._register_active_client('182.8.100.81:40001', acct_sock, threading.Lock())
-            p_acct = disp.handle_rpc(
-                {'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'linggar_gaming'},
+            login_acct = disp.handle_rpc(
+                {'msgid': 'CMD_LOGIN', 'rqid': 1, 'svrtype': 'ACCOUNT', 'username': '2af8'},
                 client_ip='182.8.100.81',
                 client_port=40001,
             )
             gate._register_active_client('182.8.100.81:40002', menu_sock, threading.Lock())
+            login_menu = disp.handle_rpc(
+                {'msgid': 'CMD_LOGIN', 'rqid': 2, 'svrtype': 'MENU', 'username': '2af8'},
+                client_ip='182.8.100.81',
+                client_port=40002,
+            )
+            p_acct = disp.handle_rpc(
+                {'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 3, 'name': 'linggar_gaming'},
+                client_ip='182.8.100.81',
+                client_port=40002,
+            )
+            self.assertEqual(login_acct['account_id'], login_menu['account_id'])
             disp.handle_rpc(
                 {
                     'msgid': 'CMD_SEND_IPANDPORT_NTL',
