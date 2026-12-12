@@ -188,7 +188,7 @@ class PES2018ServerState:
                     if ':' in sess_key:
                         if sess_key not in active_sessions:
                             continue
-                    elif ip not in active_ips:
+                    elif active_sessions or ip not in active_ips:
                         continue
 
                 if room_id > 0:

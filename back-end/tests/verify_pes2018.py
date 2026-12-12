@@ -1393,7 +1393,9 @@ class TestPES2018Server(unittest.TestCase):
             gate._register_active_client(f'{shared_ip}:51002', sock2, threading.Lock())
 
             disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'g442_gaming'}, client_ip=shared_ip, client_port=51001)
+            disp.handle_rpc({'msgid': 'CMD_GET_SERVER_ENV', 'rqid': 2}, client_ip=shared_ip, client_port=51001)
             disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'gaming442_'}, client_ip=shared_ip, client_port=51002)
+            disp.handle_rpc({'msgid': 'CMD_GET_SERVER_ENV', 'rqid': 2}, client_ip=shared_ip, client_port=51002)
 
             consoles_payload = state.build_admin_consoles_payload()
             names = sorted(c['name'] for c in consoles_payload['consoles'])
@@ -1410,7 +1412,7 @@ class TestPES2018Server(unittest.TestCase):
             after_kick = [c['name'] for c in state.build_admin_consoles_payload()['consoles']]
             self.assertEqual(after_kick, ['gaming442_'])
 
-            # Single PS3 GATE/ACCOUNT -> MENU port transition must preserve the same pid and PSN name (prevents VZLN128)
+            # Overlapping GATE/ACCOUNT -> MENU handoff (MENU opens BEFORE ACCOUNT closes) must keep same pid (no duplicate console, no VZLN128)
             acct_sock = _FakeSock()
             menu_sock = _FakeSock()
             gate._register_active_client('182.8.100.81:40001', acct_sock, threading.Lock())
@@ -1419,7 +1421,6 @@ class TestPES2018Server(unittest.TestCase):
                 client_ip='182.8.100.81',
                 client_port=40001,
             )
-            gate._unregister_active_client('182.8.100.81:40001', acct_sock)
             gate._register_active_client('182.8.100.81:40002', menu_sock, threading.Lock())
             disp.handle_rpc(
                 {
@@ -1431,6 +1432,7 @@ class TestPES2018Server(unittest.TestCase):
                 client_ip='182.8.100.81',
                 client_port=40002,
             )
+            gate._unregister_active_client('182.8.100.81:40001', acct_sock)
             rm_create = disp.handle_rpc(
                 {'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 57, 'name': 'Room Linggar', 'max_players': 2},
                 client_ip='182.8.100.81',

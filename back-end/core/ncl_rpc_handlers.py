@@ -788,17 +788,25 @@ class PES2018NCLDispatcher:
                     else:
                         pid = self._allocate_pid_unlocked(client_ip)
                 else:
-                    # Claim an unclaimed HTTP/ACCOUNT pid for this IP (if any), else allocate a new pid
-                    # so two PS3 consoles behind the same router/CGNAT get distinct pids.
+                    # Claim an unclaimed pid OR take over a pre-menu (http/gate/account) pid on the same IP
+                    # so overlapping GATE -> ACCOUNT -> MENU sockets never spawn duplicate pids.
+                    # Only consoles already active in 'menu' stage block reuse, so a 2nd PS3 gets its own pid.
                     unclaimed = next(
                         (
                             cand_pid for cand_pid, cand in self.pid_info.items()
                             if cand.get('ip') == client_ip
-                            and str(cand.get('session_key') or '') not in self.session_to_pid
+                            and (
+                                str(cand.get('session_key') or '') not in self.session_to_pid
+                                or cand.get('stage', 'http') in ('http', 'gate', 'account')
+                            )
                         ),
                         None,
                     )
                     pid = unclaimed if unclaimed is not None else self._allocate_pid_unlocked(client_ip)
+                    if unclaimed is not None:
+                        old_sk = str(self.pid_info[pid].get('session_key') or '')
+                        if old_sk and old_sk != session_key:
+                            self.session_to_pid.pop(old_sk, None)
 
                 self.session_to_pid[session_key] = pid
                 self.ip_to_pid[client_ip] = pid
@@ -826,6 +834,7 @@ class PES2018NCLDispatcher:
                 'name': prof.get('display_name') or default_name,
                 'ip': client_ip,
                 'session_key': session_key,
+                'stage': 'http',
                 'udp_port': 5730,
                 'host_addr': make_addr_dict(client_ip, 5730),
                 'reflexive_addr': make_addr_dict(client_ip, 5730),
@@ -892,6 +901,14 @@ class PES2018NCLDispatcher:
         if isinstance(rpc.get('name'), str) and rpc['name'].strip() and msgid in ('CMD_CREATE_PLAYER', 'CMD_SET_CURRENTPLAYER'):
             hint_name = rpc['name'].strip()
         player = self._get_or_assign_player(client_ip, hint_name=hint_name, client_port=client_port)
+        if client_port:
+            if msgid == 'CMD_GET_SVRLIST':
+                player['stage'] = 'gate'
+            elif msgid in ('CMD_LOGIN', 'CMD_CREATE_PLAYER', 'CMD_SET_CURRENTPLAYER', 'CMD_GET_URLLIST'):
+                if player.get('stage') != 'menu':
+                    player['stage'] = 'account'
+            elif msgid not in ('CMD_DISCONNECT',):
+                player['stage'] = 'menu'
 
         # Enforce 12-hour free trial / paid subscription & auto-kick on session and heartbeat commands
         enforced_cmds = (
