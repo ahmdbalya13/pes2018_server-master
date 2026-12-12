@@ -1421,6 +1421,16 @@ class TestPES2018Server(unittest.TestCase):
             )
             gate._unregister_active_client('182.8.100.81:40001', acct_sock)
             gate._register_active_client('182.8.100.81:40002', menu_sock, threading.Lock())
+            disp.handle_rpc(
+                {
+                    'msgid': 'CMD_SEND_IPANDPORT_NTL',
+                    'rqid': 50,
+                    'host_addr': {'addr': '192.168.1.44', 'port': 5730},
+                    'reflexive_addr': {'addr': '182.8.100.81', 'port': 51999},
+                },
+                client_ip='182.8.100.81',
+                client_port=40002,
+            )
             rm_create = disp.handle_rpc(
                 {'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 57, 'name': 'Room Linggar', 'max_players': 2},
                 client_ip='182.8.100.81',
@@ -1433,6 +1443,8 @@ class TestPES2018Server(unittest.TestCase):
             )
             self.assertEqual(p_acct['result'], 'NOERR')
             self.assertEqual(plist['list_data'][0]['name'], 'linggar_gaming')
+            self.assertEqual(plist['list_data'][0]['host_addr']['port'], 5730)
+            self.assertEqual(plist['list_data'][0]['reflexive_addr']['port'], 51999)
 
 
 

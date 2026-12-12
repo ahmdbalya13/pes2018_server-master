@@ -853,10 +853,12 @@ class PES2018NCLDispatcher:
                     'is_league': 'NO',
                 },
             })
+            old_ip = pinfo.get('ip')
             pinfo['ip'] = client_ip
             pinfo['session_key'] = session_key
-            pinfo['host_addr'] = make_addr_dict(client_ip, int(pinfo.get('udp_port') or 5730))
-            pinfo['reflexive_addr'] = make_addr_dict(client_ip, int(pinfo.get('udp_port') or 5730))
+            if old_ip != client_ip:
+                pinfo['host_addr'] = make_addr_dict(client_ip, int(pinfo.get('udp_port') or 5730))
+                pinfo['reflexive_addr'] = make_addr_dict(client_ip, int(pinfo.get('udp_port') or 5730))
             if clean_hint:
                 pinfo['name'] = clean_hint
             return pinfo
