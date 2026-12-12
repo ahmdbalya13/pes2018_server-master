@@ -184,12 +184,8 @@ class PES2018ServerState:
                 in_qm = pid in qm_pids
                 in_qm_pair = pid in qm_pairs
 
-                if enforce_socket_check:
-                    if ':' in sess_key:
-                        if sess_key not in active_sessions:
-                            continue
-                    elif active_sessions or ip not in active_ips:
-                        continue
+                if enforce_socket_check and ip not in active_ips:
+                    continue
 
                 if room_id > 0:
                     rm_obj = next((r for r in raw_rooms if int(r.get('room_id', 0)) == room_id), None)
@@ -367,32 +363,27 @@ class PES2018ServerState:
         }
 
     def kick_psn_or_ip(self, psn_id: str = '', fallback_ip: str = '') -> bool:
-        """Immediately disconnect an active PS3 matching psn_id (or fallback IP) from Gate TCP 12000."""
-        target_sessions = set()
+        """Immediately disconnect an active PS3 matching psn_id or fallback IP from Gate TCP 12000."""
+        target_ips = set()
+        if fallback_ip:
+            target_ips.add(str(fallback_ip).strip())
+
         clean_key = (psn_id or '').strip().lower()
         if clean_key and self.ncl_dispatcher is not None:
             with self.ncl_dispatcher.lock:
                 for info in self.ncl_dispatcher.pid_info.values():
-                    if str(info.get('name') or '').strip().lower() == clean_key:
-                        sk = str(info.get('session_key') or info.get('ip') or '').strip()
-                        if sk:
-                            target_sessions.add(sk)
-
-        if not target_sessions and fallback_ip:
-            target_sessions.add(str(fallback_ip).strip())
+                    if str(info.get('name') or '').strip().lower() == clean_key and info.get('ip'):
+                        target_ips.add(str(info['ip']))
 
         kicked = False
-        for target in target_sessions:
-            if not target:
+        for ip in target_ips:
+            if not ip:
                 continue
             if self.gate_server is not None:
-                if ':' in target and hasattr(self.gate_server, 'kick_session'):
-                    if self.gate_server.kick_session(target):
-                        kicked = True
-                elif self.gate_server.kick_ip(target.split(':', 1)[0]):
+                if self.gate_server.kick_ip(ip):
                     kicked = True
             elif self.ncl_dispatcher is not None:
-                self.ncl_dispatcher.evict_player_session(target)
+                self.ncl_dispatcher.evict_player_session(ip)
                 kicked = True
         return kicked
 
