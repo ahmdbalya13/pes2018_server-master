@@ -1678,6 +1678,10 @@ class PES2018NCLDispatcher:
             # Verified @ va=0x01546b50
             detected = self._detect_online_mode_bucket(rpc)
             with self.lock:
+                self._detach_player_from_room_unlocked(player)
+                for _lob in self.lobbies.active_lobbies.values():
+                    _lob.remove_player(str(player['pid']))
+                player['watching_roomlist'] = False
                 if detected is not None:
                     player['online_mode_bucket'] = detected
                 bucket = player.get('online_mode_bucket')
