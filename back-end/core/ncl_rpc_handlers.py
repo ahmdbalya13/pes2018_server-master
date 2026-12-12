@@ -438,6 +438,15 @@ class PES2018NCLDispatcher:
                 self._push_roomlist_watch_unlocked('UPDATE', upd_item, exclude_ips=(leaver_target,), room=rm)
         player['room_id'] = 0
 
+    def release_session_socket(self, session_key: str) -> None:
+        """Mark a closed TCP socket (e.g. GATE/ACCOUNT handoff to MENU) as unclaimed without erasing the player's pid."""
+        with self.lock:
+            pid = self.session_to_pid.pop(session_key, None)
+            if pid is not None:
+                pinfo = self.pid_info.get(pid)
+                if pinfo and pinfo.get('session_key') == session_key:
+                    pinfo['session_key'] = pinfo.get('ip', '')
+
     def evict_player_session(self, target_key: str) -> None:
         """Cleanly remove a kicked/expired PS3 session (ip:port or ip) from active rooms and Quick Match queues."""
         with self.lock:
@@ -779,12 +788,13 @@ class PES2018NCLDispatcher:
                     else:
                         pid = self._allocate_pid_unlocked(client_ip)
                 else:
-                    # Claim an unclaimed HTTP-created pid for this IP (if any), else allocate a new pid
+                    # Claim an unclaimed HTTP/ACCOUNT pid for this IP (if any), else allocate a new pid
                     # so two PS3 consoles behind the same router/CGNAT get distinct pids.
                     unclaimed = next(
                         (
                             cand_pid for cand_pid, cand in self.pid_info.items()
-                            if cand.get('ip') == client_ip and ':' not in str(cand.get('session_key') or client_ip)
+                            if cand.get('ip') == client_ip
+                            and str(cand.get('session_key') or '') not in self.session_to_pid
                         ),
                         None,
                     )

@@ -113,10 +113,14 @@ class PES2018GateServer:
             self.active_clients[session_key] = (client_sock, send_lock)
 
     def _unregister_active_client(self, session_key: str, client_sock: socket.socket):
+        removed = False
         with self.clients_lock:
             cur = self.active_clients.get(session_key)
             if cur is not None and cur[0] is client_sock:
                 del self.active_clients[session_key]
+                removed = True
+        if removed and self.dispatcher is not None and hasattr(self.dispatcher, 'release_session_socket'):
+            self.dispatcher.release_session_socket(session_key)
 
     def kick_session(self, session_key: str) -> bool:
         """Force-close a specific active TCP 12000 session (ip:port or ip) without affecting peers on the same IP."""

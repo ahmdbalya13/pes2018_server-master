@@ -4,3 +4,7 @@ Info: lan_ip=192.168.1.10 http=80 api=5739 gate=12000
 
 ==================== SERVER START 2026-12-11T08:41:32 ====================
 Info: advertise_ip=192.168.1.185 public_ip=None local_ip=192.168.1.185 http=80 api=5739 gate=12000
+
+==================== SERVER START 2026-12-12T09:17:42 ====================
+Info: advertise_ip=192.168.1.185 public_ip=None local_ip=192.168.1.185 http=80 api=5739 gate=12000
+==================== SERVER STOP 2026-12-12T09:17:48 =====================

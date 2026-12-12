@@ -57,7 +57,7 @@ GAME_CONFIG = {
     'title': 'Pro Evolution Soccer 2018',
     'version': '2018',
     'platform': 'PS3',
-    'rental_name': 'G442 Playstation',
+    'rental_name': 'PES PS3 INDONESIA',
     'supported_versions': ['2018'],
     # Phased rollout per Proposal Section 5
     'modes_enabled': {
