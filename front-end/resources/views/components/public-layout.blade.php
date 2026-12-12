@@ -18,11 +18,11 @@
                     <a href="{{ route('home') }}" wire:navigate class="flex items-center gap-2.5">
                         <img
                             src="{{ asset('images/' . rawurlencode('logo web.PNG')) }}"
-                            alt="{{ config('services.pes_server.rental_name', 'PES PS3 INDONESIA') }}"
+                            alt="PES REBORN SERVER INDONESIA"
                             class="size-9 rounded-xl object-cover shadow-xs"
                         />
                         <div class="text-base font-bold tracking-tight text-zinc-900 dark:text-white">
-                            {{ config('services.pes_server.rental_name', 'PES PS3 INDONESIA') }}
+                            PES REBORN SERVER INDONESIA
                         </div>
                     </a>
 
@@ -54,6 +54,18 @@
                             ])
                         >
                             Status Server
+                        </a>
+
+                        <a
+                            href="{{ route('public.news') }}"
+                            wire:navigate
+                            @class([
+                                'rounded-lg px-3 py-1.5 transition',
+                                'bg-blue-600 text-white shadow-2xs dark:bg-blue-500' => request()->routeIs('public.news'),
+                                'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white' => ! request()->routeIs('public.news'),
+                            ])
+                        >
+                            Berita
                         </a>
 
                         <a
@@ -112,10 +124,10 @@
         @if ($tickerItems->isNotEmpty())
             <div class="border-b border-blue-200/80 bg-blue-50/90 dark:border-blue-900/70 dark:bg-blue-950/60" role="region" aria-label="Berita Server">
                 <div class="mx-auto flex w-full max-w-5xl items-center gap-3 px-4 py-2 sm:px-6">
-                    <span class="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-blue-600 px-2.5 py-0.5 text-[11px] font-extrabold tracking-wider text-white uppercase dark:bg-blue-500">
+                    <a href="{{ route('public.news') }}" wire:navigate class="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-blue-600 px-2.5 py-0.5 text-[11px] font-extrabold tracking-wider text-white uppercase transition hover:bg-blue-500 dark:bg-blue-500">
                         <flux:icon.megaphone class="size-3.5" />
                         Berita
-                    </span>
+                    </a>
 
                     <div class="g442-marquee relative flex-1 overflow-hidden">
                         <div class="g442-marquee-track text-xs font-medium text-blue-950 dark:text-blue-100">
@@ -144,7 +156,7 @@
 
         <!-- Footer -->
         <footer class="border-t border-zinc-200/70 bg-white/60 py-4 text-center text-xs text-zinc-500 dark:border-zinc-800/70 dark:bg-zinc-900/40 dark:text-zinc-500">
-            {{ config('services.pes_server.rental_name', 'PES PS3 INDONESIA') }} • PES 2018 PS3 (BLUS31612 Patch 1.05.02)
+            PES REBORN SERVER INDONESIA • PES 2018 PS3 (BLUS31612 Patch 1.05.02)
         </footer>
 
         @fluxScripts

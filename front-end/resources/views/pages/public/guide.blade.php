@@ -98,51 +98,33 @@
             </ol>
         </section>
 
-        <!-- Download File PES 2018 PS3 (3 Part PKG) -->
+        <!-- Download File PES 2018 PS3 (Google Drive) -->
         <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs sm:p-6 dark:border-zinc-800 dark:bg-zinc-900">
-            <div class="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                    <h2 class="text-base font-bold text-zinc-900 dark:text-white">
-                        Download File PES 2018 PS3 (BLUS31612)
-                    </h2>
-                    <p class="mt-0.5 text-xs text-zinc-600 dark:text-zinc-300">
-                        Unduh ketiga part (.pkg) berikut jika Anda belum memiliki game PES 2018 PS3 versi server ini.
+                    <div class="flex items-center gap-2">
+                        <h2 class="text-base font-bold text-zinc-900 dark:text-white">
+                            Download File PES 2018 PS3 (BLUS31612)
+                        </h2>
+                        <span class="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                            Google Drive
+                        </span>
+                    </div>
+                    <p class="mt-1 text-xs text-zinc-600 dark:text-zinc-300">
+                        Unduh file game PES 2018 PS3 (.pkg) melalui Google Drive resmi jika Anda belum memiliki versi yang kompatibel dengan server ini.
                     </p>
                 </div>
-                <span class="w-fit rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-                    3 Part PKG
-                </span>
-            </div>
 
-            <div class="mt-4 grid gap-3 sm:grid-cols-3">
-                @foreach ([
-                    ['label' => 'Download Part 1', 'file' => 'P3S18_Online_Part_01.pkg'],
-                    ['label' => 'Download Part 2', 'file' => 'P3S18_Online_Part_02.pkg'],
-                    ['label' => 'Download Part 3', 'file' => 'P3S18_Online_Part_03.pkg'],
-                ] as $part)
-                    @php
-                        $partPath = public_path('resource/'.$part['file']);
-                        $sizeLabel = is_file($partPath)
-                            ? (filesize($partPath) >= 1073741824
-                                ? number_format(filesize($partPath) / 1073741824, 2).' GB'
-                                : (filesize($partPath) >= 1048576
-                                    ? number_format(filesize($partPath) / 1048576, 1).' MB'
-                                    : number_format(filesize($partPath)).' B'))
-                            : 'File PKG';
-                    @endphp
-                    <a
-                        href="{{ asset('resource/'.$part['file']) }}"
-                        download="{{ $part['file'] }}"
-                        data-test="download-{{ $loop->iteration }}"
-                        class="flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs transition hover:border-blue-400 hover:bg-blue-100/70 dark:border-blue-900/70 dark:bg-blue-950/35 dark:hover:border-blue-700"
-                    >
-                        <div>
-                            <div class="font-bold text-zinc-900 dark:text-white">{{ $part['label'] }}</div>
-                            <div class="mt-0.5 font-mono text-[11px] text-zinc-600 dark:text-zinc-300">{{ $part['file'] }} ({{ $sizeLabel }})</div>
-                        </div>
-                        <flux:icon.arrow-down-tray class="size-4 shrink-0 text-blue-600 dark:text-blue-400" />
-                    </a>
-                @endforeach
+                <a
+                    href="https://drive.google.com/drive/folders/1spXjDpRevSXuJ_uwj14ZPAeoX2FXeeY4?usp=sharing"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-test="download-gdrive"
+                    class="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400"
+                >
+                    <flux:icon.arrow-down-tray class="size-4 shrink-0" />
+                    <span>Buka Google Drive PES 2018</span>
+                </a>
             </div>
         </section>
     </div>

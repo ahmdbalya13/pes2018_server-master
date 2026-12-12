@@ -13,7 +13,7 @@ return [
     |
     */
 
-    'name' => env('APP_NAME', 'PES PS3 INDONESIA'),
+    'name' => env('APP_NAME', 'PES REBORN SERVER INDONESIA'),
 
     /*
     |--------------------------------------------------------------------------

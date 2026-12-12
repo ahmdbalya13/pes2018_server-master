@@ -398,19 +398,21 @@ class DashboardTest extends TestCase
     {
         $this->get(route('home'))
             ->assertOk()
-            ->assertSee('PES PS3 INDONESIA')
+            ->assertSee('PES REBORN SERVER INDONESIA')
             ->assertSee('Server Menyala Normal')
             ->assertSee('Pemain Online Saat Ini')
             ->assertDontSee('Login Admin')
             ->assertDontSee('Matikan Server')
             ->assertDontSee('192.168.1.31');
 
+        $this->get(route('public.news'))
+            ->assertOk()
+            ->assertSee('Portal Berita PES Reborn');
+
         $this->get(route('public.guide'))
             ->assertOk()
             ->assertSee('11 Langkah Pengaturan di Menu PS3')
-            ->assertSee('P3S18_Online_Part_01.pkg')
-            ->assertSee('P3S18_Online_Part_02.pkg')
-            ->assertSee('P3S18_Online_Part_03.pkg');
+            ->assertSee('https://drive.google.com/drive/folders/1spXjDpRevSXuJ_uwj14ZPAeoX2FXeeY4?usp=sharing');
 
         $this->get(route('public.billing'))
             ->assertOk()
@@ -509,24 +511,43 @@ class DashboardTest extends TestCase
 
     public function test_admin_can_manage_news_and_active_news_shows_as_public_ticker(): void
     {
+        Storage::fake('public');
+
         $admin = User::factory()->admin()->create();
         $this->actingAs($admin);
 
         $this->get(route('news'))->assertOk();
 
+        $newsImage = UploadedFile::fake()->image('turnamen.png', 640, 360);
+
         Livewire::test(NewsManager::class)
             ->set('formTag', 'EVENT')
+            ->set('formTitle', 'Turnamen Akhir Pekan PES Reborn')
             ->set('formContent', 'Turnamen Akhir Pekan G442 Dibuka Malam Ini!')
+            ->set('formDescription', 'Pendaftaran dibuka untuk seluruh pemain PES 2018 PS3 Indonesia.')
+            ->set('imageUpload', $newsImage)
             ->set('formIsActive', true)
             ->call('saveNews')
             ->assertHasNoErrors()
-            ->assertSee('Turnamen Akhir Pekan G442 Dibuka Malam Ini!');
-
-        $this->get(route('home'))
-            ->assertOk()
+            ->assertSee('Turnamen Akhir Pekan PES Reborn')
             ->assertSee('Turnamen Akhir Pekan G442 Dibuka Malam Ini!');
 
         $news = ServerNews::firstOrFail();
+        $this->assertNotNull($news->image_path);
+        Storage::disk('public')->assertExists($news->image_path);
+
+        $this->get(route('home'))
+            ->assertOk()
+            ->assertSee('Turnamen Akhir Pekan PES Reborn')
+            ->assertSee('Pendaftaran dibuka untuk seluruh pemain PES 2018 PS3 Indonesia.')
+            ->assertSee('Turnamen Akhir Pekan G442 Dibuka Malam Ini!');
+
+        $this->get(route('public.news'))
+            ->assertOk()
+            ->assertSee('Turnamen Akhir Pekan PES Reborn');
+
+        $this->get(route('news.image', ['news' => $news->id]))->assertOk();
+
         Livewire::test(NewsManager::class)
             ->call('toggleActive', $news->id)
             ->assertHasNoErrors();

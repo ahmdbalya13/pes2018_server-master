@@ -2,12 +2,21 @@
 
 use App\Http\Middleware\EnsureSuperAdmin;
 use App\Models\BillingConfig;
+use App\Models\ServerNews;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
 
 Route::view('/', 'welcome')->name('home');
+Route::view('berita', 'pages.public.news')->name('public.news');
 Route::view('panduan', 'pages.public.guide')->name('public.guide');
 Route::view('cek-billing', 'pages.public.billing')->name('public.billing');
+Route::get('berita/gambar/{news}', function (ServerNews $news) {
+    if (! $news->image_path || ! Storage::disk('public')->exists($news->image_path)) {
+        abort(404);
+    }
+
+    return Storage::disk('public')->response($news->image_path);
+})->name('news.image');
 Route::get('billing/qris-image', function () {
     $path = BillingConfig::current()->qris_image_path;
     if (! $path || ! Storage::disk('public')->exists($path)) {

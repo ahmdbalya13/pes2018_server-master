@@ -39,7 +39,7 @@ return [
         'data_mode' => env('PES_DASHBOARD_DATA_MODE', 'live'),
         'api_url' => rtrim((string) env('PES_SERVER_API_URL', 'http://127.0.0.1:5739'), '/'),
         'lan_ip' => env('PES_SERVER_LAN_IP', '103.127.133.14'),
-        'rental_name' => env('PES_RENTAL_NAME', 'PES PS3 INDONESIA'),
+        'rental_name' => env('PES_RENTAL_NAME', 'PES REBORN SERVER INDONESIA'),
         'dashboard_port' => (int) env('PES_DASHBOARD_PORT', 8080),
         'poll_seconds' => max(2, (int) env('PES_POLL_INTERVAL_SECONDS', 3)),
         'error_log_path' => env('PES_ERROR_LOG_PATH', base_path('../back-end/logs/error_tracker.log')),

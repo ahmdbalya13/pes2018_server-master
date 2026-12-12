@@ -130,29 +130,27 @@
             </section>
         </div>
 
-        <!-- Download File PES 2018 PS3 (3 Part PKG) -->
+        <!-- Download File PES 2018 PS3 (Google Drive) -->
         <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">
-            <h2 class="text-sm font-bold text-zinc-900 dark:text-white">
-                Download File PES 2018 PS3 (3 Part PKG)
-            </h2>
-            <div class="mt-3.5 grid gap-3 sm:grid-cols-3">
-                @foreach ([
-                    ['label' => 'Download Part 1', 'file' => 'P3S18_Online_Part_01.pkg'],
-                    ['label' => 'Download Part 2', 'file' => 'P3S18_Online_Part_02.pkg'],
-                    ['label' => 'Download Part 3', 'file' => 'P3S18_Online_Part_03.pkg'],
-                ] as $part)
-                    <a
-                        href="{{ asset('resource/'.$part['file']) }}"
-                        download="{{ $part['file'] }}"
-                        class="flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs transition hover:border-blue-400 hover:bg-blue-100/70 dark:border-blue-900/70 dark:bg-blue-950/35 dark:hover:border-blue-700"
-                    >
-                        <div>
-                            <div class="font-bold text-zinc-900 dark:text-white">{{ $part['label'] }}</div>
-                            <div class="mt-0.5 font-mono text-[11px] text-zinc-600 dark:text-zinc-300">{{ $part['file'] }}</div>
-                        </div>
-                        <flux:icon.arrow-down-tray class="size-4 shrink-0 text-blue-600 dark:text-blue-400" />
-                    </a>
-                @endforeach
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                    <h2 class="text-sm font-bold text-zinc-900 dark:text-white">
+                        Download File PES 2018 PS3 (Google Drive)
+                    </h2>
+                    <p class="mt-0.5 text-xs text-zinc-600 dark:text-zinc-300">
+                        Tautan folder Google Drive berisi file instalasi PES 2018 PS3 (.pkg) untuk konsol pemain.
+                    </p>
+                </div>
+
+                <a
+                    href="https://drive.google.com/drive/folders/1spXjDpRevSXuJ_uwj14ZPAeoX2FXeeY4?usp=sharing"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400"
+                >
+                    <flux:icon.arrow-down-tray class="size-4 shrink-0" />
+                    <span>Buka Google Drive PES 2018</span>
+                </a>
             </div>
         </section>
     </div>

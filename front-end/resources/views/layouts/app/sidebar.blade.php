@@ -84,7 +84,7 @@
             <flux:sidebar.toggle class="lg:hidden" icon="bars-2" inset="left" />
 
             <span class="text-sm font-semibold text-zinc-900 dark:text-white">
-                {{ config('services.pes_server.rental_name', 'PES PS3 INDONESIA') }}
+                PES REBORN SERVER INDONESIA
             </span>
 
             <flux:spacer />

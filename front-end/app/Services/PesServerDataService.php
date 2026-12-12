@@ -579,7 +579,7 @@ class PesServerDataService
     protected function mapLiveOverviewPayload(array $payload): array
     {
         $lanIp = (string) ($payload['lan_ip'] ?? config('services.pes_server.lan_ip', '103.127.133.14'));
-        $rentalName = (string) ($payload['rental_name'] ?? config('services.pes_server.rental_name', 'PES PS3 INDONESIA'));
+        $rentalName = (string) ($payload['rental_name'] ?? config('services.pes_server.rental_name', 'PES REBORN SERVER INDONESIA'));
         $dashboardPort = (int) config('services.pes_server.dashboard_port', 8080);
         $uptimeSec = (int) ($payload['uptime_seconds'] ?? 0);
         $modesMap = (array) ($payload['modes_enabled'] ?? []);
@@ -987,7 +987,7 @@ class PesServerDataService
     protected function buildMockOverview(bool $isOnline): array
     {
         $lanIp = (string) config('services.pes_server.lan_ip', '103.127.133.14');
-        $rentalName = (string) config('services.pes_server.rental_name', 'PES PS3 INDONESIA');
+        $rentalName = (string) config('services.pes_server.rental_name', 'PES REBORN SERVER INDONESIA');
         $dashboardPort = (int) config('services.pes_server.dashboard_port', 8080);
 
         return [
