@@ -105,6 +105,37 @@
             </div>
         </header>
 
+        @php
+            $tickerItems = \App\Models\ServerNews::where('is_active', true)->latest()->get();
+        @endphp
+        @if ($tickerItems->isNotEmpty())
+            <div class="border-b border-blue-200/80 bg-blue-50/90 dark:border-blue-900/70 dark:bg-blue-950/60" role="region" aria-label="Berita Server">
+                <div class="mx-auto flex w-full max-w-5xl items-center gap-3 px-4 py-2 sm:px-6">
+                    <span class="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-blue-600 px-2.5 py-0.5 text-[11px] font-extrabold tracking-wider text-white uppercase dark:bg-blue-500">
+                        <flux:icon.megaphone class="size-3.5" />
+                        Berita
+                    </span>
+
+                    <div class="g442-marquee relative flex-1 overflow-hidden">
+                        <div class="g442-marquee-track text-xs font-medium text-blue-950 dark:text-blue-100">
+                            @for ($copy = 0; $copy < 2; $copy++)
+                                <div class="flex shrink-0 items-center gap-8 pe-8" @if ($copy === 1) aria-hidden="true" @endif>
+                                    @foreach ($tickerItems as $newsItem)
+                                        <span class="inline-flex items-center gap-2 whitespace-nowrap">
+                                            <span class="rounded bg-blue-200/80 px-1.5 py-0.5 text-[10px] font-bold text-blue-900 uppercase dark:bg-blue-900 dark:text-blue-200">
+                                                {{ $newsItem->tag }}
+                                            </span>
+                                            <span>{{ $newsItem->content }}</span>
+                                        </span>
+                                    @endforeach
+                                </div>
+                            @endfor
+                        </div>
+                    </div>
+                </div>
+            </div>
+        @endif
+
         <!-- Main Content -->
         <main class="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6">
             {{ $slot }}

@@ -87,6 +87,74 @@
                     />
                 </div>
 
+                <!-- Pengaturan Harga Paket & QRIS -->
+                <div class="grid gap-3 md:grid-cols-3">
+                    <div class="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
+                        <flux:input
+                            wire:model="price7d"
+                            type="number"
+                            min="0"
+                            step="1000"
+                            label="Harga Paket 7 Hari (Rp)"
+                            data-test="price-7d-input"
+                        />
+                    </div>
+                    <div class="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
+                        <flux:input
+                            wire:model="price30d"
+                            type="number"
+                            min="0"
+                            step="1000"
+                            label="Harga Paket 30 Hari (Rp)"
+                            data-test="price-30d-input"
+                        />
+                    </div>
+                    <div class="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
+                        <flux:input
+                            wire:model="price90d"
+                            type="number"
+                            min="0"
+                            step="1000"
+                            label="Harga Paket 90 Hari (Rp)"
+                            data-test="price-90d-input"
+                        />
+                    </div>
+                </div>
+
+                <div class="grid gap-3 md:grid-cols-2">
+                    <div class="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
+                        <flux:input
+                            wire:model="paymentNote"
+                            label="Catatan Pembayaran di Halaman User"
+                            placeholder="Scan QRIS sesuai nominal tagihan..."
+                        />
+                    </div>
+
+                    <div class="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
+                        <label class="mb-1.5 block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                            Gambar QRIS Admin (Opsional, maks. 2MB)
+                        </label>
+                        <input
+                            type="file"
+                            wire:model="qrisUpload"
+                            accept="image/*"
+                            class="block w-full text-xs text-zinc-600 file:me-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-blue-700 hover:file:bg-blue-100 dark:text-zinc-300 dark:file:bg-blue-950 dark:file:text-blue-300"
+                        />
+                        @if ($hasQrisImage)
+                            <div class="mt-2 flex items-center gap-3">
+                                <img
+                                    src="{{ route('billing.qris') }}?v={{ time() }}"
+                                    alt="Preview QRIS"
+                                    class="h-14 w-14 rounded-lg border border-zinc-200 object-cover dark:border-zinc-700"
+                                />
+                                <flux:button type="button" size="xs" variant="ghost" wire:click="removeQrisImage" class="cursor-pointer text-red-600 dark:text-red-400">
+                                    Hapus QRIS
+                                </flux:button>
+                            </div>
+                        @endif
+                    </div>
+                </div>
+
                 <div class="flex justify-end gap-2">
                     <flux:button type="button" variant="ghost" size="sm" wire:click="toggleSettingsPanel" class="cursor-pointer">
                         Tutup
@@ -145,6 +213,72 @@
             <div class="text-2xl font-extrabold text-zinc-900 dark:text-white">{{ $summary['blocked'] }}</div>
         </div>
     </div>
+
+    <!-- Antrean Permintaan Billing Mandiri dari User (Menunggu Approval) -->
+    @if ($pendingOrders->isNotEmpty())
+        <section
+            data-test="pending-orders-section"
+            class="rounded-2xl border border-amber-300 bg-amber-50/70 p-5 shadow-2xs dark:border-amber-800/80 dark:bg-amber-950/30"
+        >
+            <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                    <flux:icon.clock class="size-4 text-amber-600 dark:text-amber-400" />
+                    <h2 class="text-sm font-bold text-zinc-900 dark:text-white">
+                        Permintaan Billing Menunggu Approval ({{ $pendingOrders->count() }})
+                    </h2>
+                </div>
+            </div>
+
+            <div class="mt-3.5 space-y-2.5">
+                @foreach ($pendingOrders as $order)
+                    <div class="flex flex-col justify-between gap-3 rounded-xl border border-amber-200/90 bg-white p-3.5 sm:flex-row sm:items-center dark:border-amber-900/50 dark:bg-zinc-900">
+                        <div class="space-y-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="rounded bg-amber-100 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-950 dark:text-amber-300">
+                                    {{ $order->order_code }}
+                                </span>
+                                <span class="font-mono text-sm font-extrabold text-zinc-900 dark:text-white">
+                                    {{ $order->psn_id }}
+                                </span>
+                                <span class="text-xs font-semibold text-blue-700 dark:text-blue-400">
+                                    {{ $order->plan_label }} • {{ $order->formattedAmount() }}
+                                </span>
+                            </div>
+                            <div class="text-xs text-zinc-600 dark:text-zinc-300">
+                                @if ($order->player_note)
+                                    Catatan user: <strong>{{ $order->player_note }}</strong> •
+                                @endif
+                                Diajukan {{ $order->created_at?->timezone(config('app.timezone', 'Asia/Jakarta'))->format('d/m H:i') }}
+                            </div>
+                        </div>
+
+                        <div class="flex shrink-0 items-center gap-2">
+                            <flux:button
+                                size="xs"
+                                variant="primary"
+                                icon="check"
+                                wire:click="approveOrder({{ $order->id }})"
+                                data-test="approve-order-{{ $order->id }}"
+                                class="cursor-pointer"
+                            >
+                                Setujui & Aktifkan
+                            </flux:button>
+                            <flux:button
+                                size="xs"
+                                variant="ghost"
+                                icon="x-mark"
+                                wire:click="rejectOrder({{ $order->id }})"
+                                data-test="reject-order-{{ $order->id }}"
+                                class="cursor-pointer text-red-600 dark:text-red-400"
+                            >
+                                Tolak
+                            </flux:button>
+                        </div>
+                    </div>
+                @endforeach
+            </div>
+        </section>
+    @endif
 
     <!-- Main PSN Subscriptions Table -->
     <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900">

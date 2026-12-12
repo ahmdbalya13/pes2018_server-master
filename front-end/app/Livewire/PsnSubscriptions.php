@@ -2,12 +2,18 @@
 
 namespace App\Livewire;
 
+use App\Models\BillingConfig;
+use App\Models\BillingOrder;
 use App\Services\PesServerDataService;
 use Flux\Flux;
+use Illuminate\Support\Facades\Storage;
 use Livewire\Component;
+use Livewire\WithFileUploads;
 
 class PsnSubscriptions extends Component
 {
+    use WithFileUploads;
+
     public string $search = '';
 
     public string $statusFilter = 'all';
@@ -27,6 +33,18 @@ class PsnSubscriptions extends Component
     public int $trialHours = 12;
 
     public string $adminContact = '';
+
+    public int $price7d = 10000;
+
+    public int $price30d = 30000;
+
+    public int $price90d = 80000;
+
+    public string $paymentNote = '';
+
+    public mixed $qrisUpload = null;
+
+    public ?string $currentQrisPath = null;
 
     public bool $showGrantModal = false;
 
@@ -112,7 +130,31 @@ class PsnSubscriptions extends Component
             'autoTrialEnabled' => ['boolean'],
             'trialHours' => ['required', 'integer', 'min:1', 'max:720'],
             'adminContact' => ['required', 'string', 'min:5', 'max:220'],
+            'price7d' => ['required', 'integer', 'min:0', 'max:10000000'],
+            'price30d' => ['required', 'integer', 'min:0', 'max:10000000'],
+            'price90d' => ['required', 'integer', 'min:0', 'max:10000000'],
+            'paymentNote' => ['required', 'string', 'min:5', 'max:240'],
+            'qrisUpload' => ['nullable', 'image', 'max:2048'],
         ]);
+
+        $billingCfg = BillingConfig::current();
+        $qrisPath = $billingCfg->qris_image_path;
+        if ($this->qrisUpload) {
+            if ($qrisPath && Storage::disk('public')->exists($qrisPath)) {
+                Storage::disk('public')->delete($qrisPath);
+            }
+            $qrisPath = $this->qrisUpload->store('qris', 'public');
+        }
+
+        $billingCfg->update([
+            'price_7d' => $validated['price7d'],
+            'price_30d' => $validated['price30d'],
+            'price_90d' => $validated['price90d'],
+            'payment_note' => $validated['paymentNote'],
+            'qris_image_path' => $qrisPath,
+        ]);
+        $this->currentQrisPath = $qrisPath;
+        $this->qrisUpload = null;
 
         $res = $dataService->manageSubscription([
             'action' => 'update_settings',
@@ -132,7 +174,90 @@ class PsnSubscriptions extends Component
             $this->syncFromService($dataService, syncSettingsForm: true);
         }
 
-        Flux::toast(variant: 'success', text: $res['message']);
+        Flux::toast(variant: 'success', text: 'Pengaturan trial, harga paket, & QRIS berhasil disimpan.');
+    }
+
+    public function removeQrisImage(): void
+    {
+        if (! $this->isSuperAdminUser()) {
+            return;
+        }
+
+        $billingCfg = BillingConfig::current();
+        if ($billingCfg->qris_image_path && Storage::disk('public')->exists($billingCfg->qris_image_path)) {
+            Storage::disk('public')->delete($billingCfg->qris_image_path);
+        }
+        $billingCfg->update(['qris_image_path' => null]);
+        $this->currentQrisPath = null;
+        $this->qrisUpload = null;
+
+        Flux::toast(variant: 'success', text: 'Gambar QRIS dihapus.');
+    }
+
+    public function approveOrder(int $orderId, PesServerDataService $dataService): void
+    {
+        $order = BillingOrder::findOrFail($orderId);
+        if ($order->status !== BillingOrder::STATUS_PENDING) {
+            return;
+        }
+
+        if ($this->isPsnCurrentlyBlocked($order->psn_id) && ! $this->isSuperAdminUser()) {
+            Flux::toast(
+                variant: 'danger',
+                text: 'Akses dibatasi: Akun PSN yang diblokir hanya dapat dibuka kembali oleh Super Admin.'
+            );
+
+            return;
+        }
+
+        $res = $dataService->manageSubscription([
+            'action' => 'grant',
+            'psn_id' => $order->psn_id,
+            'duration_days' => $order->duration_days,
+            'plan_label' => $order->plan_label,
+            'notes' => "Order {$order->order_code}".($order->player_note ? " ({$order->player_note})" : ''),
+        ]);
+
+        if (! $res['ok']) {
+            Flux::toast(variant: 'danger', text: $res['message']);
+
+            return;
+        }
+
+        $order->update([
+            'status' => BillingOrder::STATUS_APPROVED,
+            'reviewed_by' => auth()->id(),
+            'reviewed_at' => now(),
+        ]);
+
+        if ($this->isLiveMode) {
+            $this->syncFromService($dataService, syncSettingsForm: false);
+        } else {
+            $this->applyMockGrant(
+                $order->psn_id,
+                $order->plan_label,
+                $order->plan_code,
+                $order->player_note
+            );
+        }
+
+        Flux::toast(variant: 'success', text: "Permintaan {$order->psn_id} ({$order->order_code}) disetujui dan diaktifkan.");
+    }
+
+    public function rejectOrder(int $orderId): void
+    {
+        $order = BillingOrder::findOrFail($orderId);
+        if ($order->status !== BillingOrder::STATUS_PENDING) {
+            return;
+        }
+
+        $order->update([
+            'status' => BillingOrder::STATUS_REJECTED,
+            'reviewed_by' => auth()->id(),
+            'reviewed_at' => now(),
+        ]);
+
+        Flux::toast(variant: 'warning', text: "Permintaan {$order->order_code} ditolak.");
     }
 
     public function openCreateModal(): void
@@ -339,6 +464,13 @@ class PsnSubscriptions extends Component
             $this->autoTrialEnabled = (bool) ($cfg['auto_trial_enabled'] ?? true);
             $this->trialHours = (int) ($cfg['trial_hours'] ?? 12);
             $this->adminContact = (string) ($cfg['admin_contact'] ?? '');
+
+            $billingCfg = BillingConfig::current();
+            $this->price7d = $billingCfg->price_7d;
+            $this->price30d = $billingCfg->price_30d;
+            $this->price90d = $billingCfg->price_90d;
+            $this->paymentNote = $billingCfg->payment_note;
+            $this->currentQrisPath = $billingCfg->qris_image_path;
         }
     }
 
@@ -401,6 +533,8 @@ class PsnSubscriptions extends Component
     {
         return view('livewire.psn-subscriptions', [
             'filteredSubscriptions' => $this->filteredSubscriptions,
+            'pendingOrders' => BillingOrder::where('status', BillingOrder::STATUS_PENDING)->latest()->get(),
+            'hasQrisImage' => $this->currentQrisPath && Storage::disk('public')->exists($this->currentQrisPath),
         ]);
     }
 }

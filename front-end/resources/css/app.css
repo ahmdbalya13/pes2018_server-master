@@ -64,3 +64,22 @@ select:focus[data-flux-control] {
 /* \[:where(&)\]:size-4 {
     @apply size-4;
 } */
+
+@keyframes g442-marquee {
+    0% {
+        transform: translateX(0%);
+    }
+    100% {
+        transform: translateX(-50%);
+    }
+}
+
+.g442-marquee-track {
+    display: flex;
+    width: max-content;
+    animation: g442-marquee 28s linear infinite;
+}
+
+.g442-marquee:hover .g442-marquee-track {
+    animation-play-state: paused;
+}

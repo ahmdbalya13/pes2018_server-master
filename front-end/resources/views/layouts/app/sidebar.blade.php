@@ -41,6 +41,10 @@
                         {{ __('Profil Pemain') }}
                     </flux:sidebar.item>
 
+                    <flux:sidebar.item icon="megaphone" :href="route('news')" :current="request()->routeIs('news')" wire:navigate>
+                        {{ __('Berita & Pengumuman') }}
+                    </flux:sidebar.item>
+
                     <flux:sidebar.item icon="exclamation-triangle" :href="route('logs')" :current="request()->routeIs('logs')" wire:navigate>
                         {{ __('Pantauan Error & Log') }}
                     </flux:sidebar.item>

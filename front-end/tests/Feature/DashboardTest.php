@@ -5,14 +5,20 @@ namespace Tests\Feature;
 use App\Livewire\AdminAccounts;
 use App\Livewire\ErrorDiagnostics;
 use App\Livewire\LobbiesMonitor;
+use App\Livewire\NewsManager;
 use App\Livewire\PlayerProfiles;
 use App\Livewire\PsnSubscriptions;
 use App\Livewire\PublicBillingCheck;
 use App\Livewire\ServerOverview;
+use App\Models\BillingConfig;
+use App\Models\BillingOrder;
+use App\Models\ServerNews;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -494,5 +500,88 @@ class DashboardTest extends TestCase
 
         config(['services.pes_server' => []]);
         $this->assertTrue(app(\App\Services\PesServerDataService::class)->isLiveMode());
+    }
+
+    public function test_admin_can_manage_news_and_active_news_shows_as_public_ticker(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $this->actingAs($admin);
+
+        $this->get(route('news'))->assertOk();
+
+        Livewire::test(NewsManager::class)
+            ->set('formTag', 'EVENT')
+            ->set('formContent', 'Turnamen Akhir Pekan G442 Dibuka Malam Ini!')
+            ->set('formIsActive', true)
+            ->call('saveNews')
+            ->assertHasNoErrors()
+            ->assertSee('Turnamen Akhir Pekan G442 Dibuka Malam Ini!');
+
+        $this->get(route('home'))
+            ->assertOk()
+            ->assertSee('Turnamen Akhir Pekan G442 Dibuka Malam Ini!');
+
+        $news = ServerNews::firstOrFail();
+        Livewire::test(NewsManager::class)
+            ->call('toggleActive', $news->id)
+            ->assertHasNoErrors();
+
+        $this->get(route('home'))
+            ->assertOk()
+            ->assertDontSee('Turnamen Akhir Pekan G442 Dibuka Malam Ini!');
+    }
+
+    public function test_user_self_service_billing_pricing_qris_and_admin_approval(): void
+    {
+        Storage::fake('public');
+
+        $superAdmin = User::factory()->superAdmin()->create();
+        $admin = User::factory()->admin()->create();
+
+        // Super Admin sets custom prices and uploads QRIS image
+        Livewire::actingAs($superAdmin)
+            ->test(PsnSubscriptions::class)
+            ->call('toggleSettingsPanel')
+            ->set('trialHours', 12)
+            ->set('adminContact', 'Hubungi WA Admin 0812-9999-8888')
+            ->set('price7d', 15000)
+            ->set('price30d', 45000)
+            ->set('price90d', 120000)
+            ->set('paymentNote', 'Scan QRIS lalu tunggu konfirmasi admin.')
+            ->set('qrisUpload', UploadedFile::fake()->image('qris.png', 300, 300))
+            ->call('saveSettings')
+            ->assertHasNoErrors();
+
+        $cfg = BillingConfig::current();
+        $this->assertSame(45000, $cfg->price_30d);
+        $this->assertNotNull($cfg->qris_image_path);
+        Storage::disk('public')->assertExists($cfg->qris_image_path);
+
+        // Public user selects 30d plan -> sees Rp 45.000 automatically, submits order, sees QRIS + pending status
+        Livewire::test(PublicBillingCheck::class)
+            ->set('orderPsnId', 'pemain_baru_01')
+            ->set('selectedPlan', '30d')
+            ->assertSee('Rp 45.000')
+            ->set('playerNote', 'Transfer a.n. Budi')
+            ->call('submitOrder')
+            ->assertHasNoErrors()
+            ->assertSee('Menunggu Approval Admin')
+            ->assertSee(route('billing.qris'));
+
+        $order = BillingOrder::firstOrFail();
+        $this->assertSame('pemain_baru_01', $order->psn_id);
+        $this->assertSame(45000, $order->amount_idr);
+        $this->assertSame(BillingOrder::STATUS_PENDING, $order->status);
+
+        // Regular Admin approves the pending billing order
+        Livewire::actingAs($admin)
+            ->test(PsnSubscriptions::class)
+            ->assertSee($order->order_code)
+            ->assertSee('pemain_baru_01')
+            ->call('approveOrder', $order->id)
+            ->assertHasNoErrors();
+
+        $this->assertSame(BillingOrder::STATUS_APPROVED, $order->fresh()->status);
+        $this->assertSame($admin->id, $order->fresh()->reviewed_by);
     }
 }
