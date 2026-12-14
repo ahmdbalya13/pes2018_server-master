@@ -1496,7 +1496,13 @@ class TestPES2018Server(unittest.TestCase):
                     self.assertEqual(len(stun_resp), 44)
                     self.assertEqual(struct.unpack('!H', stun_resp[:2])[0], 0x0101)
 
-                    # 2. 18B GameRelay probes receive 259B handshake responses
+                    # 2. 7B ping probe receives 7B echo response
+                    ping7 = bytes.fromhex('fe635429223f1e')
+                    c1.sendto(ping7, addr)
+                    pong7, _ = c1.recvfrom(1024)
+                    self.assertEqual(pong7, ping7)
+
+                    # 3. 18B GameRelay probes receive 259B handshake responses
                     probe1 = b'\x01\x02\x03\x04\x05\x06\x07' + (b'\x00' * 11)
                     probe2 = b'\xaa\xbb\xcc\xdd\xee\xff\x01' + (b'\x00' * 11)
                     c1.sendto(probe1, addr)

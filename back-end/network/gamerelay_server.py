@@ -41,7 +41,16 @@ class GameRelayHandler:
         return len(data) == 18 and data[7:] == (b'\x00' * 11)
 
     @staticmethod
+    def is_ping_probe_7b(data: bytes) -> bool:
+        """7B UDP probe observed from PS3 Team Play right after CMD_GET_GAMERELAY."""
+        return len(data) == 7
+
+    @staticmethod
     def classify_packet(data: bytes) -> str:
+        if len(data) == 7:
+            k = data[6]
+            decoded = bytes(b ^ k for b in data).hex()
+            return f'gamerelay_ping_7B (raw={data.hex()}, xor_k={decoded})'
         if len(data) == 18 and data[7:] == (b'\x00' * 11):
             return f'gamerelay_probe_18B (nonce={data[:7].hex()})'
         if len(data) == 259:
@@ -125,6 +134,17 @@ class GameRelayHandler:
             logging.info(
                 f'[GameRelay:3479] Handshake 18B -> 259B for {addr[0]}:{addr[1]} '
                 f'(nonce={data[:7].hex()})'
+            )
+            return True
+
+        if self.is_ping_probe_7b(data):
+            self._touch_peer(addr, now, nonce=data)
+            send_fn(data, addr)
+            self.packets_out += 1
+            self._log_packet('out', addr, data, note='ping_7b_echo')
+            logging.info(
+                f'[GameRelay:3479] Echoed 7B probe for {addr[0]}:{addr[1]} '
+                f'(hex={data.hex()})'
             )
             return True
 
