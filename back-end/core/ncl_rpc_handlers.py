@@ -1484,11 +1484,20 @@ class PES2018NCLDispatcher:
             # Team Play 11v11 uses the NTL/GameRelay path. Friendly 1v1 and Quick Match
             # must keep the proven P2P response without any relay object.
             if self._is_teamplay_session(player):
-                resp['gamerelay_index'] = _to_int(rpc.get('gamerelay_index'), 0)
-                resp['grid'] = _to_int(rpc.get('grid'), 1) or 1
-                resp['sg_identifier'] = str(rpc.get('sg_identifier') or self.lan_ip)
-                resp['ip_addr'] = str(rpc.get('ip_addr') or self.lan_ip)
-                resp['port'] = _to_int(rpc.get('port'), 3479) or 3479
+                relay = {
+                    'gamerelay_index': _to_int(rpc.get('gamerelay_index'), 0),
+                    'ip_addr': str(rpc.get('ip_addr') or self.lan_ip),
+                    'port': _to_int(rpc.get('port'), 3479) or 3479,
+                    'sg_identifier': str(rpc.get('sg_identifier') or self.lan_ip),
+                    'grid': _to_int(rpc.get('grid'), 1) or 1,
+                    'game_sycom': 'P2P',
+                }
+                # EBOOT.ELF @ 0x022E4000 deserializes CMD_GET_GAMERELAY as a nested
+                # map: result -> gamerelay -> {gamerelay_index, ip_addr, port,
+                # sg_identifier, grid, game_sycom}. Flat fields are ignored by PS3
+                # and cause immediate room cancel ("unable to join the session").
+                resp['gamerelay'] = relay
+                resp['client'] = 'NETCLIENT'
             return resp
 
         if msgid == 'CMD_GET_GAMERELAY_QUALITYCHECKLIST':
