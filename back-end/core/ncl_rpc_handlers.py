@@ -192,6 +192,42 @@ class PES2018NCLDispatcher:
         self.quickmatch_pairs: Dict[int, Dict[str, Any]] = {}
         self.pending_pushes: Dict[str, List[Dict[str, Any]]] = {}
 
+    @staticmethod
+    def _is_teamplay_room(room: Optional[Dict[str, Any]]) -> bool:
+        """Return True only for multi-player Team Play rooms, never for 1v1 Friendly Match."""
+        if not room:
+            return False
+        mode = str(room.get('room_mode') or room.get('mode') or '').strip().lower()
+        if mode in ('teamplay', 'team_play', 'multi', 'custom_11v11', '11v11'):
+            return True
+        try:
+            return int(room.get('max_players') or 0) > 2
+        except (TypeError, ValueError):
+            return False
+
+    def _get_player_room(self, player: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Return the player's active NCL room without acquiring/assuming locks."""
+        rid = player.get('room_id', 0)
+        if rid in self.rooms:
+            return self.rooms[rid]
+        try:
+            return self.rooms.get(int(rid))
+        except (TypeError, ValueError):
+            return None
+
+    def _is_teamplay_session(self, player: Dict[str, Any]) -> bool:
+        """Team Play detection used to isolate 11v11 fixes from Friendly 1v1 / Quick Match."""
+        mode = str(player.get('room_mode') or player.get('mode') or player.get('game_mode') or '').strip().lower()
+        if mode in ('teamplay', 'team_play', 'multi', 'custom_11v11', '11v11'):
+            return True
+        room = self._get_player_room(player)
+        if self._is_teamplay_room(room):
+            return True
+        try:
+            return int(player.get('max_players') or 0) > 2
+        except (TypeError, ValueError):
+            return False
+
     def _queue_push(self, client_ip: str, msg: Dict[str, Any]) -> None:
         with self.lock:
             self.pending_pushes.setdefault(client_ip, []).append(msg)
@@ -1431,13 +1467,22 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_GET_GAMERELAY':
-            return {
+            resp = {
                 'msgid': 'CMD_GET_GAMERELAY',
                 'rqid': rqid,
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
                 'game_sycom': 'P2P',
             }
+            # Team Play 11v11 uses the NTL/GameRelay path. Friendly 1v1 and Quick Match
+            # must keep the proven P2P response without any relay object.
+            if self._is_teamplay_session(player):
+                resp['gamerelay_index'] = _to_int(rpc.get('gamerelay_index'), 0)
+                resp['grid'] = _to_int(rpc.get('grid'), 1) or 1
+                resp['sg_identifier'] = str(rpc.get('sg_identifier') or self.lan_ip)
+                resp['ip_addr'] = str(rpc.get('ip_addr') or self.lan_ip)
+                resp['port'] = _to_int(rpc.get('port'), 3479) or 3479
+            return resp
 
         if msgid == 'CMD_GET_GAMERELAY_QUALITYCHECKLIST':
             return {
@@ -1480,6 +1525,7 @@ class PES2018NCLDispatcher:
                     'owner_name': player['name'],
                     'owner_lang': player.get('lang', 'US'),
                     'max_players': max_p,
+                    'room_mode': 'teamplay' if max_p > 2 else 'friendly',
                     'is_passwd': 'YES' if password else 'NO',
                     'password': password,
                     'is_invite_limit': str(rpc.get('is_invite_limit') or 'NO'),
@@ -1696,6 +1742,7 @@ class PES2018NCLDispatcher:
                         rm['name'] = str(rpc['name'])
                     if rpc.get('max_players') is not None:
                         rm['max_players'] = _to_int(rpc.get('max_players'), rm['max_players'])
+                        rm['room_mode'] = 'teamplay' if int(rm['max_players']) > 2 else 'friendly'
                     self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(rm))
             return {
                 'msgid': 'CMD_SET_ROOM_OPTION',

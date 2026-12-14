@@ -799,6 +799,67 @@ class TestPES2018Server(unittest.TestCase):
             gate.dispatcher.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 306}, client_ip='192.168.1.106')
             self.assertEqual(gate.dispatcher.quickmatch_pairs, {})
 
+    def test_teamplay_gamerelay_isolated_from_friendly_1v1(self):
+        import tempfile
+        from core.gate_server import PES2018GateServer
+        from core.server import PES2018ServerState
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            state = PES2018ServerState(db_path=os.path.join(tmp, 'tp_test.db'), log_dir=tmp)
+            gate = PES2018GateServer(port=0, log_dir=tmp, state=state)
+
+            gate.dispatcher.handle_rpc({
+                'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'friendly_host',
+                'npid': {'opt': b'a5idps3\x00'},
+            }, client_ip='192.168.1.106')
+            r_friendly_create = gate.dispatcher.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 2,
+                'name': 'Friendly 1v1', 'max_players': 2,
+            }, client_ip='192.168.1.106')
+            r_friendly = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 3}, client_ip='192.168.1.106')
+            self.assertEqual(r_friendly['game_sycom'], 'P2P')
+            self.assertNotIn('gamerelay', r_friendly)
+            self.assertNotIn('gamerelay_index', r_friendly)
+            self.assertNotIn('grid', r_friendly)
+            self.assertEqual(gate.dispatcher.rooms[r_friendly_create['room_id']]['room_mode'], 'friendly')
+
+            gate.dispatcher.handle_rpc({
+                'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 4, 'name': 'teamplay_host',
+                'npid': {'opt': b'a5idps3\x00'},
+            }, client_ip='192.168.1.108')
+            r_tp_create = gate.dispatcher.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 5,
+                'name': 'Team Play 11v11', 'max_players': 22,
+            }, client_ip='192.168.1.108')
+            self.assertEqual(gate.dispatcher.rooms[r_tp_create['room_id']]['room_mode'], 'teamplay')
+            r_tp = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 6}, client_ip='192.168.1.108')
+            self.assertEqual(r_tp['game_sycom'], 'P2P')
+            self.assertEqual(r_tp['gamerelay_index'], 0)
+            self.assertEqual(r_tp['grid'], 1)
+            self.assertEqual(r_tp['port'], 3479)
+
+            r_friendly_again = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 7}, client_ip='192.168.1.106')
+            r_friendly_no_rqid = dict(r_friendly)
+            r_friendly_no_rqid.pop('rqid', None)
+            r_friendly_again_no_rqid = dict(r_friendly_again)
+            r_friendly_again_no_rqid.pop('rqid', None)
+            self.assertEqual(r_friendly_again_no_rqid, r_friendly_no_rqid)
+
+    def test_gamerelay_diagnostic_classifies_verified_pcap_shapes(self):
+        from network.gamerelay_diagnostic import GameRelayDiagnosticServer
+
+        probe = GameRelayDiagnosticServer.classify_packet(bytes.fromhex('c6236bc861e32c0000000000000000000000'))
+        self.assertTrue(probe['is_probe_18b'])
+        self.assertTrue(probe['zero_padding_ok'])
+        self.assertEqual(probe['meaningful_nonce'], 'c6236bc861e32c')
+        self.assertIn('PROBE18', probe['tags'])
+
+        resp = GameRelayDiagnosticServer.classify_packet(bytes.fromhex('c4db0c') + b'\x00' * 256)
+        self.assertTrue(resp['is_response_259b'])
+        self.assertEqual(resp['header3'], 'c4db0c')
+        self.assertEqual(resp['blob_len'], 256)
+        self.assertIn('RESP259', resp['tags'])
+
     def test_psn_12h_trial_expiry_autokick_and_subscription_grant(self):
         from datetime import datetime, timedelta
         import http.client

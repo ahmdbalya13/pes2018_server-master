@@ -935,6 +935,7 @@ if __name__ == '__main__':
     parser.add_argument('--no-stun', action='store_true', help="Disable binding STUN UDP ports 3478 & 5740")
     parser.add_argument('--no-dns', action='store_true', help="Disable binding DNS UDP/TCP port 53")
     parser.add_argument('--no-gateway', action='store_true', help="Disable automatic Linux IPv4 gateway forwarding for PS3 Default Router")
+    parser.add_argument('--gamerelay-diag', action='store_true', help="Enable passive UDP 3479 GameRelay packet logger (diagnostic only, no replies)")
     parser.add_argument('--iface', default=None, help="Linux network interface for gateway forwarding (auto-detected if omitted)")
     parser.add_argument('--gate-tls', action='store_true', help="Enable TLS 1.0-1.2 wrapper on Gate TCP port 12000")
     args = parser.parse_args()
@@ -953,6 +954,7 @@ if __name__ == '__main__':
     stun_srvs = []
     dns_srv = None
     gw_fwd = None
+    gamerelay_diag = None
 
     if not args.no_gateway and is_private_ipv4(shared_state.local_ip):
         gw_fwd = _LinuxGatewayForwarder(lan_ip=shared_state.local_ip, iface=args.iface)
@@ -1029,6 +1031,15 @@ if __name__ == '__main__':
 
             threading.Thread(target=_run_stun, daemon=True).start()
 
+    if args.gamerelay_diag:
+        # Diagnostic mode requires --no-stun because 3479 cannot be bound twice.
+        if args.no_stun:
+            from network.gamerelay_diagnostic import GameRelayDiagnosticServer
+            gamerelay_diag = GameRelayDiagnosticServer(port=3479, log_dir=shared_state.log_dir)
+            threading.Thread(target=gamerelay_diag.start, daemon=True).start()
+        else:
+            print('[WARN] --gamerelay-diag ignored: STUN currently owns UDP 3479. Use --no-stun --gamerelay-diag.')
+
     if not args.no_dns:
         dns_host = DNS_CONFIG.get('listen_host', '0.0.0.0')
         dns_port = DNS_CONFIG.get('listen_port', 53)
@@ -1072,6 +1083,8 @@ if __name__ == '__main__':
             dns_srv.stop()
         for s_inst in stun_srvs:
             s_inst.stop()
+        if gamerelay_diag:
+            gamerelay_diag.stop()
         if gate_srv:
             gate_srv.stop()
         if https443_srv:
