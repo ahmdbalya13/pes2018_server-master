@@ -25,6 +25,7 @@ from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
 from game.subscription_store import SubscriptionStore
 from network.dns_server import LocalDNS, SimpleDNSServer
+from network.gamerelay_server import GameRelayHandler
 from network.stun_server import STUNServer
 
 os.makedirs('logs', exist_ok=True)
@@ -1016,8 +1017,10 @@ if __name__ == '__main__':
                 stun_ports.append(int(sp))
 
         shared_state.service_status['stun'] = True
+        gamerelay_handler = GameRelayHandler(log_dir=shared_state.log_dir)
         for sp in stun_ports:
-            s_inst = STUNServer(port=sp, log_dir=shared_state.log_dir)
+            non_stun = gamerelay_handler.handle_packet if sp == 3479 else None
+            s_inst = STUNServer(port=sp, log_dir=shared_state.log_dir, non_stun_handler=non_stun)
             stun_srvs.append(s_inst)
 
             def _run_stun(server_obj=s_inst, port_num=sp):

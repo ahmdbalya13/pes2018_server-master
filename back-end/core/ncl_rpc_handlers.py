@@ -217,6 +217,8 @@ class PES2018NCLDispatcher:
 
     def _is_teamplay_session(self, player: Dict[str, Any]) -> bool:
         """Team Play detection used to isolate 11v11 fixes from Friendly 1v1 / Quick Match."""
+        if str(player.get('online_mode') or '').strip().upper() == 'MULTI':
+            return True
         mode = str(player.get('room_mode') or player.get('mode') or player.get('game_mode') or '').strip().lower()
         if mode in ('teamplay', 'team_play', 'multi', 'custom_11v11', '11v11'):
             return True
@@ -795,7 +797,7 @@ class PES2018NCLDispatcher:
             # Matched to working community server (komunitas_live.pcap 584B at login;
             # trafikomunitas.pcap 296B zlib-compressed with PESSERVERKEY2018 inside Friendly Match rooms;
             # quickmatch_komunitas.pcap uses standard proto_opt without KeyExchangeEncryptionKey in Quick Match).
-            in_session = bool(player.get('room_id'))
+            in_session = bool(player.get('room_id')) or self._is_teamplay_session(player)
             if in_session:
                 proto_opt = (
                     '{"CS":{"Domain":{"KeyExchangeEncryptionKey":[80,69,83,83,69,82,86,69,82,75,69,89,50,48,49,56]},"OnlineSystem":{"VoiceChatEnable":true}},'
@@ -1481,14 +1483,18 @@ class PES2018NCLDispatcher:
                 'result': 'NOERR',
                 'game_sycom': 'P2P',
             }
-            # Team Play 11v11 uses the NTL/GameRelay path. Friendly 1v1 and Quick Match
-            # must keep the proven P2P response without any relay object.
+            # Team Play 11v11 uses the NTL/GameRelay CS path with a nested 'gamerelay' object.
+            # Friendly 1v1 and Quick Match keep the proven P2P response without any relay object.
             if self._is_teamplay_session(player):
-                resp['gamerelay_index'] = _to_int(rpc.get('gamerelay_index'), 0)
-                resp['grid'] = _to_int(rpc.get('grid'), 1) or 1
-                resp['sg_identifier'] = str(rpc.get('sg_identifier') or self.lan_ip)
-                resp['ip_addr'] = str(rpc.get('ip_addr') or self.lan_ip)
-                resp['port'] = _to_int(rpc.get('port'), 3479) or 3479
+                advertise_ip = self.resolve_ip_for_client(client_ip)
+                resp['game_sycom'] = 'CS'
+                resp['gamerelay'] = {
+                    'gamerelay_index': _to_int(rpc.get('gamerelay_index'), 0),
+                    'grid': _to_int(rpc.get('grid'), 1) or 1,
+                    'sg_identifier': str(rpc.get('sg_identifier') or advertise_ip),
+                    'ip_addr': str(rpc.get('ip_addr') or advertise_ip),
+                    'port': _to_int(rpc.get('port'), 3479) or 3479,
+                }
             return resp
 
         if msgid == 'CMD_GET_GAMERELAY_QUALITYCHECKLIST':
@@ -2372,6 +2378,26 @@ class PES2018NCLDispatcher:
         #     CMD_JOIN_ONLINE_MODE, CMD_SEND_HEARTBEAT, CMD_SEND_ALIVE,
         #     CMD_SET_GAMETEAM, CMD_SEND_MATCH_TEAM_INFO, CMD_SEND_GAME_RESULT)
         # ------------------------------------------------------------------
+        if msgid == 'CMD_JOIN_ONLINE_MODE':
+            online_mode = str(rpc.get('online_mode') or '').strip().upper()
+            if online_mode:
+                player['online_mode'] = online_mode
+            return {
+                'msgid': msgid,
+                'rqid': rqid,
+                'client': str(rpc.get('client') or 'NETCLIENT'),
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_LEAVE_ONLINE_MODE':
+            player.pop('online_mode', None)
+            return {
+                'msgid': msgid,
+                'rqid': rqid,
+                'client': str(rpc.get('client') or 'NETCLIENT'),
+                'result': 'NOERR',
+            }
+
         return {
             'msgid': msgid,
             'rqid': rqid,

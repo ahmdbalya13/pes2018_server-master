@@ -833,10 +833,11 @@ class TestPES2018Server(unittest.TestCase):
             }, client_ip='192.168.1.108')
             self.assertEqual(gate.dispatcher.rooms[r_tp_create['room_id']]['room_mode'], 'teamplay')
             r_tp = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 6}, client_ip='192.168.1.108')
-            self.assertEqual(r_tp['game_sycom'], 'P2P')
-            self.assertEqual(r_tp['gamerelay_index'], 0)
-            self.assertEqual(r_tp['grid'], 1)
-            self.assertEqual(r_tp['port'], 3479)
+            self.assertEqual(r_tp['game_sycom'], 'CS')
+            self.assertIn('gamerelay', r_tp)
+            self.assertEqual(r_tp['gamerelay']['gamerelay_index'], 0)
+            self.assertEqual(r_tp['gamerelay']['grid'], 1)
+            self.assertEqual(r_tp['gamerelay']['port'], 3479)
 
             r_friendly_again = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 7}, client_ip='192.168.1.106')
             r_friendly_no_rqid = dict(r_friendly)
@@ -1397,6 +1398,129 @@ class TestPES2018Server(unittest.TestCase):
                     {'pid': 10006, 'entryNum': 1, 'gameNum': 0},
                 ],
             )
+
+    def test_22_teamplay_multi_server_env_and_nested_gamerelay(self):
+        import json
+        import tempfile
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import PES2018ServerState
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            state = PES2018ServerState(
+                db_path=os.path.join(tmpdir, 'pes_multi.db'),
+                log_dir=tmpdir,
+                public_ip='103.127.133.14',
+                local_ip='192.168.1.10',
+            )
+            disp = PES2018NCLDispatcher(
+                lan_ip=state.lan_ip,
+                public_ip='103.127.133.14',
+                local_ip='192.168.1.10',
+                gate_port=12000,
+                lobbies=state.lobbies,
+                matches=state.matches,
+                profiles=state.profiles,
+                subscriptions=state.subscriptions,
+            )
+
+            lan_ip = '192.168.1.35'
+            pub_ip = '182.8.97.0'
+
+            # 1. Entering MULTI online mode enables KeyExchangeEncryptionKey & nested gamerelay
+            join_resp = disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 1, 'online_mode': 'MULTI'}, client_ip=lan_ip)
+            self.assertEqual(join_resp['result'], 'NOERR')
+
+            env_resp = disp.handle_rpc({'msgid': 'CMD_GET_SERVER_ENV', 'rqid': 2}, client_ip=lan_ip)
+            proto_opt = json.loads(env_resp['proto_opt'])
+            self.assertIn('KeyExchangeEncryptionKey', proto_opt['CS']['Domain'])
+
+            relay_lan = disp.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 3}, client_ip=lan_ip)
+            self.assertEqual(relay_lan['game_sycom'], 'CS')
+            self.assertIn('gamerelay', relay_lan)
+            self.assertEqual(relay_lan['gamerelay']['ip_addr'], '192.168.1.10')
+            self.assertEqual(relay_lan['gamerelay']['sg_identifier'], '192.168.1.10')
+            self.assertEqual(relay_lan['gamerelay']['port'], 3479)
+            self.assertEqual(relay_lan['gamerelay']['grid'], 1)
+
+            # Public client gets public_ip via split-horizon
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 10, 'online_mode': 'MULTI'}, client_ip=pub_ip)
+            relay_pub = disp.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 11}, client_ip=pub_ip)
+            self.assertEqual(relay_pub['game_sycom'], 'CS')
+            self.assertEqual(relay_pub['gamerelay']['ip_addr'], '103.127.133.14')
+
+            # 2. Leaving MULTI and entering FREE preserves proven P2P Friendly Match behavior
+            disp.handle_rpc({'msgid': 'CMD_LEAVE_ONLINE_MODE', 'rqid': 4}, client_ip=lan_ip)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 5, 'online_mode': 'FREE'}, client_ip=lan_ip)
+            relay_free = disp.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 6}, client_ip=lan_ip)
+            self.assertEqual(relay_free['game_sycom'], 'P2P')
+            self.assertNotIn('gamerelay', relay_free)
+
+    def test_23_udp_3479_multiplexed_stun_and_gamerelay(self):
+        import socket
+        import struct
+        import tempfile
+        import threading
+        from network.gamerelay_server import GameRelayHandler
+        from network.stun_server import STUNServer
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            probe_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe_sock.bind(('127.0.0.1', 0))
+            port = probe_sock.getsockname()[1]
+            probe_sock.close()
+
+            relay_handler = GameRelayHandler(log_dir=tmpdir)
+            stun_srv = STUNServer(host='127.0.0.1', port=port, log_dir=tmpdir, non_stun_handler=relay_handler.handle_packet)
+            t = threading.Thread(target=stun_srv.start, daemon=True)
+            t.start()
+            try:
+                ev = threading.Event()
+                for _ in range(20):
+                    if stun_srv.sock is not None:
+                        break
+                    ev.wait(0.05)
+
+                addr = ('127.0.0.1', port)
+                c1 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                c2 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                c1.settimeout(2.0)
+                c2.settimeout(2.0)
+                try:
+                    # 1. STUN Binding Request still returns 44B Binding Success (0x0101)
+                    txid = b'\x11\x22\x33\x44' * 3
+                    stun_req = struct.pack('!HH', 0x0001, 0) + b'\x21\x12\xa4\x42' + txid
+                    c1.sendto(stun_req, addr)
+                    stun_resp, _ = c1.recvfrom(1024)
+                    self.assertEqual(len(stun_resp), 44)
+                    self.assertEqual(struct.unpack('!H', stun_resp[:2])[0], 0x0101)
+
+                    # 2. 18B GameRelay probes receive 259B handshake responses
+                    probe1 = b'\x01\x02\x03\x04\x05\x06\x07' + (b'\x00' * 11)
+                    probe2 = b'\xaa\xbb\xcc\xdd\xee\xff\x01' + (b'\x00' * 11)
+                    c1.sendto(probe1, addr)
+                    hs1, _ = c1.recvfrom(1024)
+                    self.assertEqual(len(hs1), 259)
+
+                    c2.sendto(probe2, addr)
+                    hs2, _ = c2.recvfrom(1024)
+                    self.assertEqual(len(hs2), 259)
+
+                    # 3. Subsequent relay frame from c1 forwards to c2
+                    payload = b'\x03\x00\x10\x20TEST_RELAY_FRAME'
+                    c1.sendto(payload, addr)
+                    fwd, _ = c2.recvfrom(1024)
+                    self.assertEqual(fwd, payload)
+                finally:
+                    c1.close()
+                    c2.close()
+
+                jsonl_path = os.path.join(tmpdir, 'gamerelay_3479_packets.jsonl')
+                self.assertTrue(os.path.exists(jsonl_path))
+                self.assertEqual(relay_handler.handshakes, 2)
+                self.assertEqual(relay_handler.relayed_packets, 1)
+            finally:
+                stun_srv.stop()
+                t.join(timeout=2.0)
 
 
 if __name__ == '__main__':
