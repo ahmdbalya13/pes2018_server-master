@@ -480,17 +480,24 @@ class PES2018NCLDispatcher:
         }
 
     def _build_room_entries(self, rm: Optional[Dict[str, Any]], fallback_pid: int) -> List[Dict[str, Any]]:
-        pids = list(rm['players']) if rm else [fallback_pid]
-        entry_map = rm.get('entry_map', {}) if rm else {}
+        if not rm:
+            return []
+        pids = list(rm.get('players', []))
+        if rm.get('is_quickmatch'):
+            return [
+                {'pid': int(mpid), 'entryNum': idx, 'gameNum': 0}
+                for idx, mpid in enumerate(pids)
+            ]
+        entry_map = rm.get('entry_map', {})
         entries = []
-        for idx, mpid in enumerate(pids):
+        for mpid in pids:
             st = entry_map.get(mpid, {})
-            is_ready = st.get('entry') == 'TRUE'
-            entries.append({
-                'pid': int(mpid),
-                'entryNum': idx,
-                'gameNum': 1 if is_ready else 0,
-            })
+            if str(st.get('entry', 'FALSE')).upper() == 'TRUE':
+                entries.append({
+                    'pid': int(mpid),
+                    'entryNum': len(entries),
+                    'gameNum': 0,
+                })
         return entries
 
     def _push_roomlist_watch_unlocked(self, list_type: str, item: Dict[str, Any], exclude_ips=()) -> None:
@@ -1893,7 +1900,7 @@ class PES2018NCLDispatcher:
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
                 'entryflag': entry_str,
-                'gameNum': 1 if entry_str == 'TRUE' else 0,
+                'gameNum': 0,
             }
 
         if msgid in ('CMD_GET_ENTRY_GAME', 'CMD_WATCH_ENTRY_GAME'):

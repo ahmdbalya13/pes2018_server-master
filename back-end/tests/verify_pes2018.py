@@ -1319,6 +1319,85 @@ class TestPES2018Server(unittest.TestCase):
             roundtrip = codec.decode_frame(wire)
             self.assertEqual(roundtrip['msgpack']['game_env'], expected_env)
 
+    def test_23_invited_joiner_with_entry_false_keeps_entrygame_empty_until_to_match(self):
+        import tempfile
+        from config.config import NCL_CONFIG
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import PES2018ServerState
+        from network.ncl_codec import NCLCodec
+
+        codec = NCLCodec(
+            blowfish_key=bytes.fromhex(NCL_CONFIG['blowfish_key_hex']),
+            endian=NCL_CONFIG['blowfish_endian'],
+            md5_mode=NCL_CONFIG['md5_mode'],
+        )
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            state = PES2018ServerState(db_path=os.path.join(tmpdir, 'pes_invite.db'), log_dir=tmpdir)
+            disp = PES2018NCLDispatcher(
+                lan_ip='192.168.1.10',
+                gate_port=12000,
+                lobbies=state.lobbies,
+                matches=state.matches,
+                profiles=state.profiles,
+                subscriptions=state.subscriptions,
+            )
+            host_ip = '192.168.1.35'
+            guest_ip = '192.168.1.6'
+
+            create_resp = disp.handle_rpc({'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 1, 'name': 'Room Invite'}, client_ip=host_ip)
+            room_id = create_resp['room_id']
+            disp.pop_all_pending_pushes()
+
+            disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 2, 'room_id': room_id}, client_ip=host_ip)
+            init_pushes = disp.pop_all_pending_pushes()
+            init_entry = [p for p in init_pushes.get(host_ip, []) if p['msgid'] == 'CMD_WATCH_ENTRY_GAME'][0]
+            self.assertEqual(init_entry['entry_count'], 0)
+            self.assertEqual(init_entry['entrygame'], [])
+
+            # Round-trip empty entrygame wire frame
+            wire_empty = codec.encode_rpc_frame(init_entry, seq=1)
+            decoded_empty = codec.decode_frame(wire_empty)['msgpack']
+            self.assertEqual(decoded_empty['entry_count'], 0)
+            self.assertEqual(decoded_empty['entrygame'], [])
+
+            # Invited friend joins and sends CMD_ENTRY_GAME entry=FALSE (matching Packet #42 & #47)
+            disp.handle_rpc(
+                {'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 58, 'room_id': room_id, 'is_invited': 'YES', 'password': ''},
+                client_ip=guest_ip,
+            )
+            disp.pop_all_pending_pushes()
+            entry_false_resp = disp.handle_rpc(
+                {'msgid': 'CMD_ENTRY_GAME', 'rqid': 63, 'entry': 'FALSE', 'side': 'AWAY'},
+                client_ip=guest_ip,
+            )
+            self.assertEqual(entry_false_resp['entryflag'], 'FALSE')
+            self.assertEqual(entry_false_resp['gameNum'], 0)
+            pushes_after_join = disp.pop_all_pending_pushes()
+            host_entry_push = [p for p in pushes_after_join.get(host_ip, []) if p['msgid'] == 'CMD_WATCH_ENTRY_GAME'][0]
+            self.assertEqual(host_entry_push['entry_count'], 0)
+            self.assertEqual(host_entry_push['entrygame'], [])
+            self.assertEqual(disp.rooms[room_id]['status'], 'WAITING')
+
+            # Host clicks To Match (entry=TRUE) -> 1 ready player
+            disp.handle_rpc({'msgid': 'CMD_ENTRY_GAME', 'rqid': 10, 'entry': 'TRUE', 'side': 'HOME'}, client_ip=host_ip)
+            pushes_host_ready = disp.pop_all_pending_pushes()
+            host_ready_push = [p for p in pushes_host_ready.get(host_ip, []) if p['msgid'] == 'CMD_WATCH_ENTRY_GAME'][0]
+            self.assertEqual(host_ready_push['entry_count'], 1)
+            self.assertEqual(host_ready_push['entrygame'], [{'pid': 10035, 'entryNum': 0, 'gameNum': 0}])
+
+            # Guest clicks To Match (entry=TRUE) -> 2 ready players
+            disp.handle_rpc({'msgid': 'CMD_ENTRY_GAME', 'rqid': 64, 'entry': 'TRUE', 'side': 'AWAY'}, client_ip=guest_ip)
+            pushes_both_ready = disp.pop_all_pending_pushes()
+            both_ready_push = [p for p in pushes_both_ready.get(host_ip, []) if p['msgid'] == 'CMD_WATCH_ENTRY_GAME'][0]
+            self.assertEqual(both_ready_push['entry_count'], 2)
+            self.assertEqual(
+                both_ready_push['entrygame'],
+                [
+                    {'pid': 10035, 'entryNum': 0, 'gameNum': 0},
+                    {'pid': 10006, 'entryNum': 1, 'gameNum': 0},
+                ],
+            )
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
