@@ -834,6 +834,8 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(gate.dispatcher.rooms[r_tp_create['room_id']]['room_mode'], 'teamplay')
             r_tp = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 6}, client_ip='192.168.1.108')
             self.assertEqual(r_tp['game_sycom'], 'CS')
+            self.assertNotIn('gamerelay_index', r_tp)
+            self.assertNotIn('grid', r_tp)
             self.assertIn('gamerelay', r_tp)
             self.assertEqual(r_tp['gamerelay']['gamerelay_index'], 0)
             self.assertEqual(r_tp['gamerelay']['grid'], 1)
