@@ -1466,6 +1466,12 @@ class PES2018NCLDispatcher:
                 room_name = str(rpc.get('name') or f"Room {player['name']}")
                 max_p = _to_int(rpc.get('max_players'), 2) or 2
                 password = str(rpc.get('password') or '')
+                initial_env: Dict[str, Any] = {
+                    'gametime': 10,
+                    'pkOnOff': 'ON',
+                }
+                if isinstance(rpc.get('game_env'), dict):
+                    initial_env.update({str(k): v for k, v in rpc['game_env'].items() if v is not None})
                 room = {
                     'room_id': room_id,
                     'room_number': room_id,
@@ -1488,10 +1494,7 @@ class PES2018NCLDispatcher:
                     'players': [player['pid']],
                     'entry_map': {player['pid']: {'entry': 'FALSE', 'side': 'HOME'}},
                     'match_id': self.next_match_id,
-                    'gameenv': {
-                        'gametime': 10,
-                        'pkOnOff': 'ON',
-                    },
+                    'gameenv': initial_env,
                 }
                 self.next_match_id += 1
                 self.rooms[room_id] = room
@@ -1513,6 +1516,15 @@ class PES2018NCLDispatcher:
                 room = self.rooms.get(room_id)
                 is_new_joiner = False
                 if room:
+                    # Guard against stale SETENV/entry=TRUE from a previous match when host is alone
+                    if len(room['players']) <= 1 and room.get('status') != 'WAITING':
+                        room['status'] = 'WAITING'
+                        room['game_phase'] = 'WAIT'
+                        for mpid in room['players']:
+                            room.setdefault('entry_map', {})[mpid] = {
+                                'entry': 'FALSE',
+                                'side': room.get('entry_map', {}).get(mpid, {}).get('side', 'HOME'),
+                            }
                     if player['pid'] not in room['players']:
                         room['players'].append(player['pid'])
                         is_new_joiner = True
@@ -1968,8 +1980,19 @@ class PES2018NCLDispatcher:
                                     })
                             if not sess.get('is_quickmatch'):
                                 self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess))
-                        elif phase == 'WAIT' and sess.get('status') != 'WAITING':
+                        elif phase == 'WAIT' and (
+                            sess.get('status') != 'WAITING'
+                            or any(
+                                str(e.get('entry', 'FALSE')).upper() == 'TRUE'
+                                for e in sess.get('entry_map', {}).values()
+                            )
+                        ):
                             sess['status'] = 'WAITING'
+                            sess['game_phase'] = 'WAIT'
+                            for mpid in sess.get('players', []):
+                                prev_side = sess.get('entry_map', {}).get(mpid, {}).get('side', 'HOME')
+                                sess.setdefault('entry_map', {})[mpid] = {'entry': 'FALSE', 'side': prev_side}
+                            entries = self._build_room_entries(sess, player['pid'])
                             for mpid in sess['players']:
                                 peer = self.pid_info.get(mpid)
                                 if peer and peer.get('ip'):
@@ -1981,6 +2004,14 @@ class PES2018NCLDispatcher:
                                         'event': 'StateChanged',
                                         'owner_pid': int(sess['owner_pid']),
                                         'state': 'WAITING',
+                                    })
+                                    self.pending_pushes.setdefault(peer['ip'], []).append({
+                                        'msgid': 'CMD_WATCH_ENTRY_GAME',
+                                        'rqid': 1,
+                                        'client': 'NETCLIENT',
+                                        'result': 'NOERR',
+                                        'entry_count': len(entries),
+                                        'entrygame': entries,
                                     })
                             if not sess.get('is_quickmatch'):
                                 self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess))
@@ -2226,15 +2257,18 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_SET_GAMEENV':
-            game_env_update = {'gametime': 10, 'pkOnOff': 'ON'}
             with self.lock:
                 sess = self._get_active_session_unlocked(player)
+                merged_env = dict(sess.get('gameenv') or {'gametime': 10, 'pkOnOff': 'ON'}) if sess else {'gametime': 10, 'pkOnOff': 'ON'}
+                if isinstance(rpc.get('game_env'), dict):
+                    merged_env.update({str(k): v for k, v in rpc['game_env'].items() if v is not None})
+                if isinstance(rpc.get('gametime'), int):
+                    merged_env['gametime'] = int(rpc['gametime'])
+                if isinstance(rpc.get('pkOnOff'), str):
+                    merged_env['pkOnOff'] = str(rpc['pkOnOff'])
+                game_env_update = dict(merged_env)
                 if sess:
-                    if isinstance(rpc.get('gametime'), int):
-                        sess['gameenv']['gametime'] = int(rpc['gametime'])
-                    if isinstance(rpc.get('pkOnOff'), str):
-                        sess['gameenv']['pkOnOff'] = str(rpc['pkOnOff'])
-                    game_env_update = dict(sess['gameenv'])
+                    sess['gameenv'] = merged_env
                     if not sess.get('is_quickmatch'):
                         self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess))
                     targets = [self.pid_info.get(mpid) for mpid in sess['players']]

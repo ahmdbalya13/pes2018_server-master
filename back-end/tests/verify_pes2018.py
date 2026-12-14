@@ -1150,6 +1150,114 @@ class TestPES2018Server(unittest.TestCase):
             self.assertTrue(online_by_id['gaming442_'])
             self.assertFalse(online_by_id['old_account'])
 
+    def test_21_friendly_room_resets_entry_and_stale_setenv_after_match(self):
+        import tempfile
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import PES2018ServerState
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            state = PES2018ServerState(db_path=os.path.join(tmpdir, 'pes_room_reset.db'), log_dir=tmpdir)
+            disp = PES2018NCLDispatcher(
+                lan_ip='103.127.133.14',
+                gate_port=12000,
+                lobbies=state.lobbies,
+                matches=state.matches,
+                profiles=state.profiles,
+                subscriptions=state.subscriptions,
+            )
+            host_ip = '192.168.1.101'
+            guest_ip = '192.168.1.102'
+
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'host_ps3'}, client_ip=host_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'guest_ps3'}, client_ip=guest_ip)
+
+            create_resp = disp.handle_rpc({'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 2, 'name': 'Room Test'}, client_ip=host_ip)
+            room_id = create_resp['room_id']
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 2, 'room_id': room_id}, client_ip=guest_ip)
+
+            # Both players ready up and start match (SETENV)
+            disp.handle_rpc({'msgid': 'CMD_ENTRY_GAME', 'rqid': 3, 'entry': 'TRUE', 'side': 'HOME'}, client_ip=host_ip)
+            disp.handle_rpc({'msgid': 'CMD_ENTRY_GAME', 'rqid': 3, 'entry': 'TRUE', 'side': 'AWAY'}, client_ip=guest_ip)
+            disp.handle_rpc({'msgid': 'CMD_CHANGE_GAMEPHASE', 'rqid': 4, 'phase': 'SETENV'}, client_ip=host_ip)
+            self.assertEqual(disp.rooms[room_id]['status'], 'SETENV')
+
+            # Returning to lobby after match must reset status=WAITING AND entry=FALSE for all players
+            disp.pop_all_pending_pushes()
+            disp.handle_rpc({'msgid': 'CMD_CHANGE_GAMEPHASE', 'rqid': 5, 'phase': 'WAIT'}, client_ip=host_ip)
+            self.assertEqual(disp.rooms[room_id]['status'], 'WAITING')
+            for pid, entry_info in disp.rooms[room_id]['entry_map'].items():
+                self.assertEqual(entry_info['entry'], 'FALSE', f'pid={pid} entry should reset to FALSE')
+
+            # If guest leaves and room somehow still had SETENV, a new joiner must reset room to WAITING
+            disp.handle_rpc({'msgid': 'CMD_LEAVE_ROOM', 'rqid': 6}, client_ip=guest_ip)
+            disp.rooms[room_id]['status'] = 'SETENV'
+            disp.rooms[room_id]['entry_map'][disp.ip_to_pid[host_ip]] = {'entry': 'TRUE', 'side': 'HOME'}
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 7, 'room_id': room_id}, client_ip=guest_ip)
+            self.assertEqual(disp.rooms[room_id]['status'], 'WAITING')
+            self.assertEqual(disp.rooms[room_id]['entry_map'][disp.ip_to_pid[host_ip]]['entry'], 'FALSE')
+
+    def test_22_real_ps3_cmd_set_gameenv_nested_raw_blob_persists_all_settings(self):
+        import tempfile
+        from config.config import NCL_CONFIG
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import PES2018ServerState
+        from network.ncl_codec import NCLCodec
+
+        codec = NCLCodec(
+            blowfish_key=bytes.fromhex(NCL_CONFIG['blowfish_key_hex']),
+            endian=NCL_CONFIG['blowfish_endian'],
+            md5_mode=NCL_CONFIG['md5_mode'],
+        )
+        raw_frame = bytes.fromhex(
+            '5bff2ed45b9f2e6556941fde9b533f3a3aadb86f1f6d624d902c0271083b4713'
+            '145a0268ad1ce1e595429ae64ad4c40d0895c27c337c6d37648296cbc6254d26'
+            'd17d3ff9bcd3aec54c1f27523e3e85c3af594213cfd8ca86ae383686b7fa939c'
+            '11b92ac2d3e8c674c55337c02237dee8efa5106f096ee82615161f497370fb58'
+            'ab616c62f65601239a64102e18ea268dd7f528be09ece5901d92459709803662'
+            '8b2086b45e6c9d07f35758460b1ec94df32bd55ec327f725389e5c8780db1a2e'
+            '73e35aaab98546f4'
+        )
+        info = codec.decode_frame(raw_frame)
+        rpc = info['msgpack']
+        expected_env = {
+            'cpuLevel': 'NORMAL',
+            'gametime': 5,
+            'injury': 'NO',
+            'ball_type': 0,
+            'exGame': 'NO',
+            'pkOnOff': 'NO',
+            'substitution': 0,
+            'limitTime': 'SHORT',
+        }
+        self.assertEqual(rpc['msgid'], 'CMD_SET_GAMEENV')
+        self.assertEqual(rpc['game_env'], expected_env)
+        self.assertNotIn('svrtype', rpc['game_env'])
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            state = PES2018ServerState(db_path=os.path.join(tmpdir, 'pes_gameenv.db'), log_dir=tmpdir)
+            disp = PES2018NCLDispatcher(
+                lan_ip='192.168.1.10',
+                gate_port=12000,
+                lobbies=state.lobbies,
+                matches=state.matches,
+                profiles=state.profiles,
+                subscriptions=state.subscriptions,
+            )
+            host_ip = '192.168.1.35'
+            create_resp = disp.handle_rpc({'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 133, 'name': 'Room Test'}, client_ip=host_ip)
+            room_id = create_resp['room_id']
+
+            set_resp = disp.handle_rpc(rpc, client_ip=host_ip)
+            self.assertEqual(set_resp['result'], 'NOERR')
+            self.assertEqual(disp.rooms[room_id]['gameenv'], expected_env)
+
+            watch_resp = disp.handle_rpc({'msgid': 'CMD_WATCH_DECIDE_GAMEENV', 'rqid': 135}, client_ip=host_ip)
+            self.assertEqual(watch_resp['game_env'], expected_env)
+
+            wire = codec.encode_rpc_frame(watch_resp, seq=1)
+            roundtrip = codec.decode_frame(wire)
+            self.assertEqual(roundtrip['msgpack']['game_env'], expected_env)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
