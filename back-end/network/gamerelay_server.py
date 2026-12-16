@@ -43,6 +43,10 @@ class GameRelayHandler:
     REFERENCE_LINK_7B = bytes.fromhex('d20e42c27f241b')      # pkt #26, #54, #112
     REFERENCE_LINK_8B = bytes.fromhex('8ec12ed773057ab0')    # pkt #29, #60
     REFERENCE_PONG_TAIL = bytes.fromhex('71f658c6dd927001f934c73b241cb476')  # pkt #36/#40/#43/#46/#50 unxor[6:22]
+    REFERENCE_DATA_39B_TAIL = bytes.fromhex(
+        '71f658c6dd927301f934c73b241cb4761dd7ea31da22cdf54fb38d6e7c196291'
+    )  # pkt #56/#59/#65/#68/#73 unxor[6:38]
+    REFERENCE_KEEPALIVE_13B_TAIL = bytes.fromhex('31f65ac6cb92')  # pkt #70 unxor[6:12]
 
     def __init__(self, log_dir: Optional[str] = None, session_key: bytes = b'PESSERVERKEY2018'):
         self.log_dir = log_dir
@@ -136,6 +140,44 @@ class GameRelayHandler:
         body = b'\xe6' + u[2:6] + self.REFERENCE_PONG_TAIL
         return self.encode_wire_packet(0xAD, body, seed=0xB9)
 
+    def _next_server_seq_byte(self, addr: Tuple[str, int]) -> int:
+        with self._lock:
+            info = self._peers.setdefault(addr, {'first_seen': time.time(), 'last_seen': time.time()})
+            seq = int(info.get('s_seq', 0)) + 1
+            info['s_seq'] = seq
+            return (seq & 0xFF) ^ 0xDB
+
+    def _get_link_prefix(self, addr: Tuple[str, int], fallback: bytes = b'\x1f\xc5\x40') -> bytes:
+        with self._lock:
+            info = self._peers.get(addr) or {}
+            return info.get('link_prefix') or fallback
+
+    def _set_link_prefix(self, addr: Tuple[str, int], prefix: bytes) -> None:
+        with self._lock:
+            info = self._peers.setdefault(addr, {'first_seen': time.time(), 'last_seen': time.time()})
+            info['link_prefix'] = prefix
+
+    def build_data_39b(self, addr: Tuple[str, int]) -> bytes:
+        """
+        Build the 39-byte Server->Client reply observed right after client 35B
+        (teamplay_komunitas.pcap #56/#59/#65/#68/#73):
+          unxor = [hdr0, 0x45, link_prefix(3B), s_seq^0xDB, REFERENCE_DATA_39B_TAIL(32B), seed]
+        """
+        prefix = self._get_link_prefix(addr)
+        seq_b = self._next_server_seq_byte(addr)
+        body = b'\x45' + prefix + bytes([seq_b]) + self.REFERENCE_DATA_39B_TAIL
+        return self.encode_wire_packet(0x97, body, seed=0x3B)
+
+    def build_keepalive_13b(self, addr: Tuple[str, int]) -> bytes:
+        """
+        Build the 13-byte Server->Client reply observed in teamplay_komunitas.pcap #70:
+          unxor = [hdr0, 0xb4, link_prefix(3B), s_seq^0xDB, REFERENCE_KEEPALIVE_13B_TAIL(6B), seed]
+        """
+        prefix = self._get_link_prefix(addr)
+        seq_b = self._next_server_seq_byte(addr)
+        body = b'\xb4' + prefix + bytes([seq_b]) + self.REFERENCE_KEEPALIVE_13B_TAIL
+        return self.encode_wire_packet(0x9A, body, seed=0xBA)
+
     def _log_packet(self, direction: str, addr: Tuple[str, int], data: bytes, note: str = '') -> None:
         if not self._log_path:
             return
@@ -216,6 +258,8 @@ class GameRelayHandler:
             return True
 
         if len(data) == 20 and self.decode_wire_packet(data)[2:4] == b'\x1f\xc5':
+            u = self.decode_wire_packet(data)
+            self._set_link_prefix(addr, u[2:5])
             ack8 = self.build_ack_8b(data)
             pong23 = self.build_pong_23b(data)
             send_fn(ack8, addr)
@@ -225,7 +269,28 @@ class GameRelayHandler:
             self._log_packet('out', addr, pong23, note='pong_23b')
             logging.info(
                 f'[GameRelay:3479] Ping/Link 20B -> 8B+23B for {addr[0]}:{addr[1]} '
-                f'(seq=0x{self.decode_wire_packet(data)[5]:02x})'
+                f'(seq=0x{u[5]:02x})'
+            )
+            return True
+
+        # Active session frames after Link-Up (35B / 29B / 26B):
+        # Reply with 39B (#56/#59/#65/#68/#73) and 13B (#70) so PS3 completes
+        # GameRelay readiness and proceeds to CMD_SET_GAMEENV (room entry).
+        if len(data) in (35, 29, 26):
+            u = self.decode_wire_packet(data)
+            if u[2:4] == b'\x1f\xc5':
+                self._set_link_prefix(addr, u[2:5])
+            resp39 = self.build_data_39b(addr)
+            send_fn(resp39, addr)
+            self.packets_out += 1
+            self._log_packet('out', addr, resp39, note='data_39b')
+            if len(data) == 26:
+                resp13 = self.build_keepalive_13b(addr)
+                send_fn(resp13, addr)
+                self.packets_out += 1
+                self._log_packet('out', addr, resp13, note='keepalive_13b')
+            logging.info(
+                f'[GameRelay:3479] Session {len(data)}B -> 39B for {addr[0]}:{addr[1]}'
             )
             return True
 
