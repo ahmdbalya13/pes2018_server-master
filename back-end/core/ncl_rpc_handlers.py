@@ -1144,6 +1144,10 @@ class PES2018NCLDispatcher:
                 'result': 'NOERR',
                 'is_season_end': 'NO',
                 'division': 'D10',
+                'season_end_reason': 'NO',
+                'next_season_division': 'D10',
+                'relegation': 'NO',
+                'promotion': 'NO',
             }
 
         if msgid == 'CMD_JOIN_COMPLG_MODE':
