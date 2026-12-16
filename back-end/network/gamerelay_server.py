@@ -38,6 +38,12 @@ class GameRelayHandler:
         '189253'
     )
 
+    # Verified Session-1 S->C control replies from teamplay_komunitas.pcap
+    # (same session key derived from REFERENCE_HANDSHAKE_259B):
+    REFERENCE_LINK_7B = bytes.fromhex('d20e42c27f241b')      # pkt #26, #54, #112
+    REFERENCE_LINK_8B = bytes.fromhex('8ec12ed773057ab0')    # pkt #29, #60
+    REFERENCE_PONG_TAIL = bytes.fromhex('71f658c6dd927001f934c73b241cb476')  # pkt #36/#40/#43/#46/#50 unxor[6:22]
+
     def __init__(self, log_dir: Optional[str] = None, session_key: bytes = b'PESSERVERKEY2018'):
         self.log_dir = log_dir
         self.session_key = session_key
@@ -111,6 +117,25 @@ class GameRelayHandler:
         """
         return self.REFERENCE_HANDSHAKE_259B
 
+    def build_ack_8b(self, client_20b: bytes) -> bytes:
+        """
+        Build the 8-byte ACK for a 20B client frame (teamplay_komunitas.pcap #32/#48/#83):
+          unxor = [hdr0, 0x62, client_unxor[2:6], 0xf1, seed]
+        """
+        u = self.decode_wire_packet(client_20b)
+        body = b'\x62' + u[2:6] + b'\xf1'
+        return self.encode_wire_packet(0xBD, body, seed=0x91)
+
+    def build_pong_23b(self, client_20b: bytes) -> bytes:
+        """
+        Build the 23-byte PONG/LinkUp reply for a 20B client frame
+        (teamplay_komunitas.pcap #36/#40/#43/#46/#50):
+          unxor = [hdr0, 0xe6, client_unxor[2:6], REFERENCE_PONG_TAIL, seed]
+        """
+        u = self.decode_wire_packet(client_20b)
+        body = b'\xe6' + u[2:6] + self.REFERENCE_PONG_TAIL
+        return self.encode_wire_packet(0xAD, body, seed=0xB9)
+
     def _log_packet(self, direction: str, addr: Tuple[str, int], data: bytes, note: str = '') -> None:
         if not self._log_path:
             return
@@ -178,6 +203,32 @@ class GameRelayHandler:
             return True
 
         self._touch_peer(addr, now)
+
+        # Session-1 Link-Up control frames observed right after 7B -> 259B:
+        #   - 24B client frame -> server sends 7B (#26) + 8B (#29)
+        #   - 20B client ping/link frame (unxor[2:4] == 1f c5) -> server sends 8B ACK + 23B PONG
+        if len(data) == 24:
+            for resp, note in ((self.REFERENCE_LINK_7B, 'link_7b'), (self.REFERENCE_LINK_8B, 'link_8b')):
+                send_fn(resp, addr)
+                self.packets_out += 1
+                self._log_packet('out', addr, resp, note=note)
+            logging.info(f'[GameRelay:3479] Link-Up 24B -> 7B+8B for {addr[0]}:{addr[1]}')
+            return True
+
+        if len(data) == 20 and self.decode_wire_packet(data)[2:4] == b'\x1f\xc5':
+            ack8 = self.build_ack_8b(data)
+            pong23 = self.build_pong_23b(data)
+            send_fn(ack8, addr)
+            send_fn(pong23, addr)
+            self.packets_out += 2
+            self._log_packet('out', addr, ack8, note='ack_8b')
+            self._log_packet('out', addr, pong23, note='pong_23b')
+            logging.info(
+                f'[GameRelay:3479] Ping/Link 20B -> 8B+23B for {addr[0]}:{addr[1]} '
+                f'(seq=0x{self.decode_wire_packet(data)[5]:02x})'
+            )
+            return True
+
         peers = self.get_active_peers(exclude=addr)
         if peers:
             for peer_addr in peers:
