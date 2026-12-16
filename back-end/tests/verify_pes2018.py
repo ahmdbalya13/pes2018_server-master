@@ -833,12 +833,13 @@ class TestPES2018Server(unittest.TestCase):
             }, client_ip='192.168.1.108')
             self.assertEqual(gate.dispatcher.rooms[r_tp_create['room_id']]['room_mode'], 'teamplay')
             r_tp = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 6}, client_ip='192.168.1.108')
-            self.assertEqual(r_tp['game_sycom'], 'CS')
+            self.assertEqual(r_tp['game_sycom'], 'P2P')
             self.assertNotIn('gamerelay_index', r_tp)
             self.assertNotIn('grid', r_tp)
             self.assertIn('gamerelay', r_tp)
             self.assertEqual(r_tp['gamerelay']['gamerelay_index'], 0)
             self.assertEqual(r_tp['gamerelay']['grid'], 1)
+            self.assertEqual(r_tp['gamerelay']['sg_identifier'], '')
             self.assertEqual(r_tp['gamerelay']['port'], 3479)
 
             r_friendly_again = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 7}, client_ip='192.168.1.106')
@@ -1437,17 +1438,17 @@ class TestPES2018Server(unittest.TestCase):
             self.assertIn('KeyExchangeEncryptionKey', proto_opt['CS']['Domain'])
 
             relay_lan = disp.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 3}, client_ip=lan_ip)
-            self.assertEqual(relay_lan['game_sycom'], 'CS')
+            self.assertEqual(relay_lan['game_sycom'], 'P2P')
             self.assertIn('gamerelay', relay_lan)
             self.assertEqual(relay_lan['gamerelay']['ip_addr'], '192.168.1.10')
-            self.assertEqual(relay_lan['gamerelay']['sg_identifier'], '192.168.1.10')
+            self.assertEqual(relay_lan['gamerelay']['sg_identifier'], '')
             self.assertEqual(relay_lan['gamerelay']['port'], 3479)
             self.assertEqual(relay_lan['gamerelay']['grid'], 1)
 
             # Public client gets public_ip via split-horizon
             disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 10, 'online_mode': 'MULTI'}, client_ip=pub_ip)
             relay_pub = disp.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 11}, client_ip=pub_ip)
-            self.assertEqual(relay_pub['game_sycom'], 'CS')
+            self.assertEqual(relay_pub['game_sycom'], 'P2P')
             self.assertEqual(relay_pub['gamerelay']['ip_addr'], '103.127.133.14')
 
             # 2. Leaving MULTI and entering FREE preserves proven P2P Friendly Match behavior
@@ -1496,13 +1497,20 @@ class TestPES2018Server(unittest.TestCase):
                     self.assertEqual(len(stun_resp), 44)
                     self.assertEqual(struct.unpack('!H', stun_resp[:2])[0], 0x0101)
 
-                    # 2. 7B ping probe receives 7B echo response
-                    ping7 = bytes.fromhex('fe635429223f1e')
-                    c1.sendto(ping7, addr)
-                    pong7, _ = c1.recvfrom(1024)
-                    self.assertEqual(pong7, ping7)
+                    # 2. 7B probe receives verified 259B wire-encoded KeyExchange response
+                    probe7 = bytes.fromhex('c6236bc861e32c')
+                    c1.sendto(probe7, addr)
+                    hs7, _ = c1.recvfrom(1024)
+                    self.assertEqual(len(hs7), 259)
+                    self.assertEqual(hs7, GameRelayHandler.REFERENCE_HANDSHAKE_259B)
 
-                    # 3. 18B GameRelay probes receive 259B handshake responses
+                    # Verify wire codec round-trip on real pcap 20B frame
+                    sample20 = bytes.fromhex('a67c8e915414cebf4913d5089aebfa1327e0dbff')
+                    dec20 = GameRelayHandler.decode_wire_packet(sample20)
+                    reenc20 = GameRelayHandler.encode_wire_packet(dec20[0], dec20[1:-1], dec20[-1])
+                    self.assertEqual(reenc20, sample20)
+
+                    # 3. 18B GameRelay probes also receive 259B handshake responses
                     probe1 = b'\x01\x02\x03\x04\x05\x06\x07' + (b'\x00' * 11)
                     probe2 = b'\xaa\xbb\xcc\xdd\xee\xff\x01' + (b'\x00' * 11)
                     c1.sendto(probe1, addr)
@@ -1513,7 +1521,7 @@ class TestPES2018Server(unittest.TestCase):
                     hs2, _ = c2.recvfrom(1024)
                     self.assertEqual(len(hs2), 259)
 
-                    # 3. Subsequent relay frame from c1 forwards to c2
+                    # 4. Subsequent relay frame from c1 forwards to c2
                     payload = b'\x03\x00\x10\x20TEST_RELAY_FRAME'
                     c1.sendto(payload, addr)
                     fwd, _ = c2.recvfrom(1024)
@@ -1524,7 +1532,7 @@ class TestPES2018Server(unittest.TestCase):
 
                 jsonl_path = os.path.join(tmpdir, 'gamerelay_3479_packets.jsonl')
                 self.assertTrue(os.path.exists(jsonl_path))
-                self.assertEqual(relay_handler.handshakes, 2)
+                self.assertEqual(relay_handler.handshakes, 3)
                 self.assertEqual(relay_handler.relayed_packets, 1)
             finally:
                 stun_srv.stop()

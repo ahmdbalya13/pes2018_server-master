@@ -1483,17 +1483,18 @@ class PES2018NCLDispatcher:
                 'result': 'NOERR',
                 'game_sycom': 'P2P',
             }
-            # Team Play 11v11 uses the NTL/GameRelay CS path with a nested 'gamerelay' object.
+            # Team Play 11v11 uses game_sycom='P2P' with a nested 'gamerelay' object
+            # (verified directly from teamplay_komunitas.pcap frames #44 and #89).
             # Friendly 1v1 and Quick Match keep the proven P2P response without any relay object.
             if self._is_teamplay_session(player):
                 advertise_ip = self.resolve_ip_for_client(client_ip)
-                resp['game_sycom'] = 'CS'
+                resp['game_sycom'] = 'P2P'
                 resp['gamerelay'] = {
                     'gamerelay_index': _to_int(rpc.get('gamerelay_index'), 0),
                     'grid': _to_int(rpc.get('grid'), 1) or 1,
-                    'sg_identifier': str(rpc.get('sg_identifier') or advertise_ip),
                     'ip_addr': str(rpc.get('ip_addr') or advertise_ip),
                     'port': _to_int(rpc.get('port'), 3479) or 3479,
+                    'sg_identifier': str(rpc.get('sg_identifier') or ''),
                 }
             return resp
 
