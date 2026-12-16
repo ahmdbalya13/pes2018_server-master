@@ -1135,6 +1135,17 @@ class PES2018NCLDispatcher:
                 },
             }
 
+        if msgid == 'CMD_FINISH_SEASON':
+            # Force season active; prevent PS3 from thinking season ended and getting relegated
+            return {
+                'msgid': 'CMD_FINISH_SEASON',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'is_season_end': 'NO',
+                'division': 'D10',
+            }
+
         if msgid == 'CMD_JOIN_COMPLG_MODE':
             return {
                 'msgid': 'CMD_JOIN_COMPLG_MODE',
