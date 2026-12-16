@@ -2264,6 +2264,25 @@ class PES2018NCLDispatcher:
                                     pair_info, rqid=watch_rqid, fallback_player=peer, matching_state='FINISH'
                                 )
                             )
+            # Online Division (OC_RANK): push SEARCHING when waiting for opponent
+            # so PS3 doesn't hang on loading screen with no response.
+            if matching_type == 'OC_RANK' and len(same_mode) < 2:
+                watch_rqid = int(player.get('watch_matching_rqid') or player.get('start_matching_rqid', 1))
+                pushes = self.pending_pushes.setdefault(player['ip'], [])
+                pushes.append({
+                    'msgid': 'CMD_WATCH_MATCHING',
+                    'rqid': watch_rqid,
+                    'client': 'NETCLIENT',
+                    'result': 'NOERR',
+                    'player_num': 1,
+                    'member': [],
+                    'matching_state': 'SEARCHING',
+                    'is_pes_league_mode': 'NO',
+                    'is_special_match': 'NO',
+                    'special_match_rate': 0,
+                    'ping': 0,
+                    'is_first_rookie_match': 'NO',
+                })
             return {
                 'msgid': 'CMD_START_MATCHING',
                 'rqid': rqid,
