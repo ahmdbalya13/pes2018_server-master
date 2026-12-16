@@ -1112,6 +1112,7 @@ class PES2018NCLDispatcher:
                 'rqid': rqid,
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
+                'is_season_end': 'NO',  # Force season active; override client-side CMD_FINISH_SEASON state
                 'name': str(target['name']),
                 'xuid': 0,
                 'xuid_one': 'NotImplement',
