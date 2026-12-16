@@ -7,6 +7,8 @@ import time
 from datetime import datetime
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from network.gamerelay_session1_data import SESSION1_S2C_TIMED
+
 
 class GameRelayHandler:
     """
@@ -38,54 +40,9 @@ class GameRelayHandler:
         '189253'
     )
 
-    # Verified Session-1 S->C packet sequence (#26..#148) from
-    # teamplay_komunitas.pcap (100% valid under REFERENCE_HANDSHAKE_259B's
-    # session key, with original raw[0] header/checksum bytes intact).
-    REFERENCE_SESSION_S2C = (
-        bytes.fromhex('d20e42c27f241b'),  # #26 (7B)
-        bytes.fromhex('8ec12ed773057ab0'),  # #29 (8B)
-        bytes.fromhex('bd42203ffaba6091'),  # #32 (8B)
-        bytes.fromhex('adf01609cc8c5524d28a4c910373728bbf7843677bcfb9'),  # #36 (23B)
-        bytes.fromhex('b7e10718dd9d4534c29a5c811363629baf6853776bdfa9'),  # #40 (23B)
-        bytes.fromhex('b2d83e21e4a47b0afca462bf2d5d5ca591566d4955e197'),  # #43 (23B)
-        bytes.fromhex('a9f7110ecb8b5524d28a4c910373728bbf7843677bcfb9'),  # #46 (23B)
-        bytes.fromhex('a34b2936f3b36e9f'),  # #48 (8B)
-        bytes.fromhex('aaf5130cc9895524d28a4c910373728bbf7843677bcfb9'),  # #50 (23B)
-        bytes.fromhex('d20e42c27f241b'),  # #54 (7B)
-        bytes.fromhex('9780c5da1f5f8cfd0b539548daa9a85165a299bda115637ea94372a88a47b2fd4ec3add1c8aa3b'),  # #56 (39B)
-        bytes.fromhex('b481c4db1e5e8cfd0b539548daa9a85165a299bda115637ea94372a88a47b2fd4ec3add1c8aa3b'),  # #59 (39B)
-        bytes.fromhex('8ec12ed773057ab0'),  # #60 (8B)
-        bytes.fromhex('bd42203ffaba6091'),  # #63 (8B)
-        bytes.fromhex('a480c5da1f5f8eff0951974ad8abaa5367a09bbfa317617cab4170aa8845b0ff4cc1afd3caa839'),  # #65 (39B)
-        bytes.fromhex('a897d2cd084898e91f47815ccebdbc4571b68da9b501776abd5766bc9e53a6e95ad7b9c5dcbe2f'),  # #68 (39B)
-        bytes.fromhex('9a41f5ea2f6fb8897f25e328ba'),  # #70 (13B)
-        bytes.fromhex('b9f5b0af6a2afc8d7b23e538aad9d82115d2e9cdd165130ed93302d8fa37c28d3eb3dda1b8da4b'),  # #73 (39B)
-        bytes.fromhex('afbf302feaaa7f0ef8a066bb295a5ba296516a4e52e6908d58b283597be6410ebd305e203bc95d0b5a2e3597e0'),  # #77 (45B)
-        bytes.fromhex('9f901f00c5855120d68e48950774758cb87f44607cc8bea3769cad7755c86f20931e700e15e7732574001bb9ce'),  # #81 (45B)
-        bytes.fromhex('b95d3f20e5a56e9f'),  # #83 (8B)
-        bytes.fromhex('8f72fee12464aedf2971b76af88b8a734780bb9f8337415c89635288aa3790df6ce18ff1ea188cda8bffe44631'),  # #86 (45B)
-        bytes.fromhex('9a9b140bce8e4736c0985e831162639aae6952766adea8b5608abb6143de79368508661803f1653362160dafd8'),  # #90 (45B)
-        bytes.fromhex('b782756aafef2756a0f83ee3710203face0932160abec8d500eadb0123'),  # #94 (29B)
-        bytes.fromhex('8982c8d712529dec1a428459cbb8b94074b388acb004726fb85263b99855a0ef5cd0bec2dbb923'),  # #97 (39B)
-        bytes.fromhex('b697ddc2074789f80e56904ddfacad5460a79cb8a410667bac4677ad8c41b4fb48c4aad6cfad37'),  # #101 (39B)
-        bytes.fromhex('a067e9f63373be8f7923e51486'),  # #102 (13B)
-        bytes.fromhex('a7b9f3ec2969a5d4227abc61f38081784c8bb094883c4a57806a5b81a06d98d764e886fae3811b'),  # #106 (39B)
-        bytes.fromhex('8678332ce9a96a1bedb573ae3c4f4eb783447f5b47f385984fa5944e6fa25718ab2749352c4ed4'),  # #110 (39B)
-        bytes.fromhex('d20e42c27f241b'),  # #112 (7B)
-        bytes.fromhex('a56a0817d29250a1'),  # #114 (8B)
-        bytes.fromhex('998e7966a3e32253a5fd3be6740706ffcb0c37130fbbcdd005efde0425'),  # #116 (29B)
-        bytes.fromhex('8ec12ed773057ab0'),  # #117 (8B)
-        bytes.fromhex('bd42203ffaba6091'),  # #121 (8B)
-        bytes.fromhex('a4a3e8f73272b2c3356dab76e497966f5b9ca7839f2b5d40977d4c96b67b8ec172fd93eff6940f'),  # #122 (39B)
-        bytes.fromhex('afb0fbe42161a6d72179bf62f083827b4f88b3978b3f495483695882a26f9ad566e987fbe2801b'),  # #126 (39B)
-        bytes.fromhex('be91dac5004086f701599f42d0a3a25b6fa893b7ab1f6974a34978a2824fbaf546c9a7dbc2a03b'),  # #130 (39B)
-        bytes.fromhex('9b9ad1ce0b4b8eff0951974ad8abaa5367a09bbfa317617cab4170aa8a47b2fd4ec1afd3caa833'),  # #134 (39B)
-        bytes.fromhex('ae6a0a15d090546593c90f9002'),  # #136 (13B)
-        bytes.fromhex('b0897e61a4e41f6e98c006db493a3bc2f6310a2e3286f0ed38d2e33919'),  # #139 (29B)
-        bytes.fromhex('a7b2455a9fdf2554a2fa3ce1730001f8cc0b301408bccad702e8d90323'),  # #143 (29B)
-        bytes.fromhex('a36f0d12d7976e9f'),  # #146 (8B)
-        bytes.fromhex('bf84736ca9e9116096ce08d5473435ccf83f04203c88fee336dced3717'),  # #148 (29B)
-    )
+    # Verified Session-1 S->C timed packet sequence (0..10s after 259B)
+    # from teamplay_komunitas.pcap (100% valid under REFERENCE_HANDSHAKE_259B).
+    REFERENCE_SESSION_S2C_TIMED = SESSION1_S2C_TIMED
 
     def __init__(self, log_dir: Optional[str] = None, session_key: bytes = b'PESSERVERKEY2018'):
         self.log_dir = log_dir
@@ -274,6 +231,7 @@ class GameRelayHandler:
             self._touch_peer(addr, now, nonce=data[:7])
             with self._lock:
                 self._peers[addr]['replay_idx'] = 0
+                self._peers[addr]['hs_time'] = now
                 self._peers[addr]['s_seq'] = 0
             resp = self.build_handshake_response(data)
             send_fn(resp, addr)
@@ -288,29 +246,34 @@ class GameRelayHandler:
 
         self._touch_peer(addr, now)
 
-        # Drive the verified Session-1 S->C sequence (#26..#148) with original
-        # raw[0] header/checksum bytes intact so PS3 validates every frame.
+        # Drive the verified Session-1 S->C sequence (0..10s, 191 frames) paced
+        # by elapsed time since 259B handshake so PS3 receives the exact Link-Up
+        # & AccessLineTester stream at natural ~50ms cadence.
         is_session_frame = (
-            len(data) in (24, 27, 35, 29, 26)
+            len(data) in (24, 27, 35, 36, 34, 31, 29, 26, 28, 38, 43, 46, 47)
             or (len(data) == 20 and self.decode_wire_packet(data)[2:4] == b'\x1f\xc5')
         )
         if is_session_frame:
+            to_send = []
             with self._lock:
                 info = self._peers.setdefault(addr, {'first_seen': now, 'last_seen': now})
+                hs_time = float(info.get('hs_time', now))
+                elapsed = now - hs_time
                 idx = int(info.get('replay_idx', 0))
-                if idx < len(self.REFERENCE_SESSION_S2C):
-                    resp = self.REFERENCE_SESSION_S2C[idx]
-                    info['replay_idx'] = idx + 1
-                else:
-                    # Keep session alive after #148 by cycling the last 4 frames
-                    resp = self.REFERENCE_SESSION_S2C[-4 + (idx % 4)]
-                    info['replay_idx'] = idx + 1
-            send_fn(resp, addr)
-            self.packets_out += 1
-            self._log_packet('out', addr, resp, note=f'session_s2c_{idx}')
-            logging.info(
-                f'[GameRelay:3479] Session {len(data)}B -> S2C[{idx}] ({len(resp)}B) for {addr[0]}:{addr[1]}'
-            )
+                seq_list = self.REFERENCE_SESSION_S2C_TIMED
+                while idx < len(seq_list) and elapsed >= seq_list[idx][0]:
+                    to_send.append((idx, seq_list[idx][1]))
+                    idx += 1
+                info['replay_idx'] = idx
+            for sent_idx, resp in to_send:
+                send_fn(resp, addr)
+                self.packets_out += 1
+                self._log_packet('out', addr, resp, note=f'session_s2c_{sent_idx}')
+            if to_send:
+                logging.info(
+                    f'[GameRelay:3479] Session {len(data)}B -> sent {len(to_send)} S2C '
+                    f'(up to #{to_send[-1][0]}, t={elapsed:.2f}s) for {addr[0]}:{addr[1]}'
+                )
             return True
 
         peers = self.get_active_peers(exclude=addr)
