@@ -1538,6 +1538,51 @@ class TestPES2018Server(unittest.TestCase):
                 stun_srv.stop()
                 t.join(timeout=2.0)
 
+    def test_24_teamplay_entries_and_leave_game_resets_room_to_waiting(self):
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+
+        disp = PES2018NCLDispatcher(lan_ip='192.168.1.10', gate_port=12000, http_port=80)
+        p1_ip = '192.168.1.35'
+        p2_ip = '192.168.1.36'
+
+        disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'host_tp', 'npid': {'opt': b'a1idps3\x00'}}, client_ip=p1_ip)
+        disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'guest_tp', 'npid': {'opt': b'a2idps3\x00'}}, client_ip=p2_ip)
+        disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 3, 'online_mode': 'MULTI'}, client_ip=p1_ip)
+        disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 4, 'online_mode': 'MULTI'}, client_ip=p2_ip)
+
+        r_create = disp.handle_rpc({
+            'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 5, 'name': 'Room TP',
+            'match_type': 'MULTI', 'max_players': 22,
+        }, client_ip=p1_ip)
+        rid = r_create['room_id']
+
+        # In Team Play, CMD_GET_ENTRY_GAME must include all room players (1 -> 2 after join)
+        eg1 = disp.handle_rpc({'msgid': 'CMD_GET_ENTRY_GAME', 'rqid': 6}, client_ip=p1_ip)
+        self.assertEqual(eg1['entry_count'], 1)
+
+        disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 7, 'room_id': rid}, client_ip=p2_ip)
+        eg2 = disp.handle_rpc({'msgid': 'CMD_GET_ENTRY_GAME', 'rqid': 8}, client_ip=p1_ip)
+        self.assertEqual(eg2['entry_count'], 2)
+
+        # Match starts -> status becomes SETENV
+        disp.handle_rpc({'msgid': 'CMD_SET_GAMEMEMBER', 'rqid': 9}, client_ip=p1_ip)
+        self.assertEqual(disp.rooms[rid]['status'], 'SETENV')
+        disp.pop_pending_pushes(p1_ip)
+        disp.pop_pending_pushes(p2_ip)
+
+        # Match ends via CMD_SEND_GAME_RESULT / CMD_LEAVE_GAME -> status MUST reset to WAITING
+        disp.handle_rpc({'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 10}, client_ip=p1_ip)
+        self.assertEqual(disp.rooms[rid]['status'], 'WAITING')
+        pushes_p1 = disp.pop_pending_pushes(p1_ip)
+        state_pushes = [p for p in pushes_p1 if p.get('msgid') == 'CMD_WATCH_ROOMSTATE']
+        self.assertTrue(any(p.get('state') == 'WAITING' for p in state_pushes))
+
+        # Verify CMD_LEAVE_GAME also resets if SETENV is entered again
+        disp.handle_rpc({'msgid': 'CMD_SET_GAMEMEMBER', 'rqid': 11}, client_ip=p1_ip)
+        self.assertEqual(disp.rooms[rid]['status'], 'SETENV')
+        disp.handle_rpc({'msgid': 'CMD_LEAVE_GAME', 'rqid': 12}, client_ip=p1_ip)
+        self.assertEqual(disp.rooms[rid]['status'], 'WAITING')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
