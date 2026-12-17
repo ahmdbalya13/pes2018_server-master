@@ -139,6 +139,40 @@
                 placeholder="Contoh: Transfer a.n. Linggar / WA 0812-xxxx"
             />
 
+            <div class="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/50">
+                <label class="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                    Upload Bukti Pembayaran (Opsional — bisa juga diunggah setelah QRIS tampil)
+                </label>
+                <p class="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Format JPG, PNG, atau WEBP maksimal 4 MB.
+                </p>
+                <input
+                    type="file"
+                    wire:model="paymentProof"
+                    accept="image/*"
+                    data-test="self-order-proof-input"
+                    class="mt-2 block w-full text-xs text-zinc-600 file:me-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-blue-700 hover:file:bg-blue-100 dark:text-zinc-300 dark:file:bg-blue-950 dark:file:text-blue-300"
+                />
+                <div wire:loading wire:target="paymentProof" class="mt-1.5 text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                    Mengunggah gambar...
+                </div>
+                @error('paymentProof')
+                    <div class="mt-1.5 text-xs font-medium text-red-600 dark:text-red-400">{{ $message }}</div>
+                @enderror
+                @if ($paymentProof)
+                    <div class="mt-2.5 flex items-center gap-3">
+                        <img
+                            src="{{ $paymentProof->temporaryUrl() }}"
+                            alt="Preview Bukti Pembayaran"
+                            class="h-16 w-16 rounded-lg border border-zinc-200 object-cover dark:border-zinc-700"
+                        />
+                        <span class="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                            Siap dikirim bersama pengajuan tagihan.
+                        </span>
+                    </div>
+                @endif
+            </div>
+
             <flux:button
                 type="submit"
                 variant="primary"
@@ -233,6 +267,110 @@
                         {{ $paymentNote }}
                     </p>
                 </div>
+            </div>
+
+            <!-- Upload / Preview Bukti Pembayaran pada Tagihan Aktif -->
+            <div class="mt-4 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h4 class="text-xs font-bold text-zinc-900 dark:text-white">
+                            Bukti Pembayaran
+                        </h4>
+                        <p class="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                            Unggah screenshot / foto struk transfer agar admin dapat segera memverifikasi pembayaran Anda.
+                        </p>
+                    </div>
+
+                    @if ($activeOrder->hasPaymentProof())
+                        <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+                            <flux:icon.check-circle class="size-3.5" />
+                            Bukti Terunggah
+                        </span>
+                    @else
+                        <span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                            <flux:icon.exclamation-triangle class="size-3.5" />
+                            Belum Ada Bukti
+                        </span>
+                    @endif
+                </div>
+
+                @if ($proofStatusMessage !== '')
+                    <div class="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                        {{ $proofStatusMessage }}
+                    </div>
+                @endif
+
+                @if ($activeOrder->hasPaymentProof())
+                    <div class="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
+                        <a
+                            href="{{ route('billing.proof', $activeOrder) }}?v={{ $activeOrder->updated_at?->timestamp }}"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="shrink-0"
+                        >
+                            <img
+                                src="{{ route('billing.proof', $activeOrder) }}?v={{ $activeOrder->updated_at?->timestamp }}"
+                                alt="Bukti Pembayaran {{ $activeOrder->order_code }}"
+                                class="h-20 w-20 rounded-lg border border-zinc-200 object-cover transition hover:opacity-85 dark:border-zinc-700"
+                            />
+                        </a>
+                        <div class="space-y-1 text-xs">
+                            <div class="font-semibold text-zinc-900 dark:text-white">
+                                Bukti pembayaran sudah diterima
+                            </div>
+                            <a
+                                href="{{ route('billing.proof', $activeOrder) }}?v={{ $activeOrder->updated_at?->timestamp }}"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                class="inline-flex items-center gap-1 font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                            >
+                                Lihat gambar penuh &rarr;
+                            </a>
+                        </div>
+                    </div>
+                @endif
+
+                @if ($activeOrder->status === 'pending')
+                    <form wire:submit="uploadPaymentProof" class="mt-3 space-y-3">
+                        <input
+                            type="file"
+                            wire:model="activeOrderProof"
+                            accept="image/*"
+                            data-test="active-order-proof-input"
+                            class="block w-full text-xs text-zinc-600 file:me-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-blue-700 hover:file:bg-blue-100 dark:text-zinc-300 dark:file:bg-blue-950 dark:file:text-blue-300"
+                        />
+                        <div wire:loading wire:target="activeOrderProof" class="text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                            Memuat preview bukti pembayaran...
+                        </div>
+                        @error('activeOrderProof')
+                            <div class="text-xs font-medium text-red-600 dark:text-red-400">{{ $message }}</div>
+                        @enderror
+
+                        @if ($activeOrderProof)
+                            <div class="flex items-center gap-3">
+                                <img
+                                    src="{{ $activeOrderProof->temporaryUrl() }}"
+                                    alt="Preview Bukti Baru"
+                                    class="h-16 w-16 rounded-lg border border-zinc-200 object-cover dark:border-zinc-700"
+                                />
+                                <span class="text-[11px] text-zinc-600 dark:text-zinc-300">
+                                    Klik tombol di bawah untuk mengirim bukti ini.
+                                </span>
+                            </div>
+                        @endif
+
+                        <flux:button
+                            type="submit"
+                            size="sm"
+                            variant="primary"
+                            icon="arrow-up-tray"
+                            data-test="active-order-proof-submit-btn"
+                            class="cursor-pointer"
+                        >
+                            {{ $activeOrder->hasPaymentProof() ? 'Ganti Bukti Pembayaran' : 'Kirim Bukti Pembayaran' }}
+                        </flux:button>
+                    </form>
+                @endif
             </div>
         </section>
     @endif

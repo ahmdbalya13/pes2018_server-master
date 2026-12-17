@@ -2,6 +2,7 @@
 
 use App\Http\Middleware\EnsureSuperAdmin;
 use App\Models\BillingConfig;
+use App\Models\BillingOrder;
 use App\Models\ServerNews;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
@@ -25,6 +26,13 @@ Route::get('billing/qris-image', function () {
 
     return Storage::disk('public')->response($path);
 })->name('billing.qris');
+Route::get('billing/bukti/{order}', function (BillingOrder $order) {
+    if (! $order->payment_proof_path || ! Storage::disk('public')->exists($order->payment_proof_path)) {
+        abort(404);
+    }
+
+    return Storage::disk('public')->response($order->payment_proof_path);
+})->name('billing.proof');
 
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::view('dashboard', 'dashboard')->name('dashboard');

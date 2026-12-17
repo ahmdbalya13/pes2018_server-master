@@ -232,27 +232,66 @@
             <div class="mt-3.5 space-y-2.5">
                 @foreach ($pendingOrders as $order)
                     <div class="flex flex-col justify-between gap-3 rounded-xl border border-amber-200/90 bg-white p-3.5 sm:flex-row sm:items-center dark:border-amber-900/50 dark:bg-zinc-900">
-                        <div class="space-y-1">
-                            <div class="flex flex-wrap items-center gap-2">
-                                <span class="rounded bg-amber-100 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-950 dark:text-amber-300">
-                                    {{ $order->order_code }}
-                                </span>
-                                <span class="font-mono text-sm font-extrabold text-zinc-900 dark:text-white">
-                                    {{ $order->psn_id }}
-                                </span>
-                                <span class="text-xs font-semibold text-blue-700 dark:text-blue-400">
-                                    {{ $order->plan_label }} • {{ $order->formattedAmount() }}
-                                </span>
-                            </div>
-                            <div class="text-xs text-zinc-600 dark:text-zinc-300">
-                                @if ($order->player_note)
-                                    Catatan user: <strong>{{ $order->player_note }}</strong> •
-                                @endif
-                                Diajukan {{ $order->created_at?->timezone(config('app.timezone', 'Asia/Jakarta'))->format('d/m H:i') }}
+                        <div class="flex items-start gap-3">
+                            @if ($order->hasPaymentProof())
+                                <a
+                                    href="{{ route('billing.proof', $order) }}?v={{ $order->updated_at?->timestamp }}"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="Klik untuk memperbesar bukti pembayaran"
+                                    class="shrink-0"
+                                >
+                                    <img
+                                        src="{{ route('billing.proof', $order) }}?v={{ $order->updated_at?->timestamp }}"
+                                        alt="Bukti {{ $order->order_code }}"
+                                        class="h-14 w-14 rounded-lg border border-emerald-300 object-cover transition hover:opacity-85 dark:border-emerald-800"
+                                    />
+                                </a>
+                            @endif
+
+                            <div class="space-y-1">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="rounded bg-amber-100 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-950 dark:text-amber-300">
+                                        {{ $order->order_code }}
+                                    </span>
+                                    <span class="font-mono text-sm font-extrabold text-zinc-900 dark:text-white">
+                                        {{ $order->psn_id }}
+                                    </span>
+                                    <span class="text-xs font-semibold text-blue-700 dark:text-blue-400">
+                                        {{ $order->plan_label }} • {{ $order->formattedAmount() }}
+                                    </span>
+                                    @if ($order->hasPaymentProof())
+                                        <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+                                            Ada Bukti Bayar
+                                        </span>
+                                    @else
+                                        <span class="inline-flex items-center gap-1 rounded-full bg-zinc-200/80 px-2 py-0.5 text-[10px] font-semibold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                                            Belum Upload Bukti
+                                        </span>
+                                    @endif
+                                </div>
+                                <div class="text-xs text-zinc-600 dark:text-zinc-300">
+                                    @if ($order->player_note)
+                                        Catatan user: <strong>{{ $order->player_note }}</strong> •
+                                    @endif
+                                    Diajukan {{ $order->created_at?->timezone(config('app.timezone', 'Asia/Jakarta'))->format('d/m H:i') }}
+                                </div>
                             </div>
                         </div>
 
-                        <div class="flex shrink-0 items-center gap-2">
+                        <div class="flex shrink-0 flex-wrap items-center gap-2">
+                            @if ($order->hasPaymentProof())
+                                <a
+                                    href="{{ route('billing.proof', $order) }}?v={{ $order->updated_at?->timestamp }}"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-test="view-order-proof-{{ $order->id }}"
+                                    class="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/60"
+                                >
+                                    <flux:icon.photo class="size-3.5" />
+                                    Lihat Bukti
+                                </a>
+                            @endif
                             <flux:button
                                 size="xs"
                                 variant="primary"

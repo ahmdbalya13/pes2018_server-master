@@ -1679,6 +1679,14 @@ class TestPES2018Server(unittest.TestCase):
             gr.handle_packet(b'\xaa' * 35, addr, lambda b, a: sent.append(b))
             self.assertGreater(len(sent), 0)
 
+            # 5. Multi-player relay: post-handshake 35B frame from peer1 is forwarded to peer2
+            peer2 = ('192.168.1.6', 41000)
+            gr.handle_packet(bytes.fromhex('df4d20a678059e'), peer2, lambda b, a: None)
+            relayed = []
+            payload_35b = b'\xbb' * 35
+            gr.handle_packet(payload_35b, addr, lambda b, a: relayed.append((a, b)))
+            self.assertTrue(any(dest == peer2 and pkt == payload_35b for dest, pkt in relayed))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
