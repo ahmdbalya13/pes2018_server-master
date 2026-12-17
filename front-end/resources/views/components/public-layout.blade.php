@@ -154,6 +154,25 @@
             {{ $slot }}
         </main>
 
+        <!-- Komunitas WhatsApp CTA -->
+        <section class="mx-auto w-full max-w-5xl px-4 pb-8 sm:px-6">
+            <div class="flex justify-center">
+                <a
+                    href="https://chat.whatsapp.com/B7HgSgnB3SD45m67ovo1wG?s=sh&p=a&iam=2"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex w-full max-w-md items-center justify-center gap-3.5 bg-white px-8 py-4 text-zinc-950 shadow-lg ring-1 ring-black/10 transition duration-150 hover:scale-[1.01] hover:bg-zinc-100 active:scale-[0.99]"
+                >
+                    <svg class="size-6 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M12.031 2C6.508 2 2.016 6.492 2.016 12.015c0 1.766.462 3.49 1.339 5.012L2 22l5.106-1.339a9.97 9.97 0 0 0 4.925 1.298h.004c5.522 0 10.015-4.492 10.015-10.015C22.05 6.422 17.554 2 12.031 2zm5.828 14.212c-.246.693-1.434 1.326-1.992 1.409-.509.076-1.153.108-1.86-.117-.429-.136-.979-.318-1.685-.623-2.966-1.281-4.902-4.273-5.05-4.47-.148-.197-1.207-1.605-1.207-3.063 0-1.458.763-2.174 1.034-2.47.271-.296.591-.37.788-.37.197 0 .394.002.567.01.182.009.426-.069.666.508.246.592.838 2.047.912 2.195.074.148.123.32.025.518-.099.197-.148.32-.296.493-.148.173-.311.386-.444.518-.148.148-.302.309-.13.605.172.296.766 1.264 1.645 2.047 1.13 1.007 2.082 1.32 2.378 1.468.296.148.469.123.641-.074.173-.197.739-.862.936-1.158.197-.296.394-.247.665-.148.271.099 1.724.813 2.02.961.296.148.493.222.567.345.074.123.074.715-.172 1.408z"/>
+                    </svg>
+                    <span class="text-base font-black tracking-wider uppercase italic sm:text-lg">
+                        JOIN GRUP WHATSAPP
+                    </span>
+                </a>
+            </div>
+        </section>
+
         <!-- Footer -->
         <footer class="border-t border-zinc-200/70 bg-white/60 py-4 text-center text-xs text-zinc-500 dark:border-zinc-800/70 dark:bg-zinc-900/40 dark:text-zinc-500">
             PES REBORN SERVER INDONESIA • PES 2018 PS3 (BLUS31612 Patch 1.05.02)

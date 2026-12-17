@@ -23,10 +23,11 @@ class STUNServer:
     without requiring WordPress/TURN 401 authentication.
     """
 
-    def __init__(self, host='0.0.0.0', port=None, log_dir='logs'):
+    def __init__(self, host='0.0.0.0', port=None, log_dir='logs', non_stun_handler=None):
         self.host = host
         self.port = port or SERVER_CONFIG.get('stun_port', 3478)
         self.log_dir = log_dir
+        self.non_stun_handler = non_stun_handler
         self.sock = None
         self.running = False
         self.lock = threading.Lock()
@@ -88,12 +89,18 @@ class STUNServer:
         self.logger.info(f"STUN Binding Success -> {addr[0]}:{addr[1]} (req={len(req_bytes)}B, resp={len(resp_bytes)}B)")
         print(f"[STUN] {addr[0]}:{addr[1]} -> Binding Success ({len(resp_bytes)}B)")
 
+    def _send_raw(self, payload: bytes, addr):
+        if self.sock:
+            self.sock.sendto(payload, addr)
+
     def handle_request(self, data: bytes, addr):
         try:
             resp = self.build_binding_response(data, addr)
             if resp and self.sock:
                 self.sock.sendto(resp, addr)
                 self._log_exchange(addr, data, resp)
+            elif self.non_stun_handler is not None:
+                self.non_stun_handler(data, addr, self._send_raw)
             else:
                 self.logger.warning(f"Ignored non-binding/malformed STUN packet from {addr}: {data[:32].hex()}")
         except Exception as e:

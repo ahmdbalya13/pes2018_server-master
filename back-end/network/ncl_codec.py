@@ -169,6 +169,41 @@ class BlowfishCipher:
 # 3. Minimal Pure-Python MessagePack Encoder / Decoder
 # ---------------------------------------------------------------------------
 
+def _try_decode_nested_map_blob(buf: bytes, pos: int) -> Optional[Tuple[Dict[str, Any], int]]:
+    """Decode a Konami MessagePack v4 RAW/BIN blob whose payload is a nested MessagePack map."""
+    if pos >= len(buf):
+        return None
+    b = buf[pos]
+    if 0xA0 <= b <= 0xBF:
+        raw_len = b & 0x1F
+        hdr = 1
+    elif b in (0xC4, 0xD9) and pos + 2 <= len(buf):
+        raw_len = buf[pos + 1]
+        hdr = 2
+    elif b in (0xC5, 0xDA) and pos + 3 <= len(buf):
+        raw_len = struct.unpack_from('>H', buf, pos + 1)[0]
+        hdr = 3
+    else:
+        return None
+
+    start = pos + hdr
+    end = start + raw_len
+    if raw_len <= 0 or end > len(buf):
+        return None
+
+    first = buf[start]
+    if not ((0x80 <= first <= 0x8F) or first == 0xDE):
+        return None
+
+    try:
+        nested, consumed = msgpack_decode_one(buf[start:end], 0)
+    except Exception:
+        return None
+    if isinstance(nested, dict) and consumed == raw_len:
+        return nested, end
+    return None
+
+
 def msgpack_decode_one(buf: bytes, pos: int = 0) -> Tuple[Any, int]:
     """Decode one MessagePack value from buf starting at pos. Returns (value, next_pos)."""
     if pos >= len(buf):
@@ -185,7 +220,14 @@ def msgpack_decode_one(buf: bytes, pos: int = 0) -> Tuple[Any, int]:
         m = {}
         for _ in range(n):
             k, pos = msgpack_decode_one(buf, pos)
-            v, pos = msgpack_decode_one(buf, pos)
+            if k in ('game_env', 'gameenv'):
+                nested_res = _try_decode_nested_map_blob(buf, pos)
+                if nested_res is not None:
+                    v, pos = nested_res
+                else:
+                    v, pos = msgpack_decode_one(buf, pos)
+            else:
+                v, pos = msgpack_decode_one(buf, pos)
             m[k] = v
         return m, pos
     # fixarray
@@ -263,7 +305,14 @@ def msgpack_decode_one(buf: bytes, pos: int = 0) -> Tuple[Any, int]:
         m = {}
         for _ in range(n):
             k, pos = msgpack_decode_one(buf, pos)
-            v, pos = msgpack_decode_one(buf, pos)
+            if k in ('game_env', 'gameenv'):
+                nested_res = _try_decode_nested_map_blob(buf, pos)
+                if nested_res is not None:
+                    v, pos = nested_res
+                else:
+                    v, pos = msgpack_decode_one(buf, pos)
+            else:
+                v, pos = msgpack_decode_one(buf, pos)
             m[k] = v
         return m, pos
 
