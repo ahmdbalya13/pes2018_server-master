@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Facades\Storage;
 
 class BillingOrder extends Model
 {
@@ -24,6 +25,7 @@ class BillingOrder extends Model
         'amount_idr',
         'status',
         'player_note',
+        'payment_proof_path',
         'admin_note',
         'reviewed_by',
         'reviewed_at',
@@ -46,5 +48,10 @@ class BillingOrder extends Model
     public function formattedAmount(): string
     {
         return 'Rp '.number_format($this->amount_idr, 0, ',', '.');
+    }
+
+    public function hasPaymentProof(): bool
+    {
+        return (bool) ($this->payment_proof_path && Storage::disk('public')->exists($this->payment_proof_path));
     }
 }

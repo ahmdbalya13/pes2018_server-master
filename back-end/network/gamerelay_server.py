@@ -26,7 +26,7 @@ class GameRelayHandler:
       3. Maintain an active peer table and forward relay frames between peers.
     """
 
-    PEER_TTL_SECONDS = 120.0
+    PEER_TTL_SECONDS = 30.0
 
     # Verified 259-byte Server->Client KeyExchange response from
     # teamplay_komunitas.pcap (pkt #19, encrypted under PESSERVERKEY2018,
@@ -261,6 +261,7 @@ class GameRelayHandler:
         )
         if is_session_frame:
             to_send = []
+            elapsed = 0.0
             with self._lock:
                 info = self._peers.setdefault(addr, {'first_seen': now, 'last_seen': now})
                 hs_time = float(info.get('hs_time', now))
@@ -288,6 +289,17 @@ class GameRelayHandler:
                     f'[GameRelay:3479] Session {len(data)}B -> sent {len(to_send)} S2C '
                     f'(up to #{to_send[-1][0]}, t={elapsed:.2f}s) for {addr[0]}:{addr[1]}'
                 )
+            # Forward post-handshake data frames to other active peers (multi-player Team Play)
+            if elapsed >= 2.5 and len(data) != 24:
+                peers = self.get_active_peers(exclude=addr)
+                for peer_addr in peers:
+                    try:
+                        send_fn(data, peer_addr)
+                        self.packets_out += 1
+                        self.relayed_packets += 1
+                        self._log_packet('out', peer_addr, data, note=f'relay_from={addr[0]}:{addr[1]}')
+                    except Exception as exc:
+                        logging.debug(f'[GameRelay:3479] Relay to {peer_addr} failed: {exc}')
             return True
 
         peers = self.get_active_peers(exclude=addr)
