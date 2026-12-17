@@ -1539,49 +1539,145 @@ class TestPES2018Server(unittest.TestCase):
                 t.join(timeout=2.0)
 
     def test_24_teamplay_entries_and_leave_game_resets_room_to_waiting(self):
+        import tempfile
         from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import PES2018ServerState
 
-        disp = PES2018NCLDispatcher(lan_ip='192.168.1.10', gate_port=12000, http_port=80)
-        p1_ip = '192.168.1.35'
-        p2_ip = '192.168.1.36'
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            state = PES2018ServerState(
+                db_path=os.path.join(tmpdir, 'pes_tp24.db'),
+                log_dir=tmpdir,
+                local_ip='192.168.1.10',
+            )
+            disp = PES2018NCLDispatcher(
+                lan_ip='192.168.1.10', gate_port=12000, http_port=80,
+                lobbies=state.lobbies, matches=state.matches,
+                profiles=state.profiles, subscriptions=state.subscriptions,
+            )
+            p1_ip = '192.168.1.35'
+            p2_ip = '192.168.1.36'
 
-        disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'host_tp', 'npid': {'opt': b'a1idps3\x00'}}, client_ip=p1_ip)
-        disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'guest_tp', 'npid': {'opt': b'a2idps3\x00'}}, client_ip=p2_ip)
-        disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 3, 'online_mode': 'MULTI'}, client_ip=p1_ip)
-        disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 4, 'online_mode': 'MULTI'}, client_ip=p2_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'host_tp', 'npid': {'opt': b'a1idps3\x00'}}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'guest_tp', 'npid': {'opt': b'a2idps3\x00'}}, client_ip=p2_ip)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 3, 'online_mode': 'MULTI'}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 4, 'online_mode': 'MULTI'}, client_ip=p2_ip)
 
-        r_create = disp.handle_rpc({
-            'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 5, 'name': 'Room TP',
-            'match_type': 'MULTI', 'max_players': 22,
-        }, client_ip=p1_ip)
-        rid = r_create['room_id']
+            r_create = disp.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 5, 'name': 'Room TP',
+                'match_type': 'MULTI', 'max_players': 22,
+            }, client_ip=p1_ip)
+            rid = r_create['room_id']
 
-        # In Team Play, CMD_GET_ENTRY_GAME must include all room players (1 -> 2 after join)
-        eg1 = disp.handle_rpc({'msgid': 'CMD_GET_ENTRY_GAME', 'rqid': 6}, client_ip=p1_ip)
-        self.assertEqual(eg1['entry_count'], 1)
+            # In Team Play, CMD_GET_ENTRY_GAME must include all room players (1 -> 2 after join)
+            eg1 = disp.handle_rpc({'msgid': 'CMD_GET_ENTRY_GAME', 'rqid': 6}, client_ip=p1_ip)
+            self.assertEqual(eg1['entry_count'], 1)
 
-        disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 7, 'room_id': rid}, client_ip=p2_ip)
-        eg2 = disp.handle_rpc({'msgid': 'CMD_GET_ENTRY_GAME', 'rqid': 8}, client_ip=p1_ip)
-        self.assertEqual(eg2['entry_count'], 2)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 7, 'room_id': rid}, client_ip=p2_ip)
+            eg2 = disp.handle_rpc({'msgid': 'CMD_GET_ENTRY_GAME', 'rqid': 8}, client_ip=p1_ip)
+            self.assertEqual(eg2['entry_count'], 2)
 
-        # Match starts -> status becomes SETENV
-        disp.handle_rpc({'msgid': 'CMD_SET_GAMEMEMBER', 'rqid': 9}, client_ip=p1_ip)
-        self.assertEqual(disp.rooms[rid]['status'], 'SETENV')
-        disp.pop_pending_pushes(p1_ip)
-        disp.pop_pending_pushes(p2_ip)
+            # Match starts -> status becomes SETENV
+            disp.handle_rpc({'msgid': 'CMD_SET_GAMEMEMBER', 'rqid': 9}, client_ip=p1_ip)
+            self.assertEqual(disp.rooms[rid]['status'], 'SETENV')
+            disp.pop_pending_pushes(p1_ip)
+            disp.pop_pending_pushes(p2_ip)
 
-        # Match ends via CMD_SEND_GAME_RESULT / CMD_LEAVE_GAME -> status MUST reset to WAITING
-        disp.handle_rpc({'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 10}, client_ip=p1_ip)
-        self.assertEqual(disp.rooms[rid]['status'], 'WAITING')
-        pushes_p1 = disp.pop_pending_pushes(p1_ip)
-        state_pushes = [p for p in pushes_p1 if p.get('msgid') == 'CMD_WATCH_ROOMSTATE']
-        self.assertTrue(any(p.get('state') == 'WAITING' for p in state_pushes))
+            # Match ends via CMD_SEND_GAME_RESULT / CMD_LEAVE_GAME -> status MUST reset to WAITING
+            disp.handle_rpc({'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 10}, client_ip=p1_ip)
+            self.assertEqual(disp.rooms[rid]['status'], 'WAITING')
+            pushes_p1 = disp.pop_pending_pushes(p1_ip)
+            state_pushes = [p for p in pushes_p1 if p.get('msgid') == 'CMD_WATCH_ROOMSTATE']
+            self.assertTrue(any(p.get('state') == 'WAITING' for p in state_pushes))
 
-        # Verify CMD_LEAVE_GAME also resets if SETENV is entered again
-        disp.handle_rpc({'msgid': 'CMD_SET_GAMEMEMBER', 'rqid': 11}, client_ip=p1_ip)
-        self.assertEqual(disp.rooms[rid]['status'], 'SETENV')
-        disp.handle_rpc({'msgid': 'CMD_LEAVE_GAME', 'rqid': 12}, client_ip=p1_ip)
-        self.assertEqual(disp.rooms[rid]['status'], 'WAITING')
+            # Verify CMD_LEAVE_GAME also resets if SETENV is entered again
+            disp.handle_rpc({'msgid': 'CMD_SET_GAMEMEMBER', 'rqid': 11}, client_ip=p1_ip)
+            self.assertEqual(disp.rooms[rid]['status'], 'SETENV')
+            disp.handle_rpc({'msgid': 'CMD_LEAVE_GAME', 'rqid': 12}, client_ip=p1_ip)
+            self.assertEqual(disp.rooms[rid]['status'], 'WAITING')
+
+    def test_25_teamplay_notice_no_self_echo_room_option_and_keepalive(self):
+        import tempfile
+        import time
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import PES2018ServerState
+        from network.gamerelay_server import GameRelayHandler
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            state = PES2018ServerState(
+                db_path=os.path.join(tmpdir, 'pes_tp25.db'),
+                log_dir=tmpdir,
+                local_ip='192.168.1.10',
+            )
+            disp = PES2018NCLDispatcher(
+                lan_ip='192.168.1.10', gate_port=12000, http_port=80,
+                lobbies=state.lobbies, matches=state.matches,
+                profiles=state.profiles, subscriptions=state.subscriptions,
+            )
+            p1_ip = '192.168.1.35'
+            p2_ip = '192.168.1.36'
+
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'host_tp', 'npid': {'opt': b'a1idps3\x00'}}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'guest_tp', 'npid': {'opt': b'a2idps3\x00'}}, client_ip=p2_ip)
+            p1_pid = disp.ip_to_pid[p1_ip]
+            p2_pid = disp.ip_to_pid[p2_ip]
+
+            r_create = disp.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 3, 'name': 'Room TP',
+                'match_type': 'MULTI', 'max_players': 22, 'auto_start_num': 0,
+            }, client_ip=p1_ip)
+            rid = r_create['room_id']
+            disp.pop_pending_pushes(p1_ip)
+            disp.pop_pending_pushes(p2_ip)
+
+            # 1. CMD_SEND_NOTICE with pid_list=[self] MUST NOT echo CMD_WATCH_NOTICE back to sender
+            notice_payload = f'{{"count_zero":1796975095,"from_pid":{p1_pid},"notice_key":"MOMROOM_START_COUNTDOWN","reason":1}}\n'
+            disp.handle_rpc({
+                'msgid': 'CMD_SEND_NOTICE', 'rqid': 4, 'pid_list': [p1_pid], 'data': notice_payload,
+            }, client_ip=p1_ip)
+            self.assertEqual(disp.pop_pending_pushes(p1_ip), [])
+
+            # 2. CMD_SEND_NOTICE with pid_list=[self, p2] delivers ONLY to p2
+            disp.handle_rpc({
+                'msgid': 'CMD_SEND_NOTICE', 'rqid': 5, 'pid_list': [p1_pid, p2_pid], 'data': notice_payload,
+            }, client_ip=p1_ip)
+            self.assertEqual(disp.pop_pending_pushes(p1_ip), [])
+            p2_pushes = disp.pop_pending_pushes(p2_ip)
+            self.assertEqual(len(p2_pushes), 1)
+            self.assertEqual(p2_pushes[0]['msgid'], 'CMD_WATCH_NOTICE')
+
+            # 3. CMD_SET_ROOM_OPTION updates Team Play room fields
+            disp.handle_rpc({
+                'msgid': 'CMD_SET_ROOM_OPTION', 'rqid': 6, 'room_id': rid,
+                'name': 'Room Updated', 'password': 'secret', 'is_anyplayers': 'NO',
+                'auto_start_num': 8, 'game_rating_limit': 'SIMILAR',
+            }, client_ip=p1_ip)
+            rm = disp.rooms[rid]
+            self.assertEqual(rm['name'], 'Room Updated')
+            self.assertEqual(rm['is_passwd'], 'YES')
+            self.assertEqual(rm['is_anyplayers'], 'NO')
+            self.assertEqual(rm['auto_start_num'], 8)
+            self.assertEqual(rm['game_rating_limit'], 'SIMILAR')
+
+            # 4. GameRelayHandler keeps emitting S->C frames past t=10s and loops past t=70s
+            gr = GameRelayHandler()
+            sent = []
+            addr = ('192.168.1.35', 30536)
+            gr.handle_packet(bytes.fromhex('df4d20a678059e'), addr, lambda b, a: sent.append(b))
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(len(sent[0]), 259)
+
+            # Simulate elapsed = 35s (well past old 10s cutoff)
+            gr._peers[addr]['hs_time'] = time.time() - 35.0
+            sent.clear()
+            gr.handle_packet(b'\xaa' * 35, addr, lambda b, a: sent.append(b))
+            self.assertGreater(len(sent), 100)
+
+            # Simulate elapsed = 75s (past 70s end -> must loop keepalive window instead of going silent)
+            gr._peers[addr]['hs_time'] = time.time() - 75.0
+            gr._peers[addr]['replay_idx'] = len(gr.REFERENCE_SESSION_S2C_TIMED)
+            sent.clear()
+            gr.handle_packet(b'\xaa' * 35, addr, lambda b, a: sent.append(b))
+            self.assertGreater(len(sent), 0)
 
 
 if __name__ == '__main__':

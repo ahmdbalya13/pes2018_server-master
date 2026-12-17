@@ -7,7 +7,10 @@ import time
 from datetime import datetime
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from network.gamerelay_session1_data import SESSION1_S2C_TIMED
+from network.gamerelay_session1_data import (
+    SESSION1_KEEPALIVE_LOOP_START_IDX,
+    SESSION1_S2C_TIMED,
+)
 
 
 class GameRelayHandler:
@@ -40,9 +43,10 @@ class GameRelayHandler:
         '189253'
     )
 
-    # Verified Session-1 S->C timed packet sequence (0..10s after 259B)
+    # Verified Session-1 S->C timed packet sequence (0..70s after 259B)
     # from teamplay_komunitas.pcap (100% valid under REFERENCE_HANDSHAKE_259B).
     REFERENCE_SESSION_S2C_TIMED = SESSION1_S2C_TIMED
+    REFERENCE_KEEPALIVE_LOOP_START_IDX = SESSION1_KEEPALIVE_LOOP_START_IDX
 
     def __init__(self, log_dir: Optional[str] = None, session_key: bytes = b'PESSERVERKEY2018'):
         self.log_dir = log_dir
@@ -246,9 +250,11 @@ class GameRelayHandler:
 
         self._touch_peer(addr, now)
 
-        # Drive the verified Session-1 S->C sequence (0..10s, 191 frames) paced
-        # by elapsed time since 259B handshake so PS3 receives the exact Link-Up
-        # & AccessLineTester stream at natural ~50ms cadence.
+        # Drive the verified Session-1 S->C sequence (0..70s, 1200 frames) paced
+        # by elapsed time since 259B handshake so PS3 receives the exact Link-Up,
+        # AccessLineTester, and steady-state 29B/13B keepalive stream. Once past
+        # 70s, loop smoothly over the 30..70s keepalive window so long room waits
+        # never time out on UDP 3479.
         is_session_frame = (
             len(data) in (24, 27, 35, 36, 34, 31, 29, 26, 28, 38, 43, 46, 47)
             or (len(data) == 20 and self.decode_wire_packet(data)[2:4] == b'\x1f\xc5')
@@ -261,6 +267,14 @@ class GameRelayHandler:
                 elapsed = now - hs_time
                 idx = int(info.get('replay_idx', 0))
                 seq_list = self.REFERENCE_SESSION_S2C_TIMED
+                loop_start = self.REFERENCE_KEEPALIVE_LOOP_START_IDX
+                if seq_list and idx >= len(seq_list) and 0 <= loop_start < len(seq_list):
+                    loop_span = max(1.0, seq_list[-1][0] - seq_list[loop_start][0])
+                    while elapsed > seq_list[-1][0]:
+                        hs_time += loop_span
+                        elapsed = now - hs_time
+                    info['hs_time'] = hs_time
+                    idx = loop_start
                 while idx < len(seq_list) and elapsed >= seq_list[idx][0]:
                     to_send.append((idx, seq_list[idx][1]))
                     idx += 1

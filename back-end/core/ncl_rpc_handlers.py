@@ -1773,6 +1773,20 @@ class PES2018NCLDispatcher:
                     if rpc.get('max_players') is not None:
                         rm['max_players'] = _to_int(rpc.get('max_players'), rm['max_players'])
                         rm['room_mode'] = 'teamplay' if int(rm['max_players']) > 2 else 'friendly'
+                    if 'password' in rpc:
+                        pw = str(rpc.get('password') or '')
+                        rm['password'] = pw
+                        rm['is_passwd'] = 'YES' if pw else 'NO'
+                    if 'is_invite_limit' in rpc and rpc.get('is_invite_limit') is not None:
+                        rm['is_invite_limit'] = str(rpc['is_invite_limit'])
+                    if 'is_anyplayers' in rpc and rpc.get('is_anyplayers') is not None:
+                        rm['is_anyplayers'] = str(rpc['is_anyplayers'])
+                    if 'is_select_gk' in rpc and rpc.get('is_select_gk') is not None:
+                        rm['is_select_gk'] = str(rpc['is_select_gk'])
+                    if 'auto_start_num' in rpc and rpc.get('auto_start_num') is not None:
+                        rm['auto_start_num'] = _to_int(rpc.get('auto_start_num'), rm.get('auto_start_num', 0))
+                    if 'game_rating_limit' in rpc and rpc.get('game_rating_limit') is not None:
+                        rm['game_rating_limit'] = str(rpc['game_rating_limit'])
                     self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(rm))
             return {
                 'msgid': 'CMD_SET_ROOM_OPTION',
@@ -1964,7 +1978,12 @@ class PES2018NCLDispatcher:
             raw_targets = rpc.get('pid_list')
             with self.lock:
                 if isinstance(raw_targets, list) and raw_targets:
-                    targets = [_to_int(x, 0) for x in raw_targets if _to_int(x, 0)]
+                    # Verified in teamplay_komunitas.pcap (#1043/#8771): server never echoes
+                    # CMD_WATCH_NOTICE back to sender (e.g. MOMROOM_START_COUNTDOWN with pid_list=[self]).
+                    targets = [
+                        tpid for tpid in (_to_int(x, 0) for x in raw_targets)
+                        if tpid and tpid != player['pid']
+                    ]
                 else:
                     sess = self._get_active_session_unlocked(player)
                     targets = [mpid for mpid in (sess['players'] if sess else []) if mpid != player['pid']]
