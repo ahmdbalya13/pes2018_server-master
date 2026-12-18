@@ -7,6 +7,8 @@ are verified directly against the PowerPC64 response deserializers in PES 2018 P
 """
 
 import base64
+import json
+import os
 import re
 import socket
 import struct
@@ -431,6 +433,32 @@ class PES2018NCLDispatcher:
             self.pending_pushes.clear()
             return out
 
+    def _load_livedata_manifest(self) -> Optional[Dict[str, Any]]:
+        if os.environ.get('PES_DISABLE_LIVEDATA', '').strip().lower() in ('1', 'true', 'yes'):
+            return None
+        base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'livedata'))
+        manifest_path = os.path.join(base_dir, 'manifest.json')
+        if not os.path.isfile(manifest_path):
+            return None
+        try:
+            with open(manifest_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if not data.get('enabled'):
+                return None
+            fname = os.path.basename(str(data.get('filename') or ''))
+            fpath = os.path.join(base_dir, fname)
+            if not fname or not os.path.isfile(fpath):
+                return None
+            return {
+                'version': str(data.get('version') or '1'),
+                'filename': fname,
+                'size': int(data.get('size') or os.path.getsize(fpath)),
+                'md5': str(data.get('md5') or ''),
+                'sha256': str(data.get('sha256') or ''),
+            }
+        except Exception:
+            return None
+
     def _build_roomlist_item(self, rm: Dict[str, Any]) -> Dict[str, Any]:
         gamers = [
             {
@@ -726,6 +754,8 @@ class PES2018NCLDispatcher:
         if msgid == 'CMD_GET_SVRVERSION':
             # Verified @ va=0x0159f95c & 0x00b7d5b0: ALL 6 version fields MUST be strings!
             # 'version' is checked against "1.00" (@ va=0x00b7d948).
+            ld_manifest = self._load_livedata_manifest()
+            ld_ver = ld_manifest['version'] if ld_manifest else str(rpc.get('livedata_version') or '0')
             return {
                 'msgid': 'CMD_GET_SVRVERSION',
                 'rqid': rqid,
@@ -733,13 +763,33 @@ class PES2018NCLDispatcher:
                 'version': '1.00',
                 'patch_version': str(rpc.get('patch_version') or '1.05.02'),
                 'dlc_version': str(rpc.get('dlc_version') or '0.00'),
-                'livedata_version': str(rpc.get('livedata_version') or '0'),
+                'livedata_version': ld_ver,
                 'eula_version': '0.00',
                 'eula_myclub_version': '0.00',
             }
 
         if msgid == 'CMD_GET_DLC_FILELIST':
             # Verified @ va=0x0161ca00 (JsonCpp over FLOW HTTP): dlcfile_list_count + dlcfile_list
+            # Each item: name, size (int), url, hash (32-hex MD5 or 64-hex SHA256), dlc_version (numeric str), required_program_version (int)
+            file_type = str(rpc.get('file_type') or 'LIVEDATA').upper()
+            ld_manifest = self._load_livedata_manifest() if file_type == 'LIVEDATA' else None
+            if ld_manifest:
+                base = self._http_base(client_ip)
+                item = {
+                    'name': ld_manifest['filename'],
+                    'size': int(ld_manifest['size']),
+                    'url': f"{base}/VT088-U1/livedata/{ld_manifest['filename']}",
+                    'hash': ld_manifest['md5'] or ld_manifest['sha256'],
+                    'dlc_version': ld_manifest['version'],
+                    'required_program_version': 0,
+                }
+                return {
+                    'msgid': 'CMD_GET_DLC_FILELIST',
+                    'rqid': rqid,
+                    'result': 'NOERR',
+                    'dlcfile_list_count': 1,
+                    'dlcfile_list': [item],
+                }
             return {
                 'msgid': 'CMD_GET_DLC_FILELIST',
                 'rqid': rqid,

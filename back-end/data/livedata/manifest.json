@@ -1,0 +1,60 @@
+{
+  "enabled": true,
+  "version": "20261218",
+  "filename": "LIVE00000000",
+  "size": 247808,
+  "md5": "91a576f904970c3af2684a69cd4e22a0",
+  "sha256": "362d63a9658c4324c9ca476ea8f58acfc054806b99b7525ad83131a587874435",
+  "transfers": [
+    {
+      "entry_id": 1565,
+      "player_id": 4522,
+      "player_name": "C. RONALDO",
+      "from_team_id": 109,
+      "from_team": "MD WHITE",
+      "to_team_id": 108,
+      "to_team": "FC BARCELONA",
+      "shirt_number": 15
+    },
+    {
+      "entry_id": 1564,
+      "player_id": 35496,
+      "player_name": "G. BALE",
+      "from_team_id": 109,
+      "from_team": "MD WHITE",
+      "to_team_id": 108,
+      "to_team": "FC BARCELONA",
+      "shirt_number": 16
+    },
+    {
+      "entry_id": 1566,
+      "player_id": 8944,
+      "player_name": "K. BENZEMA",
+      "from_team_id": 109,
+      "from_team": "MD WHITE",
+      "to_team_id": 108,
+      "to_team": "FC BARCELONA",
+      "shirt_number": 26
+    },
+    {
+      "entry_id": 1562,
+      "player_id": 34098,
+      "player_name": "L. MODRIĆ",
+      "from_team_id": 109,
+      "from_team": "MD WHITE",
+      "to_team_id": 108,
+      "to_team": "FC BARCELONA",
+      "shirt_number": 27
+    },
+    {
+      "entry_id": 1558,
+      "player_id": 7329,
+      "player_name": "SERGIO RAMOS",
+      "from_team_id": 109,
+      "from_team": "MD WHITE",
+      "to_team_id": 108,
+      "to_team": "FC BARCELONA",
+      "shirt_number": 28
+    }
+  ]
+}

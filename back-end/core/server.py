@@ -566,10 +566,26 @@ def make_handler(state: PES2018ServerState):
                 self._handle_konami_id_api('GET', b'')
                 return
 
-            # Konami PES 2018 PS3 news/eula/http_test/ad/trial/store static endpoints (/VT088-*/)
+            # Konami PES 2018 PS3 news/eula/http_test/ad/trial/store/livedata endpoints (/VT088-*/)
             if low_path.startswith('/vt088-') or ('/info/' in low_path and low_path.endswith('.txt')):
                 client_ip = self.client_address[0] if self.client_address else 'unknown'
                 state.record_ntl_request(client_ip, 'GET', self.path, self._headers_dict(), b'')
+                if '/livedata/' in low_path:
+                    fname = os.path.basename(path)
+                    ld_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'livedata'))
+                    fpath = os.path.join(ld_dir, fname)
+                    if fname and os.path.isfile(fpath):
+                        with open(fpath, 'rb') as f:
+                            payload = f.read()
+                        logger.info("[LIVEDATA] Serving %s (%dB) to %s", fname, len(payload), client_ip)
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/octet-stream')
+                        self.send_header('Content-Length', str(len(payload)))
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        return
+                    self._send_text('LiveData file not found', status=404)
+                    return
                 if low_path.endswith('.php') or low_path.endswith('.json'):
                     self._send_json({'result': 'NOERR', 'url_num': 0, 'ulist': []}, status=200)
                 elif '/eula/' in low_path:
