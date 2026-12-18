@@ -235,7 +235,7 @@ def build_cpk(files: List[Tuple[str, bytes]], align: int = 2048) -> bytes:
             'ExtractSize': len(raw),
             'FileOffset': rel_off,
             'ID': idx,
-            'UserString': '',
+            'UserString': '<NULL>',
         })
 
     content_size = len(content_buf)
@@ -289,7 +289,7 @@ def build_cpk(files: List[Tuple[str, bytes]], align: int = 2048) -> bytes:
             'ContentOffset': content_offset,
             'ContentSize': content_size,
             'TocOffset': toc_offset,
-            'TocSize': len(toc_utf),
+            'TocSize': 16 + len(toc_utf),
             'EnabledPackedSize': total_data_size,
             'EnabledDataSize': total_data_size,
             'Files': len(sorted_files),
