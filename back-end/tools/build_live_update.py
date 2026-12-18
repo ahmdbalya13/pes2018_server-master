@@ -208,8 +208,9 @@ def build_cpk(files: List[Tuple[str, bytes]], align: int = 2048) -> bytes:
     def pad_to(n: int, a: int) -> int:
         return ((n + a - 1) // a) * a
 
-    # Sort entries by full path (Sorted=1)
-    sorted_files = sorted(files, key=lambda x: x[0])
+    # Sort entries case-insensitively by full path AND set Sorted=0 so CriWare
+    # never misses a file due to case-sensitive vs case-insensitive binary search.
+    sorted_files = sorted(files, key=lambda x: x[0].lower())
     content_offset = align  # 0x800
     base_offset = content_offset
 
@@ -298,7 +299,7 @@ def build_cpk(files: List[Tuple[str, bytes]], align: int = 2048) -> bytes:
             'Version': 7,
             'Revision': 14,
             'Align': align,
-            'Sorted': 1,
+            'Sorted': 0,
             'EnableFileName': 1,
             'CpkMode': 1,
             'Tvers': 'CPKMG2.40.13, DLL3.24.00',
@@ -430,7 +431,7 @@ def main() -> int:
         default=os.path.join(os.path.dirname(__file__), '..', 'data', 'livedata'),
         help='Output directory for LIVE00000000 and manifest.json',
     )
-    parser.add_argument('--version', default='20261221', help='Numeric Live Update version (e.g. 20261221)')
+    parser.add_argument('--version', default='20261222', help='Numeric Live Update version (e.g. 20261222)')
     parser.add_argument('--filename', default='LIVE00000000', help='Output Live Update filename')
     args = parser.parse_args()
 
