@@ -430,7 +430,7 @@ def main() -> int:
         default=os.path.join(os.path.dirname(__file__), '..', 'data', 'livedata'),
         help='Output directory for LIVE00000000 and manifest.json',
     )
-    parser.add_argument('--version', default='20261219', help='Numeric Live Update version (e.g. 20261219)')
+    parser.add_argument('--version', default='20261220', help='Numeric Live Update version (e.g. 20261220)')
     parser.add_argument('--filename', default='LIVE00000000', help='Output Live Update filename')
     args = parser.parse_args()
 
@@ -458,26 +458,27 @@ def main() -> int:
     if len(version_wu_bytes) < 16:
         version_wu_bytes = version_wu_bytes.ljust(16, b'\x00')
 
-    print('[3/4] Packing Live Update CPK (all 14 required LiveData tables + version_wu.bin)...')
-    # LiveDataSetFlow (va=0x1846ea4..0x1846f04) loads and waits for ALL 14 tables at cpk_dat/<name>.
-    # Missing any of the 14 files causes infinite loading.
-    # For tables present in dt10_ps3.dat we embed them (with patched PlayerAssignment.bin);
-    # for delta-only tables absent from dt10_ps3.dat we include empty (0-byte) files matching dt10_ps3.dat.
+    print('[3/4] Packing Live Update CPK (14 WESYS tables + version_wu.bin, safe buffer sizes)...')
+    # LiveDataSetFlow (va=0x1846ea4..0x18470c0) loads ALL 14 tables at cpk_dat/<name> into fixed
+    # buffers (PlayerAssignment.bin max 307,200B; Player.bin max 1,843,200B — full dt10 Player.bin
+    # is 2,371,968B which overflows!). Use valid 24-byte empty WESYS for all unchanged delta tables
+    # and embed only the patched PlayerAssignment.bin (205,904B <= 307,200B).
+    empty_wesys = wesys_compress(b'')
     required_14 = [
-        ('PlayerWeekly.bin', b''),
-        ('Tactics.bin', cpk_files.get('common/etc/pesdb/Tactics.bin', b'')),
-        ('TacticsFormation.bin', cpk_files.get('common/etc/pesdb/TacticsFormation.bin', b'')),
+        ('PlayerWeekly.bin', empty_wesys),
+        ('Tactics.bin', empty_wesys),
+        ('TacticsFormation.bin', empty_wesys),
         ('PlayerAssignment.bin', pa_patched_wesys),
-        ('Player.bin', cpk_files.get('common/etc/pesdb/Player.bin', b'')),
-        ('PlayerAppearance.bin', b''),
-        ('PlayerAppearanceSpike.bin', b''),
-        ('PlayerDeleteList.bin', cpk_files.get('common/etc/pesdb/PlayerDeleteList.bin', b'')),
-        ('CoachAssignment.bin', b''),
-        ('Coach.bin', cpk_files.get('common/etc/pesdb/Coach.bin', b'')),
-        ('CoachDeleteList.bin', cpk_files.get('common/etc/pesdb/CoachDeleteList.bin', b'')),
-        ('TeamWeekly.bin', b''),
-        ('TeamWeeklyDiffList.bin', b''),
-        ('PlayerLoan.bin', b''),
+        ('Player.bin', empty_wesys),
+        ('PlayerAppearance.bin', empty_wesys),
+        ('PlayerAppearanceSpike.bin', empty_wesys),
+        ('PlayerDeleteList.bin', empty_wesys),
+        ('CoachAssignment.bin', empty_wesys),
+        ('Coach.bin', empty_wesys),
+        ('CoachDeleteList.bin', empty_wesys),
+        ('TeamWeekly.bin', empty_wesys),
+        ('TeamWeeklyDiffList.bin', empty_wesys),
+        ('PlayerLoan.bin', empty_wesys),
     ]
     cpk_entries = [
         ('common/etc/version/version_wu.bin', version_wu_bytes),

@@ -1,10 +1,10 @@
 {
   "enabled": true,
-  "version": "20261219",
+  "version": "20261220",
   "filename": "LIVE00000000",
-  "size": 909312,
-  "md5": "eb5f78393f7e8f630e502f086141d385",
-  "sha256": "31dc4d0e1d28fa7e839206f54711c00f286fc0a243f948a241e121a079c6a139",
+  "size": 153600,
+  "md5": "add04f7cbb0cf7784b15c24e017b8891",
+  "sha256": "7aaeb1651cc0694a5fa7a5c98be841203275400471f2c4dfee522766f651e2f0",
   "transfers": [
     {
       "entry_id": 1565,
