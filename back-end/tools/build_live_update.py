@@ -430,7 +430,7 @@ def main() -> int:
         default=os.path.join(os.path.dirname(__file__), '..', 'data', 'livedata'),
         help='Output directory for LIVE00000000 and manifest.json',
     )
-    parser.add_argument('--version', default='20261218', help='Numeric Live Update version (e.g. 20261218)')
+    parser.add_argument('--version', default='20261219', help='Numeric Live Update version (e.g. 20261219)')
     parser.add_argument('--filename', default='LIVE00000000', help='Output Live Update filename')
     args = parser.parse_args()
 
@@ -458,14 +458,31 @@ def main() -> int:
     if len(version_wu_bytes) < 16:
         version_wu_bytes = version_wu_bytes.ljust(16, b'\x00')
 
-    print('[3/4] Packing Live Update CPK...')
-    # Include both root path (cpk_dat/PlayerAssignment.bin as loaded by LiveDataSetFlow 0x1844bec)
-    # and pesdb path + common/etc/version/version_wu.bin (0xfae00c).
-    live_cpk_bytes = build_cpk([
-        ('common/etc/version/version_wu.bin', version_wu_bytes),
+    print('[3/4] Packing Live Update CPK (all 14 required LiveData tables + version_wu.bin)...')
+    # LiveDataSetFlow (va=0x1846ea4..0x1846f04) loads and waits for ALL 14 tables at cpk_dat/<name>.
+    # Missing any of the 14 files causes infinite loading.
+    # For tables present in dt10_ps3.dat we embed them (with patched PlayerAssignment.bin);
+    # for delta-only tables absent from dt10_ps3.dat we include empty (0-byte) files matching dt10_ps3.dat.
+    required_14 = [
+        ('PlayerWeekly.bin', b''),
+        ('Tactics.bin', cpk_files.get('common/etc/pesdb/Tactics.bin', b'')),
+        ('TacticsFormation.bin', cpk_files.get('common/etc/pesdb/TacticsFormation.bin', b'')),
         ('PlayerAssignment.bin', pa_patched_wesys),
-        ('common/etc/pesdb/PlayerAssignment.bin', pa_patched_wesys),
-    ])
+        ('Player.bin', cpk_files.get('common/etc/pesdb/Player.bin', b'')),
+        ('PlayerAppearance.bin', b''),
+        ('PlayerAppearanceSpike.bin', b''),
+        ('PlayerDeleteList.bin', cpk_files.get('common/etc/pesdb/PlayerDeleteList.bin', b'')),
+        ('CoachAssignment.bin', b''),
+        ('Coach.bin', cpk_files.get('common/etc/pesdb/Coach.bin', b'')),
+        ('CoachDeleteList.bin', cpk_files.get('common/etc/pesdb/CoachDeleteList.bin', b'')),
+        ('TeamWeekly.bin', b''),
+        ('TeamWeeklyDiffList.bin', b''),
+        ('PlayerLoan.bin', b''),
+    ]
+    cpk_entries = [
+        ('common/etc/version/version_wu.bin', version_wu_bytes),
+    ] + required_14
+    live_cpk_bytes = build_cpk(cpk_entries)
 
     out_file = os.path.join(out_dir, args.filename)
     with open(out_file, 'wb') as f:
