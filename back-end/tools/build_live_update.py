@@ -430,7 +430,7 @@ def main() -> int:
         default=os.path.join(os.path.dirname(__file__), '..', 'data', 'livedata'),
         help='Output directory for LIVE00000000 and manifest.json',
     )
-    parser.add_argument('--version', default='20261220', help='Numeric Live Update version (e.g. 20261220)')
+    parser.add_argument('--version', default='20261221', help='Numeric Live Update version (e.g. 20261221)')
     parser.add_argument('--filename', default='LIVE00000000', help='Output Live Update filename')
     args = parser.parse_args()
 
@@ -458,27 +458,28 @@ def main() -> int:
     if len(version_wu_bytes) < 16:
         version_wu_bytes = version_wu_bytes.ljust(16, b'\x00')
 
-    print('[3/4] Packing Live Update CPK (14 WESYS tables + version_wu.bin, safe buffer sizes)...')
-    # LiveDataSetFlow (va=0x1846ea4..0x18470c0) loads ALL 14 tables at cpk_dat/<name> into fixed
-    # buffers (PlayerAssignment.bin max 307,200B; Player.bin max 1,843,200B — full dt10 Player.bin
-    # is 2,371,968B which overflows!). Use valid 24-byte empty WESYS for all unchanged delta tables
-    # and embed only the patched PlayerAssignment.bin (205,904B <= 307,200B).
-    empty_wesys = wesys_compress(b'')
+    print('[3/4] Packing Live Update CPK (14 tables + version_wu.bin, 1-byte safe empty tables)...')
+    # Verified @ EBOOT va=0xfa9430 & 0xd1545c:
+    # - FileLoader only invokes WESYS decompression when size >= 0x10 and magic == "WESYS".
+    # - A 1-byte b'\x00' file bypasses WESYS (avoiding uncomp_size==0 malloc failure) while
+    #   still having FileSize > 0 for criFsLoader, and count = 1 // stride == 0 for every table
+    #   (all 14 strides are >= 4 bytes).
+    empty_table = b'\x00'
     required_14 = [
-        ('PlayerWeekly.bin', empty_wesys),
-        ('Tactics.bin', empty_wesys),
-        ('TacticsFormation.bin', empty_wesys),
+        ('PlayerWeekly.bin', empty_table),
+        ('Tactics.bin', empty_table),
+        ('TacticsFormation.bin', empty_table),
         ('PlayerAssignment.bin', pa_patched_wesys),
-        ('Player.bin', empty_wesys),
-        ('PlayerAppearance.bin', empty_wesys),
-        ('PlayerAppearanceSpike.bin', empty_wesys),
-        ('PlayerDeleteList.bin', empty_wesys),
-        ('CoachAssignment.bin', empty_wesys),
-        ('Coach.bin', empty_wesys),
-        ('CoachDeleteList.bin', empty_wesys),
-        ('TeamWeekly.bin', empty_wesys),
-        ('TeamWeeklyDiffList.bin', empty_wesys),
-        ('PlayerLoan.bin', empty_wesys),
+        ('Player.bin', empty_table),
+        ('PlayerAppearance.bin', empty_table),
+        ('PlayerAppearanceSpike.bin', empty_table),
+        ('PlayerDeleteList.bin', empty_table),
+        ('CoachAssignment.bin', empty_table),
+        ('Coach.bin', empty_table),
+        ('CoachDeleteList.bin', empty_table),
+        ('TeamWeekly.bin', empty_table),
+        ('TeamWeeklyDiffList.bin', empty_table),
+        ('PlayerLoan.bin', empty_table),
     ]
     cpk_entries = [
         ('common/etc/version/version_wu.bin', version_wu_bytes),
