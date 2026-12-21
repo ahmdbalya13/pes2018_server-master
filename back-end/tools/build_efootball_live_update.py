@@ -1,0 +1,492 @@
+"""
+eFootball (dt870 unpacked Player.bin + CSVs) -> PES 2018 PS3 (BLUS31612) Live Update Builder.
+
+Reads:
+  1. Decrypted PES 2018 PS3 dt10_ps3.dat (base Player.bin, Team.bin, PlayerAssignment.bin)
+  2. Unpacked eFootball Player.bin (400B/record, Little-Endian bit-packed stats)
+  3. eFootball CSV exports (players.csv, player_assignments.csv, teams.csv)
+
+Produces:
+  - back-end/data/livedata/LIVE00000000 (CriWare CPK v7 with WESYS BE Player.bin + PlayerAssignment.bin)
+  - back-end/data/livedata/manifest.json
+
+Usage:
+  # Safe 5-club test (Barcelona, Real Madrid, Man City, Arsenal, Liverpool):
+  python tools/build_efootball_live_update.py --clubs 108,109,173,101,103 --version 20261223
+
+  # All 243 matching clubs:
+  python tools/build_efootball_live_update.py --all-clubs --version 20261224
+"""
+import argparse
+import csv
+import hashlib
+import json
+import os
+import struct
+import sys
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from build_live_update import (
+    build_cpk,
+    load_player_names,
+    load_team_names,
+    read_cpk_files,
+    wesys_compress,
+    wesys_decompress,
+)
+
+# ---------------------------------------------------------------------------
+# Bit-level readers/writers
+# ---------------------------------------------------------------------------
+
+def read_bits_le(rec: bytes, bit_offset: int, width: int) -> int:
+    val = 0
+    for i in range(width):
+        b = bit_offset + i
+        val |= ((rec[b // 8] >> (b % 8)) & 1) << i
+    return val
+
+
+def read_bits_be(rec: bytes, bit_offset: int, width: int) -> int:
+    val = 0
+    for i in range(width):
+        b = bit_offset + i
+        val = (val << 1) | ((rec[b // 8] >> (7 - (b % 8))) & 1)
+    return val
+
+
+def write_bits_be(buf: bytearray, bit_offset: int, width: int, value: int) -> None:
+    mask = (1 << width) - 1
+    value &= mask
+    for i in range(width):
+        b = bit_offset + i
+        bit = (value >> (width - 1 - i)) & 1
+        byte_idx = b // 8
+        bit_pos = 7 - (b % 8)
+        if bit:
+            buf[byte_idx] |= (1 << bit_pos)
+        else:
+            buf[byte_idx] &= ~(1 << bit_pos)
+
+
+# ---------------------------------------------------------------------------
+# eFootball 400-byte Player.bin stat map (verified on v5 dt870_console_win.cpk)
+# Each field is 6 bits (LSB-first), displayed value = raw + 40
+# ---------------------------------------------------------------------------
+EF_STAT_BITS: Dict[str, int] = {
+    "kicking_power":       390,
+    "def_engagement":      396,
+    "ball_control":        402,
+    "heading":             408,
+    "jump":                416,
+    "gk_awareness":        422,
+    "gk_catching":         428,
+    "curl":                434,
+    "speed":               440,
+    "tackling":            454,
+    "gk_parrying":         460,
+    "gk_reach":            466,
+    "stamina":             472,
+    "acceleration":        480,
+    "dribbling":           486,
+    "offensive_awareness": 492,
+    "balance":             498,
+    "aggression":          504,
+    "physical_contact":    512,
+    "low_pass":            518,
+    "finishing":           524,
+    "lofted_pass":         530,
+    "place_kicking":       536,
+    "defensive_awareness": 544,
+    "tight_possession":    550,
+}
+
+# ---------------------------------------------------------------------------
+# PES 2018 PS3 192-byte Player.bin stat map (verified on dt10_ps3.dat)
+# Each ability is 6 bits (MSB-first BE), stored as (val - 40) in [0..59]
+# ---------------------------------------------------------------------------
+P18_STAT_BITS: Dict[str, int] = {
+    "low_pass":          142,
+    "goalkeeping":       148,
+    "defensive_prowess": 154,
+    "ball_control":      160,
+    "header":            166,
+    "jump":              172,
+    "catching":          178,
+    "clearing":          184,
+    "kicking_power":     192,
+    "ball_winning":      198,
+    "attacking_prowess": 204,
+    "reflexes":          210,
+    "coverage":          216,
+    "swerve":            224,
+    "stamina":           230,
+    "explosive_power":   236,
+    "dribbling":         242,
+    "speed":             248,
+    "finishing":         256,
+    "body_control":      262,
+    "physical_contact":  268,
+    "lofted_pass":       274,
+}
+
+POS_MAP = {
+    "GK": 0, "CB": 1, "LB": 2, "RB": 3,
+    "DMF": 4, "CMF": 5, "LMF": 6, "RMF": 7,
+    "AMF": 8, "LWF": 9, "RWF": 10, "SS": 11, "CF": 12,
+}
+
+
+def decode_ef_stats(rec: bytes, boost: int = 5) -> Dict[str, int]:
+    """Decode all 25 6-bit stats from an eFootball 400B base record and calibrate to PES 2018."""
+    raw_stats = {k: read_bits_le(rec, b, 6) + 40 for k, b in EF_STAT_BITS.items()}
+    # Apply +boost to non-40 stats (eFootball base Lvl 1 cards sit ~5 pts below PES 2018 match ratings)
+    cal = {}
+    for k, v in raw_stats.items():
+        if v <= 40:
+            cal[k] = 40
+        else:
+            cal[k] = max(40, min(99, v + boost))
+    return cal
+
+
+def map_ef_to_p18_stats(ef: Dict[str, int], is_gk: bool) -> Dict[str, int]:
+    """Map eFootball stats to PES 2018 PS3 22 ability fields."""
+    if is_gk:
+        gk_base = max(ef["gk_awareness"], ef["gk_catching"], ef["gk_parrying"], ef["gk_reach"])
+        gk_cov = max(40, min(99, int((ef["gk_awareness"] + ef["gk_reach"]) / 2)))
+    else:
+        gk_base = 40
+        gk_cov = 40
+    return {
+        "low_pass":          ef["low_pass"],
+        "goalkeeping":       ef["gk_awareness"] if is_gk else 40,
+        "defensive_prowess": ef["defensive_awareness"],
+        "ball_control":      ef["ball_control"],
+        "header":            ef["heading"],
+        "jump":              ef["jump"],
+        "catching":          ef["gk_catching"] if is_gk else 40,
+        "clearing":          ef["gk_parrying"] if is_gk else 40,
+        "kicking_power":     ef["kicking_power"],
+        "ball_winning":      max(ef["tackling"], ef["def_engagement"]),
+        "attacking_prowess": ef["offensive_awareness"],
+        "reflexes":          ef["gk_reach"] if is_gk else 40,
+        "coverage":          gk_cov if is_gk else 40,
+        "swerve":            ef["curl"],
+        "stamina":           ef["stamina"],
+        "explosive_power":   ef["acceleration"],
+        "dribbling":         ef["dribbling"],
+        "speed":             ef["speed"],
+        "finishing":         ef["finishing"],
+        "body_control":      ef["balance"],
+        "physical_contact":  ef["physical_contact"],
+        "lofted_pass":       ef["lofted_pass"],
+    }
+
+
+def build_p18_player_record(
+    template_rec: bytes,
+    pid: int,
+    name: str,
+    shirt_name: str,
+    pos_code: int,
+    height_cm: int,
+    weight_kg: int,
+    p18_stats: Dict[str, int],
+) -> bytes:
+    """Create a 192-byte PES 2018 PS3 Player.bin record from a position-matched template."""
+    buf = bytearray(template_rec)
+    # 1. Player ID at +0x08..+0x0b (u32 BE)
+    struct.pack_into(">I", buf, 8, pid)
+    # 2. Height - 100 (bit 115, 7b BE) & Weight - 30 (bit 128, 7b BE)
+    h_val = max(48, min(115, height_cm - 100))
+    w_val = max(15, min(95, weight_kg - 30))
+    write_bits_be(buf, 115, 7, h_val)
+    write_bits_be(buf, 128, 7, w_val)
+    # 3. Registered position (bit 297, 4b BE)
+    write_bits_be(buf, 297, 4, pos_code)
+    # 4. All 22 abilities (6b BE, value - 40)
+    for k, bit_off in P18_STAT_BITS.items():
+        v = max(40, min(99, p18_stats[k])) - 40
+        write_bits_be(buf, bit_off, 6, v)
+    # 5. Clear Japanese name (+0x34..+0x61 = 46 bytes)
+    buf[0x34:0x62] = b"\x00" * 46
+    # 6. Shirt name (+0x62..+0x8f = 46 bytes, ASCII uppercase, max 16 chars)
+    sn_clean = "".join(c if 32 <= ord(c) < 127 else "" for c in (shirt_name or name).upper())[:16].strip()
+    sn_bytes = sn_clean.encode("ascii", "ignore")[:45]
+    buf[0x62:0x90] = sn_bytes + b"\x00" * (46 - len(sn_bytes))
+    # 7. Full name (+0x90..+0xbf = 48 bytes, UTF-8, max 45 bytes)
+    fn_bytes = name.encode("utf-8", "ignore")[:45]
+    buf[0x90:0xC0] = fn_bytes + b"\x00" * (48 - len(fn_bytes))
+    return bytes(buf)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Convert eFootball database -> PES 2018 PS3 LIVE00000000")
+    parser.add_argument(
+        "--dt10",
+        default=os.path.join(os.path.dirname(__file__), "..", "..", "decrypted file", "dt10_ps3.dat"),
+    )
+    parser.add_argument(
+        "--ef-dir",
+        default=os.path.join(os.path.dirname(__file__), "..", "..", "decrypted file", "database efootball"),
+    )
+    parser.add_argument(
+        "--out-dir",
+        default=os.path.join(os.path.dirname(__file__), "..", "data", "livedata"),
+    )
+    parser.add_argument("--clubs", default="108,109,173,101,103", help="Comma-separated club team_ids to update")
+    parser.add_argument("--all-clubs", action="store_true", help="Update ALL matching clubs (243 clubs)")
+    parser.add_argument("--version", default="20261223", help="Numeric Live Update version")
+    parser.add_argument("--boost", type=int, default=5, help="Stat calibration boost from eFootball Lvl 1 (default +5)")
+    parser.add_argument("--filename", default="LIVE00000000")
+    args = parser.parse_args()
+
+    dt10_path = os.path.abspath(args.dt10)
+    ef_dir = os.path.abspath(args.ef_dir)
+    out_dir = os.path.abspath(args.out_dir)
+    os.makedirs(out_dir, exist_ok=True)
+
+    # 1. Load PES 2018 PS3 base database
+    print(f"[1/5] Reading PES 2018 PS3 base CPK: {dt10_path}")
+    cpk_files = read_cpk_files(dt10_path)
+    p18_player_plain = wesys_decompress(cpk_files["common/etc/pesdb/Player.bin"])
+    p18_team_plain = wesys_decompress(cpk_files["common/etc/pesdb/Team.bin"])
+    p18_pa_plain = wesys_decompress(cpk_files["common/etc/pesdb/PlayerAssignment.bin"])
+
+    # Collect all existing PES 2018 player IDs (across Player.bin + Player1..6.bin) + position templates
+    p18_existing_pids: Set[int] = set()
+    p18_templates: Dict[int, bytes] = {}
+    for k in sorted(cpk_files):
+        if k.startswith("common/etc/pesdb/Player") and k.endswith(".bin") and "Assign" not in k and "Delete" not in k and "Install" not in k:
+            raw = wesys_decompress(cpk_files[k])
+            for off in range(0, len(raw) - 191, 192):
+                rec = raw[off : off + 192]
+                pid = struct.unpack(">I", rec[8:12])[0]
+                if pid == 0:
+                    continue
+                p18_existing_pids.add(pid)
+                pos = read_bits_be(rec, 297, 4)
+                if pos not in p18_templates and 0 <= pos <= 12:
+                    p18_templates[pos] = rec
+
+    p18_teams = load_team_names(p18_team_plain)
+    print(f"      PES 2018 base: {len(p18_existing_pids)} players, {len(p18_teams)} teams, {len(p18_templates)} pos templates.")
+
+    # 2. Load eFootball CSVs + unpacked 400B Player.bin
+    print(f"[2/5] Reading eFootball database from: {ef_dir}")
+    ef_players_csv: Dict[int, Dict[str, str]] = {}
+    with open(os.path.join(ef_dir, "players.csv"), encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            ef_players_csv[int(r["player_id"])] = r
+
+    ef_teams_csv: Dict[int, str] = {}
+    with open(os.path.join(ef_dir, "teams.csv"), encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            ef_teams_csv[int(r["team_id"])] = r["name_en"]
+
+    ef_squads: Dict[int, List[Dict[str, str]]] = {}
+    with open(os.path.join(ef_dir, "player_assignments.csv"), encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            tid = int(r["team_id"])
+            ef_squads.setdefault(tid, []).append(r)
+
+    # Locate unpacked .bin
+    ef_bin_path = None
+    for fn in os.listdir(ef_dir):
+        if fn.endswith(".bin") and os.path.getsize(os.path.join(ef_dir, fn)) % 400 == 0:
+            ef_bin_path = os.path.join(ef_dir, fn)
+            break
+    if not ef_bin_path:
+        raise FileNotFoundError(f"No unpacked 400B Player.bin found in {ef_dir}")
+
+    ef_bin_data = open(ef_bin_path, "rb").read()
+    ef_base_recs: Dict[int, bytes] = {}
+    for off in range(0, len(ef_bin_data), 400):
+        rec = ef_bin_data[off : off + 400]
+        u64 = struct.unpack("<Q", rec[8:16])[0]
+        if 0 < u64 < 0x1000000:
+            ef_base_recs[u64] = rec
+    print(f"      eFootball: {len(ef_base_recs)} base player binary recs, {len(ef_players_csv)} CSV players.")
+
+    # 3. Determine target clubs
+    common_clubs = sorted(t for t in (set(ef_teams_csv) & set(p18_teams)) if t >= 100 and t in ef_squads)
+    if args.all_clubs:
+        target_clubs = common_clubs
+    else:
+        target_clubs = [int(x.strip()) for x in args.clubs.split(",") if x.strip()]
+    target_set = set(target_clubs)
+    print(f"[3/5] Converting {len(target_clubs)} clubs (boost=+{args.boost}):")
+
+    # 4. Build updated PlayerAssignment.bin + delta Player.bin (new players only)
+    # First: keep all PES 2018 assignments EXCEPT clubs in target_set, and remove players who moved into target_set from old clubs
+    new_club_pids: Set[int] = set()
+    for tid in target_clubs:
+        for a in ef_squads.get(tid, []):
+            new_club_pids.add(int(a["entry_id"]))  # entry_id == actual player_id in this CSV
+
+    kept_pa: List[Tuple[int, int, int, int]] = []
+    max_eid = 0
+    for off in range(0, len(p18_pa_plain), 16):
+        eid, pid, tid, flags = struct.unpack(">IIII", p18_pa_plain[off : off + 16])
+        if eid > max_eid:
+            max_eid = eid
+        # Keep national teams (<100) untouched!
+        if tid < 100:
+            kept_pa.append((eid, pid, tid, flags))
+            continue
+        # Drop old squad of target clubs
+        if tid in target_set:
+            continue
+        # Also remove from old club if this player transferred into one of our target clubs
+        if pid in new_club_pids:
+            continue
+        kept_pa.append((eid, pid, tid, flags))
+
+    new_player_recs: Dict[int, bytes] = {}
+    summary_clubs = []
+    sample_new_players = []
+
+    for tid in target_clubs:
+        squad = ef_squads.get(tid, [])
+        # PES 2018 max squad size per club is 32 (sometimes up to 40, cap at 32 sorted by order_index to stay ultra-safe!)
+        squad_sorted = sorted(squad, key=lambda r: int(r.get("order_index", 99)))[:32]
+        used_shirts: Set[int] = set()
+        reused_cnt = 0
+        added_cnt = 0
+        for order_idx, a in enumerate(squad_sorted):
+            pid = int(a["entry_id"])
+            if pid not in ef_players_csv:
+                continue
+            shirt = int(a.get("shirt_number", 0) or 0)
+            if shirt < 1 or shirt > 99 or shirt in used_shirts:
+                shirt = 1
+                while shirt in used_shirts and shirt < 99:
+                    shirt += 1
+            used_shirts.add(shirt)
+            max_eid += 1
+            # flags byte3=shirt, byte2=order_idx, byte1=0, byte0=0
+            flags = ((shirt & 0xFF) << 24) | ((order_idx & 0xFF) << 16)
+            kept_pa.append((max_eid, pid, tid, flags))
+
+            if pid in p18_existing_pids:
+                reused_cnt += 1
+            else:
+                added_cnt += 1
+                if pid not in new_player_recs:
+                    pcsv = ef_players_csv[pid]
+                    pos_str = pcsv.get("position", "CMF")
+                    pos_code = POS_MAP.get(pos_str, 5)
+                    h_cm = int(pcsv.get("height_cm", 180) or 180)
+                    w_kg = int(pcsv.get("weight_kg", 75) or 75)
+                    name = pcsv.get("name", f"Player {pid}")
+                    shirt_nm = pcsv.get("shirt_name", name)
+                    if pid in ef_base_recs:
+                        ef_stats = decode_ef_stats(ef_base_recs[pid], boost=args.boost)
+                    else:
+                        ef_stats = {k: 75 for k in EF_STAT_BITS}
+                    p18_stats = map_ef_to_p18_stats(ef_stats, is_gk=(pos_code == 0))
+                    tmpl = p18_templates[pos_code]
+                    new_player_recs[pid] = build_p18_player_record(
+                        tmpl, pid, name, shirt_nm, pos_code, h_cm, w_kg, p18_stats
+                    )
+                    if len(sample_new_players) < 12:
+                        sample_new_players.append(
+                            f"{name} ({pos_str}, #{shirt}, {ef_teams_csv.get(tid, tid)}): "
+                            f"Spd={p18_stats['speed']} Drb={p18_stats['dribbling']} "
+                            f"Fin={p18_stats['finishing']} LowP={p18_stats['low_pass']} "
+                            f"Def={p18_stats['defensive_prowess']} GK={p18_stats['goalkeeping']}"
+                        )
+        summary_clubs.append({
+            "team_id": tid,
+            "name": ef_teams_csv.get(tid, str(tid)),
+            "squad_size": len(squad_sorted),
+            "existing_p18": reused_cnt,
+            "new_players": added_cnt,
+        })
+        print(f"      - [{tid}] {ef_teams_csv.get(tid, tid):24s}: {len(squad_sorted):2d} players ({reused_cnt} PES18, {added_cnt} NEW)")
+
+    print("\n      Sample converted NEW players (with real eFootball stats):")
+    for s in sample_new_players:
+        print("        *", s)
+
+    # Sort new Player.bin delta by player_id ascending (required for binary search!)
+    sorted_new_pids = sorted(new_player_recs.keys())
+    delta_player_plain = b"".join(new_player_recs[pid] for pid in sorted_new_pids)
+    if len(delta_player_plain) > 1_843_200:
+        raise ValueError(f"Delta Player.bin ({len(delta_player_plain)} B) exceeds PS3 1,843,200 B buffer!")
+
+    pa_out_buf = bytearray(len(kept_pa) * 16)
+    for idx, (eid, pid, tid, flags) in enumerate(kept_pa):
+        struct.pack_into(">IIII", pa_out_buf, idx * 16, eid, pid, tid, flags)
+    pa_out_plain = bytes(pa_out_buf)
+    if len(pa_out_plain) > 307_200:
+        raise ValueError(f"PlayerAssignment.bin ({len(pa_out_plain)} B) exceeds PS3 307,200 B buffer!")
+
+    print(f"\n[4/5] Compressing WESYS BE & packing CPK...")
+    print(f"      PlayerAssignment.bin : {len(kept_pa)} entries ({len(pa_out_plain):,} B / 307,200 B max)")
+    print(f"      Player.bin (delta)   : {len(sorted_new_pids)} new players ({len(delta_player_plain):,} B / 1,843,200 B max)")
+
+    pa_wesys = wesys_compress(pa_out_plain)
+    player_wesys = wesys_compress(delta_player_plain) if delta_player_plain else b"\x00"
+    version_wu_bytes = args.version.encode("ascii") + b"\x00"
+    if len(version_wu_bytes) < 16:
+        version_wu_bytes = version_wu_bytes.ljust(16, b"\x00")
+
+    empty_table = b"\x00"
+    required_14 = [
+        ("PlayerWeekly.bin", empty_table),
+        ("Tactics.bin", empty_table),
+        ("TacticsFormation.bin", empty_table),
+        ("PlayerAssignment.bin", pa_wesys),
+        ("Player.bin", player_wesys),
+        ("PlayerAppearance.bin", empty_table),
+        ("PlayerAppearanceSpike.bin", empty_table),
+        ("PlayerDeleteList.bin", empty_table),
+        ("CoachAssignment.bin", empty_table),
+        ("Coach.bin", empty_table),
+        ("CoachDeleteList.bin", empty_table),
+        ("TeamWeekly.bin", empty_table),
+        ("TeamWeeklyDiffList.bin", empty_table),
+        ("PlayerLoan.bin", empty_table),
+    ]
+    cpk_entries = [("common/etc/version/version_wu.bin", version_wu_bytes)] + required_14
+    live_cpk_bytes = build_cpk(cpk_entries)
+
+    out_file = os.path.join(out_dir, args.filename)
+    with open(out_file, "wb") as f:
+        f.write(live_cpk_bytes)
+
+    # Round-trip verify
+    vfiles = read_cpk_files(out_file)
+    assert wesys_decompress(vfiles["PlayerAssignment.bin"]) == pa_out_plain
+    if delta_player_plain:
+        assert wesys_decompress(vfiles["Player.bin"]) == delta_player_plain
+
+    md5_hex = hashlib.md5(live_cpk_bytes).hexdigest()
+    sha256_hex = hashlib.sha256(live_cpk_bytes).hexdigest()
+    manifest = {
+        "enabled": True,
+        "version": str(args.version),
+        "filename": args.filename,
+        "size": len(live_cpk_bytes),
+        "md5": md5_hex,
+        "sha256": sha256_hex,
+        "source": "eFootball dt870_console_win (2025/2026)",
+        "clubs_updated": summary_clubs,
+        "new_players_count": len(sorted_new_pids),
+    }
+    manifest_path = os.path.join(out_dir, "manifest.json")
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=2, ensure_ascii=False)
+
+    print(f"[5/5] Done!")
+    print(f"      CPK      : {out_file} ({len(live_cpk_bytes):,} bytes)")
+    print(f"      MD5      : {md5_hex}")
+    print(f"      Manifest : {manifest_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

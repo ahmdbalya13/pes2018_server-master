@@ -1,60 +1,47 @@
 {
   "enabled": true,
-  "version": "20261222",
+  "version": "20261223",
   "filename": "LIVE00000000",
-  "size": 153600,
-  "md5": "f4a25c2ead7e191b15ac14ca779aadbd",
-  "sha256": "a845a128d5efcefa0bf8badbcc3d8c005afc35fcc3c514a228dfde140e975287",
-  "transfers": [
+  "size": 157696,
+  "md5": "9fc6cdb7bf386e69ab2f8414b33b988e",
+  "sha256": "8b041cb0cf77a976b2189fc6d69fe7761498cee1b5d710b32b79846429beae21",
+  "source": "eFootball dt870_console_win (2025/2026)",
+  "clubs_updated": [
     {
-      "entry_id": 1565,
-      "player_id": 4522,
-      "player_name": "C. RONALDO",
-      "from_team_id": 109,
-      "from_team": "MD WHITE",
-      "to_team_id": 108,
-      "to_team": "FC BARCELONA",
-      "shirt_number": 15
+      "team_id": 108,
+      "name": "FC Barcelona",
+      "squad_size": 31,
+      "existing_p18": 8,
+      "new_players": 23
     },
     {
-      "entry_id": 1564,
-      "player_id": 35496,
-      "player_name": "G. BALE",
-      "from_team_id": 109,
-      "from_team": "MD WHITE",
-      "to_team_id": 108,
-      "to_team": "FC BARCELONA",
-      "shirt_number": 16
+      "team_id": 109,
+      "name": "Madrid Chamartin B",
+      "squad_size": 32,
+      "existing_p18": 10,
+      "new_players": 22
     },
     {
-      "entry_id": 1566,
-      "player_id": 8944,
-      "player_name": "K. BENZEMA",
-      "from_team_id": 109,
-      "from_team": "MD WHITE",
-      "to_team_id": 108,
-      "to_team": "FC BARCELONA",
-      "shirt_number": 26
+      "team_id": 173,
+      "name": "Manchester B",
+      "squad_size": 32,
+      "existing_p18": 9,
+      "new_players": 23
     },
     {
-      "entry_id": 1562,
-      "player_id": 34098,
-      "player_name": "L. MODRIĆ",
-      "from_team_id": 109,
-      "from_team": "MD WHITE",
-      "to_team_id": 108,
-      "to_team": "FC BARCELONA",
-      "shirt_number": 27
+      "team_id": 101,
+      "name": "Arsenal FC",
+      "squad_size": 28,
+      "existing_p18": 8,
+      "new_players": 20
     },
     {
-      "entry_id": 1558,
-      "player_id": 7329,
-      "player_name": "SERGIO RAMOS",
-      "from_team_id": 109,
-      "from_team": "MD WHITE",
-      "to_team_id": 108,
-      "to_team": "FC BARCELONA",
-      "shirt_number": 28
+      "team_id": 103,
+      "name": "Liverpool R",
+      "squad_size": 32,
+      "existing_p18": 10,
+      "new_players": 22
     }
-  ]
+  ],
+  "new_players_count": 110
 }
