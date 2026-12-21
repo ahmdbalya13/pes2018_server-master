@@ -237,7 +237,8 @@ def main() -> int:
         default=os.path.join(os.path.dirname(__file__), "..", "data", "livedata"),
     )
     parser.add_argument("--clubs", default="108,109,173,101,103", help="Comma-separated club team_ids to update")
-    parser.add_argument("--all-clubs", action="store_true", help="Update ALL matching clubs (243 clubs)")
+    parser.add_argument("--all-clubs", action="store_true", help="Update ALL matching clubs (240 clubs)")
+    parser.add_argument("--update-existing", action="store_true", help="Also update 22 stats of existing PES 2018 players in target clubs")
     parser.add_argument("--version", default="20261223", help="Numeric Live Update version")
     parser.add_argument("--boost", type=int, default=5, help="Stat calibration boost from eFootball Lvl 1 (default +5)")
     parser.add_argument("--filename", default="LIVE00000000")
@@ -255,8 +256,8 @@ def main() -> int:
     p18_team_plain = wesys_decompress(cpk_files["common/etc/pesdb/Team.bin"])
     p18_pa_plain = wesys_decompress(cpk_files["common/etc/pesdb/PlayerAssignment.bin"])
 
-    # Collect all existing PES 2018 player IDs (across Player.bin + Player1..6.bin) + position templates
-    p18_existing_pids: Set[int] = set()
+    # Collect all existing PES 2018 player records (across Player.bin + Player1..6.bin) + position templates
+    p18_existing_recs: Dict[int, bytes] = {}
     p18_templates: Dict[int, bytes] = {}
     for k in sorted(cpk_files):
         if k.startswith("common/etc/pesdb/Player") and k.endswith(".bin") and "Assign" not in k and "Delete" not in k and "Install" not in k:
@@ -266,11 +267,12 @@ def main() -> int:
                 pid = struct.unpack(">I", rec[8:12])[0]
                 if pid == 0:
                     continue
-                p18_existing_pids.add(pid)
+                p18_existing_recs[pid] = rec
                 pos = read_bits_be(rec, 297, 4)
                 if pos not in p18_templates and 0 <= pos <= 12:
                     p18_templates[pos] = rec
 
+    p18_existing_pids: Set[int] = set(p18_existing_recs.keys())
     p18_teams = load_team_names(p18_team_plain)
     print(f"      PES 2018 base: {len(p18_existing_pids)} players, {len(p18_teams)} teams, {len(p18_templates)} pos templates.")
 
@@ -372,6 +374,23 @@ def main() -> int:
 
             if pid in p18_existing_pids:
                 reused_cnt += 1
+                if args.update_existing and pid in ef_base_recs and pid not in new_player_recs:
+                    pcsv = ef_players_csv[pid]
+                    pos_str = pcsv.get("position", "CMF")
+                    pos_code = POS_MAP.get(pos_str, read_bits_be(p18_existing_recs[pid], 297, 4))
+                    h_cm = int(pcsv.get("height_cm", 180) or 180)
+                    w_kg = int(pcsv.get("weight_kg", 75) or 75)
+                    ef_stats = decode_ef_stats(ef_base_recs[pid], boost=args.boost)
+                    p18_stats = map_ef_to_p18_stats(ef_stats, is_gk=(pos_code == 0))
+                    # Preserve original PES 2018 record (face, commentary, nationality, skills, names)
+                    # and overwrite only height, weight, registered position, and 22 abilities
+                    ebuf = bytearray(p18_existing_recs[pid])
+                    write_bits_be(ebuf, 115, 7, max(48, min(115, h_cm - 100)))
+                    write_bits_be(ebuf, 128, 7, max(15, min(95, w_kg - 30)))
+                    write_bits_be(ebuf, 297, 4, pos_code)
+                    for sk, bit_off in P18_STAT_BITS.items():
+                        write_bits_be(ebuf, bit_off, 6, max(40, min(99, p18_stats[sk])) - 40)
+                    new_player_recs[pid] = bytes(ebuf)
             else:
                 added_cnt += 1
                 if pid not in new_player_recs:
@@ -474,8 +493,9 @@ def main() -> int:
         "md5": md5_hex,
         "sha256": sha256_hex,
         "source": "eFootball dt870_console_win (2025/2026)",
-        "clubs_updated": summary_clubs,
-        "new_players_count": len(sorted_new_pids),
+        "clubs_updated_count": len(summary_clubs),
+        "delta_players_count": len(sorted_new_pids),
+        "updated_existing_stats": bool(args.update_existing),
     }
     manifest_path = os.path.join(out_dir, "manifest.json")
     with open(manifest_path, "w", encoding="utf-8") as f:
