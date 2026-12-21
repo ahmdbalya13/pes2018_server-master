@@ -15,3 +15,8 @@ back-end/data/*.db-shm
 
 # File pes
 front-end/public/resource/*.pkg
+
+#database pes
+dt200_console_all.cpk
+dt870_console_win.cpk
+pesDB-pes2018-tableview.csv
