@@ -115,7 +115,7 @@ P18_STAT_BITS: Dict[str, int] = {
     "jump":              172,
     "catching":          178,
     "clearing":          184,
-    "kicking_power":     192,
+    "speed":             192,
     "ball_winning":      198,
     "attacking_prowess": 204,
     "reflexes":          210,
@@ -124,7 +124,7 @@ P18_STAT_BITS: Dict[str, int] = {
     "stamina":           230,
     "explosive_power":   236,
     "dribbling":         242,
-    "speed":             248,
+    "kicking_power":     248,
     "finishing":         256,
     "body_control":      262,
     "physical_contact":  268,
@@ -239,8 +239,8 @@ def main() -> int:
     parser.add_argument("--clubs", default="108,109,173,101,103", help="Comma-separated club team_ids to update")
     parser.add_argument("--all-clubs", action="store_true", help="Update ALL matching clubs (240 clubs)")
     parser.add_argument("--update-existing", action="store_true", help="Also update 22 stats of existing PES 2018 players in target clubs")
-    parser.add_argument("--version", default="20261223", help="Numeric Live Update version")
-    parser.add_argument("--boost", type=int, default=5, help="Stat calibration boost from eFootball Lvl 1 (default +5)")
+    parser.add_argument("--version", default="20261225", help="Numeric Live Update version")
+    parser.add_argument("--boost", type=int, default=0, help="Stat calibration boost from eFootball Lvl 1 (default 0 = 1:1)")
     parser.add_argument("--filename", default="LIVE00000000")
     args = parser.parse_args()
 
