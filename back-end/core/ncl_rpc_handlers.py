@@ -8,6 +8,7 @@ are verified directly against the PowerPC64 response deserializers in PES 2018 P
 
 import base64
 import json
+import logging
 import os
 import re
 import socket
@@ -21,6 +22,9 @@ from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
 from game.subscription_store import SubscriptionStore
+
+
+logger = logging.getLogger('PES2018_NCL_RPC')
 
 
 def _to_int(value: Any, default: int = 0) -> int:
@@ -2026,6 +2030,10 @@ class PES2018NCLDispatcher:
         if msgid == 'CMD_SEND_NOTICE':
             notice_data = str(rpc.get('data') or '')
             raw_targets = rpc.get('pid_list')
+            logger.info(
+                '[CMD_SEND_NOTICE] sender_pid=%s sender_ip=%s pid_list_raw=%r data=%r',
+                player.get('pid'), client_ip, raw_targets, notice_data,
+            )
             with self.lock:
                 if isinstance(raw_targets, list) and raw_targets:
                     # Verified in teamplay_komunitas.pcap (#1043/#8771): server never echoes
@@ -2037,9 +2045,20 @@ class PES2018NCLDispatcher:
                 else:
                     sess = self._get_active_session_unlocked(player)
                     targets = [mpid for mpid in (sess['players'] if sess else []) if mpid != player['pid']]
+                logger.info('[CMD_SEND_NOTICE] sender_pid=%s targets=%r', player.get('pid'), targets)
                 for tpid in targets:
                     peer = self.pid_info.get(tpid)
                     if peer and peer.get('ip'):
+                        target_ip = peer['ip']
+                        logger.info(
+                            '[CMD_SEND_NOTICE] sender_pid=%s target_pid=%s target_ip=%s',
+                            player.get('pid'), tpid, target_ip,
+                        )
+                        if target_ip == client_ip:
+                            logger.warning(
+                                '[CMD_SEND_NOTICE] target IP matches sender IP: sender_pid=%s sender_ip=%s target_pid=%s',
+                                player.get('pid'), client_ip, tpid,
+                            )
                         self.pending_pushes.setdefault(peer['ip'], []).append({
                             'msgid': 'CMD_WATCH_NOTICE',
                             'rqid': rqid,
@@ -2047,6 +2066,11 @@ class PES2018NCLDispatcher:
                             'result': 'NOERR',
                             'data': notice_data,
                         })
+                    else:
+                        logger.warning(
+                            '[CMD_SEND_NOTICE] target not found or has no IP: sender_pid=%s sender_ip=%s target_pid=%s peer=%r',
+                            player.get('pid'), client_ip, tpid, peer,
+                        )
             return {
                 'msgid': 'CMD_SEND_NOTICE',
                 'rqid': rqid,

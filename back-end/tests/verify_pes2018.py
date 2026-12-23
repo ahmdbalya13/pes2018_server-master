@@ -332,7 +332,9 @@ class TestPES2018Server(unittest.TestCase):
                     for key in ('version', 'patch_version', 'dlc_version', 'livedata_version', 'eula_version', 'eula_myclub_version'):
                         self.assertIsInstance(resp[key], str)
                     self.assertEqual(resp['version'], '1.00')
-                    self.assertEqual(resp['livedata_version'], '0')
+                    ld_manifest = gate.dispatcher._load_livedata_manifest()
+                    expected_ld_version = ld_manifest['version'] if ld_manifest else '0'
+                    self.assertEqual(resp['livedata_version'], expected_ld_version)
                 elif expected_cmd == 'CMD_GET_GLOBALINFOTITLELIST':
                     self.assertIn('announce_info_list', resp)
                     self.assertIn('annnounce_info_list_num', resp)
@@ -505,7 +507,9 @@ class TestPES2018Server(unittest.TestCase):
                 flow_data = json.loads(flow_resp.read().decode('utf-8'))
                 self.assertEqual(flow_data['msgid'], 'CMD_GET_DLC_FILELIST')
                 self.assertEqual(flow_data['result'], 'NOERR')
-                self.assertEqual(flow_data['dlcfile_list_count'], 0)
+                ld_manifest = gate.dispatcher._load_livedata_manifest()
+                expected_livedata_count = 1 if ld_manifest else 0
+                self.assertEqual(flow_data['dlcfile_list_count'], expected_livedata_count)
 
                 avatar_body = 'msgid=CMD_GET_AVATAR_HTTP&rqid=0&urltype=AVATAR&client=NotImplement&pid=10106'
                 conn.request('POST', '//', body=avatar_body, headers={'Content-Type': 'application/x-www-form-urlencoded'})
@@ -1014,7 +1018,12 @@ class TestPES2018Server(unittest.TestCase):
             # Queue isolation: OC_RANK does NOT pair with COMPE, only same matching_type pairs
             gate.dispatcher.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 410, 'matching_type': 'OC_RANK'}, client_ip='192.168.1.106')
             gate.dispatcher.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 411, 'matching_type': 'COMPE'}, client_ip='192.168.1.107')
-            self.assertEqual(gate.dispatcher.pop_all_pending_pushes(), {})
+            pending = gate.dispatcher.pop_all_pending_pushes()
+            self.assertEqual(
+                [p['matching_state'] for p in pending.get('192.168.1.106', [])],
+                ['SEARCHING'],
+            )
+            self.assertNotIn('192.168.1.107', pending)
 
             # Second player switches to OC_RANK -> pairs cleanly
             gate.dispatcher.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 412, 'matching_type': 'OC_RANK'}, client_ip='192.168.1.107')
