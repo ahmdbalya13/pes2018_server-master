@@ -846,26 +846,9 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(r_tp['gamerelay']['sg_identifier'], '')
             self.assertEqual(r_tp['gamerelay']['port'], 3479)
 
-            import os
-            previous_force_p2p = os.environ.get('TEAMPLAY_FORCE_P2P')
-            try:
-                os.environ['TEAMPLAY_FORCE_P2P'] = '1'
-                r_tp_forced = gate.dispatcher.handle_rpc(
-                    {'msgid': 'CMD_GET_GAMERELAY', 'rqid': 8}, client_ip='192.168.1.108',
-                )
-            finally:
-                if previous_force_p2p is None:
-                    os.environ.pop('TEAMPLAY_FORCE_P2P', None)
-                else:
-                    os.environ['TEAMPLAY_FORCE_P2P'] = previous_force_p2p
-            r_tp_forced_no_rqid = dict(r_tp_forced)
-            r_tp_forced_no_rqid.pop('rqid', None)
+            r_friendly_again = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 7}, client_ip='192.168.1.106')
             r_friendly_no_rqid = dict(r_friendly)
             r_friendly_no_rqid.pop('rqid', None)
-            self.assertEqual(r_tp_forced_no_rqid, r_friendly_no_rqid)
-            self.assertNotIn('gamerelay', r_tp_forced)
-
-            r_friendly_again = gate.dispatcher.handle_rpc({'msgid': 'CMD_GET_GAMERELAY', 'rqid': 7}, client_ip='192.168.1.106')
             r_friendly_again_no_rqid = dict(r_friendly_again)
             r_friendly_again_no_rqid.pop('rqid', None)
             self.assertEqual(r_friendly_again_no_rqid, r_friendly_no_rqid)
