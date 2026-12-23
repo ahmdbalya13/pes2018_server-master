@@ -289,17 +289,11 @@ class GameRelayHandler:
                     f'[GameRelay:3479] Session {len(data)}B -> sent {len(to_send)} S2C '
                     f'(up to #{to_send[-1][0]}, t={elapsed:.2f}s) for {addr[0]}:{addr[1]}'
                 )
-            # Forward post-handshake data frames to other active peers (multi-player Team Play)
-            if elapsed >= 2.5 and len(data) != 24:
-                peers = self.get_active_peers(exclude=addr)
-                for peer_addr in peers:
-                    try:
-                        send_fn(data, peer_addr)
-                        self.packets_out += 1
-                        self.relayed_packets += 1
-                        self._log_packet('out', peer_addr, data, note=f'relay_from={addr[0]}:{addr[1]}')
-                    except Exception as exc:
-                        logging.debug(f'[GameRelay:3479] Relay to {peer_addr} failed: {exc}')
+            # Do NOT blindly forward raw per-client encrypted link-control/keepalive frames
+            # (20B/29B/35B etc.) to other peers: each PS3 negotiates its own GameRelay link
+            # prefix/sequence with port 3479, so injecting another PS3's link-control frames
+            # alongside REFERENCE_SESSION_S2C_TIMED causes both PS3s to abort ("Unable to join
+            # the session"). Non-session frames still fall through to the relay loop below.
             return True
 
         peers = self.get_active_peers(exclude=addr)

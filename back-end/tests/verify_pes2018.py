@@ -1688,13 +1688,24 @@ class TestPES2018Server(unittest.TestCase):
             gr.handle_packet(b'\xaa' * 35, addr, lambda b, a: sent.append(b))
             self.assertGreater(len(sent), 0)
 
-            # 5. Multi-player relay: post-handshake 35B frame from peer1 is forwarded to peer2
+            # 5. Team Play joiner must NOT receive CMD_WATCH_DECIDE_GAMEENV immediately on join
+            disp.pop_pending_pushes(p2_ip)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 30, 'room_id': rid}, client_ip=p2_ip)
+            p2_join_pushes = [m['msgid'] for m in disp.pop_pending_pushes(p2_ip)]
+            self.assertNotIn('CMD_WATCH_DECIDE_GAMEENV', p2_join_pushes)
+
+            # 6. Multi-player GameRelay: per-client 35B link-control frames must NOT be blindly
+            #    injected into peer2 (prevents link-key collision / "Unable to join the session"),
+            #    while non-session frames still relay cleanly.
             peer2 = ('192.168.1.6', 41000)
             gr.handle_packet(bytes.fromhex('df4d20a678059e'), peer2, lambda b, a: None)
             relayed = []
             payload_35b = b'\xbb' * 35
             gr.handle_packet(payload_35b, addr, lambda b, a: relayed.append((a, b)))
-            self.assertTrue(any(dest == peer2 and pkt == payload_35b for dest, pkt in relayed))
+            self.assertFalse(any(dest == peer2 and pkt == payload_35b for dest, pkt in relayed))
+            payload_64b = b'\xcc' * 64
+            gr.handle_packet(payload_64b, addr, lambda b, a: relayed.append((a, b)))
+            self.assertTrue(any(dest == peer2 and pkt == payload_64b for dest, pkt in relayed))
 
 
 if __name__ == '__main__':

@@ -1688,13 +1688,17 @@ class PES2018NCLDispatcher:
                         'list_key_name': 'room_id',
                         'list_data': [room_item],
                     })
-                    self.pending_pushes.setdefault(client_ip, []).append({
-                        'msgid': 'CMD_WATCH_DECIDE_GAMEENV',
-                        'rqid': 1,
-                        'client': 'NETCLIENT',
-                        'result': 'NOERR',
-                        'game_env': dict(room['gameenv']),
-                    })
+                    # In Friendly 1v1 (trafikomunitas.pcap rqid=74), push CMD_WATCH_DECIDE_GAMEENV
+                    # on join. In Team Play (11v11), pushing it immediately on room join forces
+                    # the joining PS3 straight into Select Side before the host starts the match.
+                    if not self._is_teamplay_session(player):
+                        self.pending_pushes.setdefault(client_ip, []).append({
+                            'msgid': 'CMD_WATCH_DECIDE_GAMEENV',
+                            'rqid': 1,
+                            'client': 'NETCLIENT',
+                            'result': 'NOERR',
+                            'game_env': dict(room['gameenv']),
+                        })
                     player['watching_roomlist'] = False
 
                     # Real-time cross-PS3 pushes to existing room member(s) (e.g. PS3 #1 Room Owner)
