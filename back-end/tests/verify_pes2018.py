@@ -71,7 +71,7 @@ class TestPES2018Server(unittest.TestCase):
             mutation_file = os.path.join(tmp, 'hs_mutate.txt')
             teamplay = GameRelayHandler(
                 teamplay_room_lookup=lambda ip: 101 if ip == '192.168.1.23' else None,
-                handshake_mutation_path=mutation_file,
+                handshake_mutation_path=os.path.join(tmp, 'no-mutation-file.txt'),
             )
             friendly = GameRelayHandler(
                 teamplay_room_lookup=lambda _ip: None,
@@ -89,24 +89,105 @@ class TestPES2018Server(unittest.TestCase):
                 f.write('10 3 010203\n')
             sent_mutated = []
             teamplay.handle_packet(b'abcdefg', ('192.168.1.23', 12002), lambda payload, addr: sent_mutated.append(payload))
-            expected_plain = bytearray(teamplay.decode_wire_packet(original))
-            expected_plain[10] ^= 0x01
-            expected_plain[11] ^= 0x02
-            expected_plain[12] ^= 0x03
-            expected = teamplay.encode_wire_packet(expected_plain[0], bytes(expected_plain[1:-1]), expected_plain[-1])
-            self.assertEqual(sent_mutated, [expected])
-            self.assertNotEqual(sent_mutated[0], original)
+            mutation = teamplay._read_handshake_mutation()
+            self.assertEqual(sent_mutated[0], teamplay._apply_handshake_mutation(original, mutation))
 
             sent_friendly = []
             friendly.handle_packet(b'7654321', ('192.168.1.29', 12003), lambda payload, addr: sent_friendly.append(payload))
             self.assertEqual(sent_friendly, [original])
 
-            # A 20B frame with a different decoded marker is dropped only for Team Play.
+            # Without mutation, legacy 20B marker classification/forwarding is unchanged.
+            no_mutation_file = os.path.join(tmp, 'no-hs-mutation.txt')
+            legacy = GameRelayHandler(
+                teamplay_room_lookup=lambda _ip: 101,
+                handshake_mutation_path=no_mutation_file,
+            )
+            forwarded = []
+            legacy.handle_packet(b'1234567', ('192.168.1.23', 12001), lambda _payload, _addr: None)
+            legacy.handle_packet(b'abcdefg', ('192.168.1.24', 12002), lambda _payload, _addr: None)
             other_marker_plain = b'\xa0\x00\x5c\x59\x5d' + b'\x00' * 15
             other_marker = teamplay.encode_wire_packet(other_marker_plain[0], other_marker_plain[1:-1], other_marker_plain[-1])
-            sent_other_marker = []
-            teamplay.handle_packet(other_marker, ('192.168.1.23', 12001), lambda payload, addr: sent_other_marker.append(payload))
-            self.assertEqual(sent_other_marker, [])
+            legacy.handle_packet(other_marker, ('192.168.1.23', 12001), lambda payload, addr: forwarded.append((payload, addr)))
+            self.assertEqual(forwarded, [(other_marker, ('192.168.1.24', 12002))])
+
+    def test_gamerelay_mutated_teamplay_marker_adapts_only_reference_replay(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            mutation_file = os.path.join(tmp, 'hs_mutate.txt')
+            with open(mutation_file, 'w', encoding='ascii') as f:
+                f.write('257 1 01\n')
+            handler = GameRelayHandler(
+                teamplay_room_lookup=lambda ip: 101 if ip == '192.168.1.63' else None,
+                handshake_mutation_path=mutation_file,
+            )
+            endpoint = ('192.168.1.63', 41000)
+            other_endpoint = ('192.168.1.64', 41001)
+            sent = []
+            send_fn = lambda payload, addr: sent.append((payload, addr))
+            handler.handle_packet(b'probe00', endpoint, send_fn)
+            handler.teamplay_room_lookup = lambda _ip: 101
+            handler.handle_packet(b'probepeer', other_endpoint, send_fn)
+            handler.teamplay_room_lookup = lambda ip: 101 if ip == '192.168.1.63' else None
+
+            # First 20B client packet supplies a session marker that differs from 1fc540.
+            client_plain = bytearray(b'\xa0\x00\x10\xc5\x40' + b'\x33' * 14 + b'\x77')
+            client_20 = handler.encode_wire_packet(client_plain[0], bytes(client_plain[1:-1]), client_plain[-1])
+            self.assertEqual(len(client_20), 20)
+            replay_plain_reference = b'\x97\x00\x1f\xc5\x40' + bytes.fromhex('112233445566778899aabbccddeeff')
+            replay_reference = handler.encode_wire_packet(
+                replay_plain_reference[0], replay_plain_reference[1:-1], replay_plain_reference[-1],
+            )
+            with patch.object(handler, 'REFERENCE_SESSION_S2C_TIMED', ((0.0, replay_reference),)):
+                handler.handle_packet(client_20, endpoint, send_fn)
+
+            replayed = [payload for payload, addr in sent if addr == endpoint and len(payload) == 20]
+            self.assertEqual(len(replayed), 1)
+            replay_plain = handler.decode_wire_packet(replayed[0])
+            self.assertEqual(replay_plain[2:5], b'\x10\xc5\x40')
+            self.assertEqual(replay_plain[5:], bytes.fromhex('112233445566778899aabbccddeeff'))
+            self.assertFalse(any(addr == other_endpoint and payload == client_20 for payload, addr in sent))
+
+            # Frames without the 1fc5 prefix are preserved byte-for-byte.
+            non_reference = handler.encode_wire_packet(0x97, b'\x45\x5c\x59\x5d' + b'\x44' * 11, 0x31)
+            self.assertEqual(handler._adapt_replay_marker(non_reference, endpoint), non_reference)
+
+            # A new handshake resets per-endpoint marker/delta state.
+            handler._log_handshake_followup(client_20, endpoint)
+            self.assertEqual(handler._peers[endpoint]['marker_delta'], b'\x0f\x00\x00')
+            handler.handle_packet(b'probe01', endpoint, send_fn)
+            self.assertNotIn('marker_delta', handler._peers[endpoint])
+            self.assertNotIn('client_marker', handler._peers[endpoint])
+
+            # Marker belongs to endpoint: an unobserved endpoint does not inherit it.
+            other = ('192.168.1.63', 41002)
+            handler.handle_packet(b'probe02', other, send_fn)
+            replay_plain_reference = b'\x97\x00\x1f\xc5\x40' + bytes.fromhex('112233445566778899aabbccddeeff')
+            replay_reference = handler.encode_wire_packet(
+                replay_plain_reference[0], replay_plain_reference[1:-1], replay_plain_reference[-1],
+            )
+            with patch.object(handler, 'REFERENCE_SESSION_S2C_TIMED', ((0.0, replay_reference),)):
+                handler.handle_packet(client_20, other, send_fn)
+            replay_other = [payload for payload, target in sent if target == other and len(payload) == 20]
+            self.assertEqual(handler.decode_wire_packet(replay_other[-1])[2:5], b'\x10\xc5\x40')
+
+    def test_gamerelay_marker_translation_is_inactive_without_mutation_file(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            handler = GameRelayHandler(
+                teamplay_room_lookup=lambda _ip: 101,
+                handshake_mutation_path=os.path.join(tmp, 'missing-hs_mutate.txt'),
+            )
+            endpoint = ('192.168.1.63', 41001)
+            handler.handle_packet(b'probe00', endpoint, lambda _payload, _addr: None)
+            decoded_client = bytearray(b'\xa0\x00\x1f\xc5\x40' + b'\x33' * 14 + b'\x77')
+            client_20 = handler.encode_wire_packet(decoded_client[0], bytes(decoded_client[1:-1]), decoded_client[-1])
+            replay_plain_reference = b'\x97\x00\x1f\xc5\x40' + bytes.fromhex('112233445566778899aabbccddeeff')
+            replay_reference = handler.encode_wire_packet(
+                replay_plain_reference[0], replay_plain_reference[1:-1], replay_plain_reference[-1],
+            )
+            with patch.object(handler, 'REFERENCE_SESSION_S2C_TIMED', ((0.0, replay_reference),)):
+                sent = []
+                handler.handle_packet(client_20, endpoint, lambda payload, _addr: sent.append(payload))
+            replay = next(payload for payload in sent if len(payload) == 20)
+            self.assertEqual(handler.decode_wire_packet(replay)[2:5], b'\x1f\xc5\x40')
 
     def test_config_is_pes2018_ps3(self):
         self.assertEqual(GAME_CONFIG['version'], '2018')
