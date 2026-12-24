@@ -12,9 +12,9 @@
 #   NO_CAPTURE=1 ./run_teamplay_debug.sh
 #
 # Output files:
-#   logs/teamplay_try.txt
-#   logs/teamplay_debug_summary.txt
-#   logs/teamplay_local_try.pcap   (only when tcpdump available + root)
+#   logs/teamplay_try_<RUN_TAG>.txt
+#   logs/teamplay_debug_summary_<RUN_TAG>.txt
+#   logs/teamplay_local_try_<RUN_TAG>.pcap (only when tcpdump available + root)
 
 set -u
 
@@ -23,9 +23,18 @@ cd "$SCRIPT_DIR"
 
 mkdir -p logs
 
-RUN_TAG="$(date +%Y%m%d_%H%M%S)"
-SERVER_LOG="logs/teamplay_try.txt"
-SUMMARY_LOG="logs/teamplay_debug_summary.txt"
+while :; do
+  RUN_TAG="$(date -u +%Y%m%d_%H%M%S)"
+  if [[ ! -e "logs/teamplay_try_${RUN_TAG}.txt" && \
+        ! -e "logs/teamplay_debug_summary_${RUN_TAG}.txt" && \
+        ! -e "logs/teamplay_local_try_${RUN_TAG}.pcap" ]] && \
+     mkdir "logs/.teamplay_run_${RUN_TAG}" 2>/dev/null; then
+    break
+  fi
+  sleep 1
+done
+SERVER_LOG="logs/teamplay_try_${RUN_TAG}.txt"
+SUMMARY_LOG="logs/teamplay_debug_summary_${RUN_TAG}.txt"
 PCAP_FILE="logs/teamplay_local_try_${RUN_TAG}.pcap"
 
 PY_BIN="${PY_BIN:-python3}"
@@ -42,6 +51,7 @@ cleanup() {
     kill "$CAPTURE_PID" 2>/dev/null || true
     wait "$CAPTURE_PID" 2>/dev/null || true
   fi
+  rmdir "logs/.teamplay_run_${RUN_TAG}" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -55,7 +65,7 @@ trap cleanup EXIT
   echo "PS3_IP filter: ${PS3_IP:-<none>}"
   echo "NOTE: normal STUN mode is used. --gamerelay-diag is NOT enabled."
   echo "============================================================"
-} | tee -a "$SERVER_LOG"
+} | tee "$SERVER_LOG"
 
 # Optional pcap capture. Requires root and tcpdump.
 if [[ "${NO_CAPTURE:-0}" != "1" ]] && command -v tcpdump >/dev/null 2>&1; then
@@ -119,5 +129,13 @@ SERVER_EXIT=${PIPESTATUS[0]}
   done
 } > "$SUMMARY_LOG" 2>&1
 
-echo "[$(date -Is)] Summary written to $SUMMARY_LOG"
+echo "Run files:"
+echo "  server log: $SCRIPT_DIR/$SERVER_LOG"
+echo "  summary:    $SCRIPT_DIR/$SUMMARY_LOG"
+echo "  gate log:   $SCRIPT_DIR/logs/gate_12000_packets.jsonl (server-owned shared log)"
+if [[ -f "$PCAP_FILE" ]]; then
+  echo "  pcap:       $SCRIPT_DIR/$PCAP_FILE"
+else
+  echo "  pcap:       $SCRIPT_DIR/$PCAP_FILE (not created)"
+fi
 exit "$SERVER_EXIT"
