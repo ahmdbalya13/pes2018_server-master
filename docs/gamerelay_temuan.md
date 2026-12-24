@@ -217,3 +217,211 @@ Verifikasi `force_decompile` pada `0x012ee6d0`, `0x00cce52c`, `0x017e875c`, `0x0
   1. Inspeksi constructor `VT 0x0240dd40` untuk memastikan kunci `*(this+0x8)`, lalu dekripsi payload dalam 256B dari `REFERENCE_HANDSHAKE_259B` (dan sesi 2 komunitas) guna memulihkan `SessionKey` 256B masing-masing.
   2. Inspeksi `FUN_017ee964` dan `FUN_017eef18` untuk memastikan cipher data State 4, lalu dekripsi paket pasca-handshake (24B/20B/35B) guna memastikan semantik penanda `1fc540`/`5c595d`.
   3. Hanya setelah seluruh lapisan terverifikasi, rancang penanganan KeyExchange dan sesi dinamis per-klien di server tanpa mengganggu Friendly dan Quick Match.
+
+
+---
+
+## Sesi 3 — Langkah 1: Sumber kunci RC4 dalam KeyExchange (`VT 0x0240dd40`), alur responder, dan pemulihan `SessionKey`
+
+### Fakta (terverifikasi dari `/EBOOT.ELF` dan uji dekripsi read-only pada PCAP komunitas)
+
+#### 1. Sumber kunci RC4 dalam `*(this+0x8)` pada `VT 0x0240dd40`
+
+- Constructor `0x017feea0` (sebelumnya belum menjadi fungsi di Ghidra) memasang vtable `0x0240dd40` pada `*this` dan memanggil `FUN_017f079c(this+4, &cfg)` di `0x017feebc`.
+- Kedua pemanggil `0x017feea0` — `FUN_017ea660` (call site `0x017ea6b4`) dan `FUN_017ec724` (call site `0x017ec778`) — sama-sama menginisialisasi `cfg` di stack melalui **`FUN_017f04f8`** (`0x017ea67c` dan `0x017ec740`), lalu menimpa `cfg.key_len` (`cfg+0x0`) dari `peer_ctx+0x24` (`SessionKeyEncryptionKeyLength`, default `0x100`).
+- `FUN_017f04f8` (`0x017f0514..0x017f0530`) menyalin **16 byte konstan hardcoded** dari `.rodata` **`0x02335514..0x02335523`**:
+  `a9 77 d3 92 db 0e 55 b9 9d 16 41 c2 d4 f8 27 39`
+  (terletak tepat sebelum konstanta IV luar `0xea` di `0x02335544`). Kunci ini **tidak** berasal dari `KeyExchangeEncryptionKey` maupun blob statis 256B di `0x022843e6`.
+
+#### 2. Alur lengkap responder KeyExchange (`FUN_017f21d8` / `FUN_017f1100` / `FUN_017f1904` / `FUN_017f093c`)
+
+- Pada `FUN_017f21d8` (state `0`, saat menerima probe 7B → body 4B), fungsi memanggil **`FUN_017f1904`** lalu berpindah ke state `2`; pada `FUN_017f1100` (state `2`), fungsi memanggil **`FUN_017f093c`** lalu berpindah ke state `3` (selesai).
+- **`FUN_017f1904`**:
+  - Mendekripsi probe 4B klien memakai RC4 dengan kunci `*(this+0x8)` menjadi `uint32 client_seed` (`0x27c(r1)`).
+  - Menghasilkan `server_rand` via xorshift32(13, 7, 5) dari timestamp `0x01423044` (`0x0119d8d0`).
+  - Menghitung `r31 = (client_seed + server_rand) & 0xffffffff` (`0x017f1da8`).
+  - Mengiterasi sebanyak `SessionKeyEncryptionKeyLength` (256) kali: tiap iterasi menggeser `r31` dengan xorshift32 (`^= <<13`, `^= >>7`, `^= <<5`) dan menyimpan `r31 % 255` (rentang `0x00..0xfe`) ke vektor `SessionKey` di `*(this+0x1c)`.
+- **`FUN_017f093c`**:
+  - Mengenkripsi vektor `SessionKey` 256B di `*(this+0x1c)` menggunakan RC4 standar dengan kunci dalam `*(this+0x8)` (`a977d392db0e55b99d1641c2d4f82739`) ke buffer output 256B (`0x017f0bc0..0x017f0d5c`), lalu membersihkan S-box di stack (`0x017f0d60..0x017f0d7c`).
+  - Output 256B tersebut kemudian dibungkus framing 3B (`flags | 0x80` + checksum 16-bit BE one's-complement) dan dienkripsi lapisan luar `0x021a2e04` (RC4+CBC, key `"PESSERVERKEY2018"`, IV `0xea`) menjadi paket 259B.
+
+#### 3. Verifikasi read-only & pemulihan `SessionKey` 256B pada PCAP komunitas (`pcap_ubuntu/`)
+
+- **Lapisan luar (`0x021a2ba4`, `key = "PESSERVERKEY2018"`, `IV = 0xea`)** — seluruh 6 paket handshake (3 pasangan 7B + 259B) lolos dengan checksum 16-bit tepat cocok (`6/6`):
+  - `komunitas_3479.pcap` Sesi 1 (`#19`/`#20`, respons identik dengan `REFERENCE_HANDSHAKE_259B`): probe `hdr=b96d22`, `seed=d0e26d5e`; respons `hdr=bb97bd`, `SessionKey[:16]=b5b7ba6371ec482586a2d34a2a612d3b` (`0xff_count=0`).
+  - `komunitas_3479.pcap` Sesi 2 (`#6723`/`#6724`): probe `hdr=945bc9`, `seed=024f4a04`; respons `hdr=9d8b2c`, `SessionKey[:16]=aed2b6f1b3e77914183c9a2f27806539` (`0xff_count=0`).
+  - `teamplay_komunitas.pcap` (`#428`/`#429`): probe `hdr=886ca6`, `seed=55dc92fb`; respons `hdr=bc375a`, `SessionKey[:16]=5e85fed59d172766afb72c5f814083d2` (`0xff_count=4`).
+- **Validasi matematis `SessionKey` pada 18/18 paket pasca-handshake** (`#21..#26`, `#6725..#6730`, `#430..#435`): seluruh 18 paket terdekripsi sempurna memakai `RC4+CBC` (`0x021a2ba4`, `IV = 0xea`) dengan `SessionKey` 256B masing-masing:
+  - Paket tanpa kompresi (`flags & 0x40 == 0`: `#22..#25`, `#6726..#6729`, `#431..#434`, 20B): checksum 16-bit one's-complement cocok 100% (`12/12`), body menampilkan nomor urut teratur `00000001..00000004` diikuti `00000000000000101000000000`.
+  - Paket terkompresi zlib (`flags & 0x40 != 0`: `#21`, `#26`, `#6725`, `#6730`, `#430`, `#435`, 24B/27B): `pt[1:]` diawali header zlib `78 da`, dekompresi menghasilkan 28B `[cs_hi, cs_lo, payload...]` di mana checksum 16-bit atas `[flags & ~0x40, 0x00, 0x00, payload...]` cocok 100% (`6/6`).
+- **Pemeriksaan `relay_only.pcap`** (capture lokal, `linktype=276`, 25.717 paket UDP 3479): mengonfirmasi server lokal `192.168.1.10:3479` mengirim `REFERENCE_HANDSHAKE_259B` (`hdr=bb97bd`, `SessionKey[:16]=b5b7ba6371ec482586a2d34a2a612d3b`) yang sama ke kedua PS3 (`192.168.1.63` dan `192.168.1.61`), dan paket pasca-handshake keduanya (termasuk paket 20B `RAW`, 24B/35B `ZLIB`, serta paket balasan server 29B) terdekripsi valid menggunakan `SessionKey` tersebut.
+
+#### 4. Perbaikan database Ghidra pada sesi ini (tanpa mengubah byte program atau nama fungsi)
+
+- **Fungsi baru dibuat (`create_function`):** `0x017feea0` (`FUN_017feea0`, constructor `VT 0x0240dd40`, `body_size=48`).
+- **Override `CALL_RETURN` dihapus (`NONE`):** `0x017f04fc` (`0x017f04f8`), `0x017f07a0` (`0x017f079c`), `0x017f0940` (`0x017f093c`), `0x017f0d90` (`0x017f0d8c`), `0x017f1104` (`0x017f1100`), `0x017f1908` (`0x017f1904`), `0x017ea664` (`0x017ea660`), dan `0x017ec728` (`0x017ec724`).
+- **Verifikasi `force_decompile`:** `0x017feea0`, `0x017f04f8`, `0x017f079c`, `0x017f093c`, `0x017f1904`, `0x017ea660`, dan `0x017ec724` seluruhnya terdecompile penuh (`FUN_01ad4cf8` memcpy tetap `no_return` sehingga tail di `FUN_017f093c`/`FUN_017f1904` tetap menampilkan peringatan `Subroutine does not return` — diverifikasi lewat disassembly langsung).
+- Database `/EBOOT.ELF` telah disimpan (`save_program` sukses).
+
+### Dugaan / batas kesimpulan (belum terkonfirmasi)
+
+- **Dugaan:** kemunculan 4 byte `0xff` pada `SessionKey` `teamplay_komunitas.pcap` `#429` (dibandingkan `% 255` di kode responder klien `FUN_017f1904`) menunjukkan server resmi kemungkinan memakai PRNG byte penuh `0x00..0xff` (dan klien `FUN_017f11a4` menerima sembarang 256 byte); implementasi sisi server asli tidak ada di `EBOOT.ELF`.
+- **Belum terverifikasi:** body penuh `FUN_017ee964` dan `FUN_017eef18` (apakah `SessionKeyEncryptionAlgorithm` selalu `0` / RC4+CBC atau ada cabang AES), serta makna field payload pasca-handshake terdekripsi termasuk asal penanda sesi `1fc540`/`5c595d` dan penyebab kegagalan Team Play (`XWSF143` / `"unable to join"`).
+
+### Ledger sesi: sudah diperiksa / belum diperiksa / langkah berikutnya
+
+- **Sudah diperiksa:** `0x017feea0` (ctor `VT 0x0240dd40`), `0x017ea660` (`0x017ea6b4`), `0x017ec724` (`0x017ec778`), `0x017f04f8`, `0x02335514..0x02335523` (16B kunci RC4 dalam), `0x017f079c`, `0x017f1100`, `0x017f0d8c`, `0x017f1904`, `0x017f093c`, serta uji dekripsi read-only terhadap `komunitas_3479.pcap`, `teamplay_komunitas.pcap`, dan `relay_only.pcap`.
+- **Belum diperiksa:** `FUN_017ee964` & `FUN_017eef18` (State 4 setup & `OnRecv`), dekripsi penuh lalu lintas pasca-handshake pada PCAP komunitas vs `relay_only.pcap` untuk membedah struktur protokol relay/Link-Up/DATASYNC, `0x017c0920`/`0x017c6c30` (handler lapisan atas), serta `0x017e9b40` (State 1) dan `0x017ecf40` (State 3).
+- **Langkah berikutnya (Langkah 2):** inspeksi `FUN_017ee964` & `FUN_017eef18`, lalu dekripsi dan bandingkan seluruh alur paket pasca-handshake antara `komunitas_3479.pcap`, `teamplay_komunitas.pcap`, dan `relay_only.pcap` (termasuk identifikasi field penanda sesi `1fc540`/`5c595d` dan perbedaan trafik 2-PS3 Team Play).
+
+
+---
+
+## Sesi 4 — Langkah 2: Cipher State 4, Asal Penanda `1fc540`/`5c595d`, & Dekripsi Penuh Lalu Lintas GameRelay
+
+### Fakta (terverifikasi dari `/EBOOT.ELF` dan dekripsi read-only penuh atas 3 PCAP)
+
+#### 1. State 4 (`VT 0x0240dc50`) eksklusif memakai RC4+CBC (bukan AES)
+
+- `FUN_017ee964` (constructor State 4) memasang vtable `0x0240dc50`, menyalin vektor `SessionKey` 256B ke `this+0x8..0x10`, dan memanggil `FUN_017ee258` (`0x017eeb10`).
+- `FUN_017ee258` memanggil `FUN_017e92cc` (`0x017ee27c`, menyimpan encryptor di `this+0x14/+0x18`) dan `FUN_017e95a8` (`0x017ee440`, menyimpan decryptor di `this+0x1c/+0x20`).
+- Baik `FUN_017e92cc` (`0x017e940c..0x017e9448`) maupun `FUN_017e95a8` (`0x017e96e8..0x017e9724`) memeriksa `peer_ctx+0x20` (`SessionKeyEncryptionAlgorithm`) `== 0` dan mengembalikan `NULL` untuk nilai lain. Saat `== 0`, masing-masing membentuk `FUN_017fed44` (`VT 0x0240dd08`, `.opd.FUN_021a2e04`, encrypt) dan `FUN_017febe8` (`VT 0x0240dcd8`, `.opd.FUN_021a2ba4`, decrypt) — RC4 + feedback ciphertext 1B dengan IV `0xea` dan kunci `SessionKey` 256B. Tidak ada cabang AES (`0x018088c8`) pada KeyExchange maupun State 4.
+- `.opd.FUN_017eef18` (State 4 `OnRecv`) mendekripsi via `.opd.FUN_021a2ba4`, memanggil `FUN_017efce8` → `FUN_0219a18c`, mewajibkan `FUN_017eff18 == 0` (`flags & 0x80 == 0`), lalu menyalin payload ke buffer atas (`0x017d0a18` → `0x017b8418` → `FUN_017c0920` / `FUN_017c6c30` → `FUN_017da138`).
+- `FUN_0219aaf8` (serializer) menuliskan `flags` (`bit7=kx, bit6=0, bits0..5=rand`), menghitung checksum 16-bit BE one's-complement, mencoba kompresi zlib level 9 (`FUN_011fccb8`) pada `[csum16, payload...]`, lalu menyalakan `bit 0x40` hanya jika kompresi dipakai. `FUN_0219a18c` (deserializer) menguji `flags & 0x40` (`0x0219a230`): jika aktif, memanggil `FUN_017ef734` (`0x0219a274` → `0x000ef678`) dan **langsung menjatuhkan paket (return `0` di `0x0219a2c4..0x0219a2c8`) bila inflate gagal — tanpa fallback uncompressed**.
+
+#### 2. Asal penanda sesi `1fc540` dan `5c595d` terverifikasi 100% (bukan field ID di plaintext)
+
+- `rc4_ks(SessionKey_kom_s1)[:12]` = `50081d 1fc540 db71f65ac6dd` → byte `3..5` adalah **`1fc540`**.
+- `rc4_ks(SessionKey_kom_s2)[:12]` = `11d602 5c595d f3c76d3b30ac` → byte `3..5` adalah **`5c595d`**.
+- `rc4_ks(SessionKey_tp_kom)[:12]` = `1e6738 b242d8 d87ad373ad43` → byte `3..5` adalah **`b242d8`**.
+- Karena `decode_wire_packet` sebelumnya menghitung `raw[i] ^ raw[i+1]`, dan cipher asli memenuhi `raw[k-1] ^ raw[k] == pt[k] ^ ks[k]`, sedangkan plaintext byte `pt[3..5]` adalah 3 byte teratas `uint32_be pkt_seq` (`00 00 00 xx`), maka `decode_wire_packet` selalu memunculkan `ks[3..5]`. Ini sekaligus menjelaskan tuntas mengapa mutasi byte 257 di `REFERENCE_HANDSHAKE_259B` mengubah `1fc540` → `10c540` dan menggagalkan Link-Up (karena `SessionKey` berubah sementara paket replay tetap memakai `SessionKey` lama).
+
+#### 3. Struktur protokol terdekripsi pasca-handshake & hasil dekripsi 3 PCAP
+
+- **Ringkasan dekripsi penuh:**
+  - `komunitas_3479.pcap` S1 (`#21..#6722`): `3.945` `C->S ZLIB`, `20` `C->S RAW`, `1.702` `S->C RAW`, `1.029` `S->C RAW_B40`, hanya `3× 7B KX` + `3× 8B FAIL`.
+  - `teamplay_komunitas.pcap`: `1.663` `C->S ZLIB`, `28` `C->S RAW`, `705` `S->C RAW`, `3× 7B KX`, `3× 8B FAIL`.
+  - `relay_only.pcap`: `17.702` `C->S ZLIB`, `180` `C->S RAW`, `7.751` `S->C RAW`, `7` `S->C ZLIB`, `29× 7B KX`, `28× 8B FAIL`.
+- **Format payload State 4:** `uint32_be pkt_seq` + opsional byte flag transport (`0x80` = minta ACK; `0x40 + uint32_be ack_seq + 1B` = ACK) + blok kontrol/kanal virtual (`0180`/`0190`/`0110`, `1010`/`1012` untuk manajemen kanal `0x05`/`0x0e`/`0x0f`, serta `5050`/`5052`, `e0e0`, `f0f0`).
+- **Pesan kanal `0x05` (`5052`):** setelah kanal `0x05` terbuka (`02 80 05` → `02 90 05`), server mengirim payload 3B `02 XX YY` pada `5052 00000000 00000000 000002 02 XX YY` dengan nilai berbeda tiap sesi:
+  - `kom_s1` (`#78`): `02 05 ce` (`0x05ce`)
+  - `kom_s2` (`#6793`): `02 0f ce` (`0x0fce`)
+  - `tp_kom` (`#501`): `02 0e cf` (`0x0ecf`)
+  - `relay_only.pcap`: **kedua PS3 (`192.168.1.63` `#59` dan `192.168.1.61` `#5778`) menerima `02 05 ce` yang identik** karena replay statis.
+- **Transisi/penutupan kanal (`1012` `02 40 0e 02 40 0f 02 40 05`):**
+  - Pada ketiga sesi komunitas (`kom_s1` `#4537..#4630`, `kom_s2` `#9210..#9394`, `tp_kom` `#1769..#1826`), server memajukan `1010 ack` dari `3 → 4 → 5 → 6` sehingga klien menuntaskan `seq=3 → 4 → 5` dengan bersih.
+  - Pada `relay_only.pcap` (`#4614`, `#12420`, `#18564`, `#24675`), replay statis di `gamerelay_server.py` (cabang `is_session_frame` L292–335) tetap mengirim `1010 ack=3`, sehingga klien PS3 mengulang `1012 seq=3 (02 40 0e 02 40 0f 02 40 05)` **512 kali** tanpa pernah di-ACK, dan **nol** paket pernah masuk ke cabang relay antar-peer.
+- **Observasi penting pada `komunitas_3479.pcap` (`RAW_B40` & `#10606+`):**
+  - Mulai `#4533` (S1) dan `#9160` (S2), server komunitas `174.138.185.113:3479` mulai mengirim arus kedua (`seq=0, 1, 2...` berpola `0180`/`1010`/`1012`) terenkripsi `SessionKey` klien, tetapi `1.029` paket (S1) / `1.054` paket (S2) di antaranya memiliki `flags & 0x40 == 0x40` tanpa kompresi zlib (`RAW_B40`). Terbukti secara empiris PS3 **mengabaikan 17/17** paket `RAW_B40` berflag `0x80`, dan **hanya meng-ACK 1/1** paket `RAW` (`#4632`, `fl=0x28`, `seq=0x2c` → `C->S #4633 ACK 0x2c`), konsisten 100% dengan penolakan ketat `FUN_0219a18c`.
+  - Di S2 mulai `#10606` juga muncul `343` paket `FAIL` (3 paket `29B` per tick terenkripsi kunci berbeda).
+
+#### 4. Perbaikan database Ghidra pada sesi ini (tanpa mengubah byte program atau nama fungsi)
+
+- **Override `CALL_RETURN` dihapus (`NONE`):** `0x017ee968` (`FUN_017ee964`), `0x017ee25c` (`FUN_017ee258`), `0x017e92d0` (`FUN_017e92cc`), `0x017e95ac` (`FUN_017e95a8`), `0x017eecc8` (`.opd.FUN_017eecc4`), `0x017ef738` (`FUN_017ef734`), dan `0x017c6c34` (`FUN_017c6c30`).
+- **Verifikasi `force_decompile`:** seluruh 7 fungsi di atas kini terdecompile penuh.
+- Database `/EBOOT.ELF` telah disimpan (`save_program` sukses).
+
+### Dugaan / batas kesimpulan (belum terkonfirmasi)
+
+- **Dugaan:** nilai 2 byte pada pesan kanal `0x05` (`5052 ... 02 XX YY`: `05ce` / `0fce` / `0ecf`) kemungkinan adalah identifier/parameter per-sesi/per-klien atau hasil negosiasi kualitas/kanal yang diteruskan ke lapisan game (belum diverifikasi di handler `FUN_017da138` / `FUN_017be870` di `/EBOOT.ELF`).
+- **Dugaan:** kegagalan 2-PS3 Team Play pada server lokal berkaitan erat dengan replay statis `gamerelay_server.py` (kunci & nilai `5052` `05ce` identik untuk kedua PS3, tidak ada state-machine `1010`/`1012` dinamis termasuk ACK `ack=4/5/6` dan ACK `0x40 <seq>`, serta belum adanya penerusan data game aktual antar-peer yang dienkripsi ulang memakai `SessionKey` tiap klien); namun **belum terverifikasi** apakah di `DATASYNC` trafik antar-PS3 melewati GameRelay UDP 3479 (kanal `0x05`/`0x0e`/`0x0f`) atau P2P langsung yang terhambat oleh status GameRelay (`CMD_SET_GAMERELAY_CHECK_RES` / `5052` / `02 40` close).
+- **Belum teridentifikasi:** arti/kunci paket 8B `S->C` (`8ec12ed773057ab0` di S1, `75a58a0516639664` di S2, `514822fdd045c137` di `tp_kom`) yang selalu muncul 3× berpasangan tepat setelah `S->C KX 7B`.
+
+### Ledger sesi: sudah diperiksa / belum diperiksa / langkah berikutnya
+
+- **Sudah diperiksa:** `0x017ee964`, `0x017ee258`, `0x017e92cc`, `0x017e95a8`, `0x017eef18`, `0x017eecc4`, `0x017e9004`, `0x017efce8`, `0x017ef734`, `0x0219a18c`, `0x0219aaf8`, `0x017c0920`, `0x017c6c30`, `back-end/network/gamerelay_server.py` (read-only), serta dekripsi penuh dan perbandingan paket pada `komunitas_3479.pcap`, `teamplay_komunitas.pcap`, dan `relay_only.pcap`.
+- **Belum diperiksa:** isi `FUN_017da138` & `FUN_017be870` (parser lapisan atas untuk `0180`/`0190`/`0110`, `1010`/`1012`, dan semantik pasti payload 3B `5052 ... 02 XX YY` serta kanal `0x05`/`0x0e`/`0x0f`); isi paket `S->C` 8B `FAIL` pasca-`KX 7B`; serta inspeksi log/alur `DATASYNC` dan `CMD_SET_GAMERELAY_CHECK_RES` pada server lokal untuk memastikan apakah ada paket game 2-PS3 yang perlu di-relay antar-peer di UDP 3479 atau cukup state-machine GameRelay dinamis per-klien.
+- **Langkah berikutnya (Langkah 3):** inspeksi `FUN_017da138` & `FUN_017be870` di `/EBOOT.ELF` untuk memastikan semantik pasti kanal `0x05` (`5052 ... 02 XX YY`), `0x0e`, `0x0f`, dan `0x02 40 xx` (serta bagaimana klien melaporkan hasil/ID GameRelay ke server lobby), lalu menyusun desain server GameRelay dinamis per-klien (KeyExchange dinamis + state machine `0180`/`0190`/`1010`/`1012`/`5052`/ACK + relay antar-peer jika diperlukan) tanpa mengganggu Friendly dan Quick Match.
+
+
+---
+
+## Sesi 5 — Langkah 3: Semantik Kanal `0x05`/`0x0e`/`0x0f`, Header Relay 2-Byte, & Rancangan Server GameRelay Dinamis
+
+### Fakta (terverifikasi dari `/EBOOT.ELF` dan dekripsi penuh `teamplay_komunitas.pcap`)
+
+#### 1. Transport Header & Ping/Pong (`FUN_017c0920` → `FUN_017be870` → `FUN_017be5a8` → `0x017deba4`/`0x017debf8`)
+
+- Payload State 4 dimulai dengan `uint32_be pkt_seq` (4B) + `uint8 flags2` (1B).
+- Bit `0x80` (`has_ping_req`): klien memanggil `0x017ddea0(peer+0x40, pkt_seq)` untuk mengantrekan Pong.
+- Bit `0x40` (`has_pong`): diikuti 5B (`uint32_be acked_seq` + `uint8 flag`), sehingga total header transport `10B` (`0x017debfc..0x017dec08`: `li r6, 5` vs `li r6, 0xa`); klien memperbarui statistik RTT lewat `0x017ddb08` + `0x017dbc38`.
+- Sisa payload diteruskan ke `FUN_017c6c30` → `FUN_017da138` → `FUN_017d7cf8`.
+
+#### 2. Multiplexer & Framing Chunk `ProtocolChannel` (`FUN_017d7cf8` → `FUN_017fc76c` → `FUN_017fbd98` → `FUN_017fb790` → `0x017fa230` → `0x017f968c` → `FUN_017d190c`)
+
+- `FUN_017fb790` mengambil nibble atas byte 0 sebagai `channel_id` (`0x00..0x0f`). `FUN_017d7cf8` mencari `channel_id` di map `*(this+0x10c)` lalu memanggil `FUN_017d190c` (`ProtocolChannel::OnRecv`).
+- Terverifikasi 100% terhadap seluruh `1.663/1.663` paket zlib (`dec[1:]` = `zlib([csum16, body...])`) dan `739` paket raw (`dec[3:]` = `body`) di `teamplay_komunitas.pcap`:
+  - Chunk ACK-only (`<c>0 <c>0`, 6B): `2B header + uint32_be ack_seq`.
+  - Chunk ACK+DATA (`<c>0 <c>2`, `13 + payload_len` B): `2B header + uint32_be ack_seq + uint8 extra(0x00) + uint32_be data_seq + uint16_be (payload_len - 1) + payload[payload_len]`.
+  - Di dalam `payload`, tiap pesan diawali `uint8 msg_len + msg_bytes[msg_len]`, dan beberapa pesan berurutan dapat digabung (piggyback) dalam satu chunk (`data_seq` bertambah 1 per pesan; terverifikasi di `teamplay_komunitas.pcap` `#83`: `data_seq=1, len-1=5 → [02 80 0e][02 80 0f]` dan `#1295`: `data_seq=3, len-1=8 → [02 40 0e][02 40 0f][02 40 05]`).
+- Serializer bitset `0x017ce748` (`0x017ce7b4..0x017ce810`) memetakan bit 0 = `0x80` (OPEN), bit 1 = `0x40` (CLOSE), bit 2 = `0x20`, bit 3 = `0x10` (ACK), menjelaskan `0180`/`0190`/`0110` (Ch `0x00`) dan `02 80 ch` / `02 90 ch` / `02 40 ch` (Ch `0x01` Negotiator).
+
+#### 3. Peta Lengkap Kanal Virtual PES 2018 (`/EBOOT.ELF`)
+
+- `0x00`: NTL LinkUp (`0x017e26a8`).
+- `0x01`: NTL Negotiator (`0x017e26c4`).
+- `0x05`: **GameRelay Control / Topology Channel** (hardcoded via `0x017aff14` → `.opd.FUN_00a4c700` yang mengembalikan `5`; rentang valid `5..15` di `FUN_017b534c`, kanal data `6..15` di `0x017aff44`).
+- `0x06`: Game-layer (`0x00ca1d94`, tidak dibuka pada PCAP UDP 3479).
+- `0x07`, `0x08`: Voice Chat (`0x00ca2668` memetakan `1 → 0x07`, `2 → 0x08`; `.opd.FUN_00c6f9b8` memakai potongan 15B).
+- `0x09..0x0d`: Match/gameplay channels (`0x00d0de5c..0x00d0e354`).
+- `0x0e`, `0x0f`: Lobby/Room Multiplay data channels (`0x00c9fc1c..0x00c9fe4c`, `FUN_00c9dba4` Recv, `FUN_00c9e220` Send: `0x0e` unicast via `0x00ca6080`, `0x0f` broadcast via `0x00ca5d70`, `0x00c9ebf4` mengecek keduanya dalam state 4 ESTABLISHED).
+
+#### 4. Semantik Pasti Channel `0x05` (`5052 ... 02 XX YY`) — Daftar Node / Topologi GameRelay (`0x017aeca8` → `0x017adf4c` → `0x017b1030` → `0x017b0ebc`)
+
+- `0x017aeca8` membaca kanal `0x05` (`0x017aff14`) via `0x017b5978` dan memanggil `FUN_017adf4c`; jika `FUN_017adf4c` mengembalikan `0`, klien memutus sesi (`0x017ab8d8`, state = `5`).
+- `0x017b0ebc` (`0x017b0f58..0x017b1020`) memecah setiap 1 byte `b` menjadi satu deskriptor node:
+  - `bit 7 (0x80)` = `role` (`0` = Server/Master Relay, `1` = Client/Peer)
+  - `bit 6 (0x40)` = `is_self` (`1` = klien penerima sendiri, `0` = node lain)
+  - `bits 4..0 (0x1f)` = `node_id` (`0..31`)
+- `FUN_017adf4c` (`0x017adfd4..0x017ae390`) mewajibkan keberadaan 1 entri `role==0` (Server Node ID → `*(this+0x31)`) dan 1 entri `role==1 && is_self==1` (Self Node ID → `*(this+0x8d)`); bila salah satu tidak ada atau berubah pada pembaruan berikutnya, sesi diputus. Seluruh entri lain (`role==1 && is_self==0`) disinkronkan ke set peer aktif `*(this+0x94)` (tambah peer baru / hapus peer keluar). Hasil decompile `FUN_017adf4c` bahkan memuat format log `"Server = "`, `", Own = "`, `", Others = "`.
+- Verifikasi 100% terhadap 3 PCAP komunitas:
+  - `kom_s1`: `02 [05 ce]` → server `node_id=5`, self `node_id=14` (`0x80|0x40|0x0e`), 0 peer lain.
+  - `kom_s2`: `02 [0f ce]` → server `node_id=15`, self `node_id=14` (`0x80|0x40|0x0e`), 0 peer lain.
+  - `tp_kom`: `02 [0e cf]` → server `node_id=14`, self `node_id=15` (`0x80|0x40|0x0f`), 0 peer lain.
+- **Akar masalah 2-PS3 Team Play terbukti:** server replay statis mengirim `02 05 ce` yang identik ke kedua PS3 (`self=14`, `server=5`, **0 remote peer**), tidak pernah mengirim pembaruan daftar node berisi peer lawan, tidak memiliki state machine `1010`/`1012`/Pong dinamis, dan tidak me-relay paket antar-peer di kanal data.
+
+#### 5. Format Header Relay 2-Byte pada Kanal Data `6..15` (`FUN_017ad4ac`, `FUN_017ad6cc`, `FUN_017ada20`, `0x017b0390`, `0x017b03d8`, `0x017b05ec`, `0x017b0760`, `0x017b0984`)
+
+- Header 16-bit Big-Endian `hdr = (b0 << 8) | b1`: bit 15 (`0x8000`) = `has_dst` dengan `dst_node_id = (hdr >> 9) & 0x1f` (bits 13..9); bit 14 (`0x4000`) = `has_src` dengan `src_node_id = (hdr >> 4) & 0x1f` (bits 8..4); payload dimulai di `buf[2:]`.
+- **Unicast (`mode == 1`, mis. Ch `0x0e`, `FUN_017ad6cc`):** C→S membungkus `0x8000 | (dst_node_id << 9)` + `payload` (atau `0x0000` + `payload` untuk server). S→C wajib mengganti header menjadi `0x4000 | (src_node_id << 4)` + `payload`.
+- **Broadcast (`mode == 2` atau `3`, mis. Ch `0x0f`, `FUN_017ad4ac`):** C→S mengirim `payload` mentah **tanpa** header 2-byte (`0x017ad5a0`). S→C **tetap wajib** menambahkan header 2-byte `0x4000 | (src_node_id << 4)` + `payload`, karena `FUN_017ada20` (`0x017adb08..0x017adba4`) selalu memanggil `0x017b05ec` untuk semua `mode != 0` dan `0x017adc24..0x017adcbc` menolak paket bila `has_dst != 0` atau `has_src == 0`.
+- **Server-Direct (`mode == 0`):** C→S dan S→C mentah tanpa header 2-byte; `Recv` mengisi `src = server_node_id`.
+
+#### 6. Isolasi Friendly & Quick Match (`back-end/core/ncl_rpc_handlers.py` L1563–1585 & `back-end/network/gamerelay_server.py` L62)
+
+- `CMD_GET_GAMERELAY` hanya menyertakan objek `'gamerelay'` (UDP 3479) saat `_is_teamplay_session(player)` bernilai `True`. Friendly 1v1 dan Quick Match tidak menyentuh UDP 3479.
+- `GameRelayHandler.__init__` sudah memiliki callback `teamplay_room_lookup(client_ip) -> Optional[int]` untuk memetakan klien ke `room_id`.
+
+#### 7. Perbaikan database Ghidra pada sesi ini (tanpa mengubah byte program atau nama fungsi)
+
+- **Override `CALL_RETURN` dihapus (`NONE`) pada 11 titik prolog:**
+  `0x017da13c` (`FUN_017da138`), `0x017be874` (`FUN_017be870`), `0x017be5ac` (`FUN_017be5a8`), `0x017deba8` (`FUN_017deba4`), `0x017d7cfc` (`FUN_017d7cf8`), `0x017d1910` (`FUN_017d190c`), `0x017adf50` (`FUN_017adf4c`), `0x017b1034` (`FUN_017b1030`), `0x017ad4b0` (`FUN_017ad4ac`), `0x017ad6d0` (`FUN_017ad6cc`), dan `0x017ada24` (`FUN_017ada20`).
+- **Verifikasi `force_decompile`:** `FUN_017adf4c`, `FUN_017b1030`, `FUN_017ad4ac`, `FUN_017ad6cc`, `FUN_017ada20`, `FUN_017d7cf8`, dan `FUN_017be5a8` seluruhnya berhasil terdecompile penuh (`FUN_01ad4cf8` memcpy tetap `no_return`, tidak diubah).
+- Database `/EBOOT.ELF` telah disimpan (`save_program` sukses).
+
+### Dugaan / batas kesimpulan
+
+- **Belum diverifikasi langsung di trafik live 2-PS3:** mode kanal match `0x09..0x0d` (`mode == 1` unicast vs `mode == 2/3` broadcast) saat Team Play melewati DATASYNC dan masuk pertandingan, serta apakah ada timeout/retry khusus pada `OnlineLobbyMultiConnectGamerelay` / `CMD_SET_GAMERELAY_MATCH_QUALITY`.
+- **Belum teridentifikasi:** arti/kunci paket 8B `S->C` (`FAIL`) yang muncul 3× tepat setelah `S->C KX 7B` di PCAP komunitas (tidak memblokir transisi State 2 → State 4 karena klien langsung mengirim paket State 4 setelah 259B).
+
+### Rancangan Penanganan GameRelay Dinamis Per-Klien (Siap Implementasi pada Tahap Berikutnya)
+
+1. **Per-Client Session & Per-Room Node Table:** key `(ip, port)` memiliki `SessionKey` 256B unik, `room_id` dari `teamplay_room_lookup(ip)`, `node_id` unik konstan (`server_node_id = 1`, klien `2..31`), `tx_pkt_seq`, antrean Pong, dan state reliable per-kanal (`0, 1, 5, 6..15`).
+2. **Dynamic KeyExchange:** probe 7B/18B → generate `SessionKey` 256B per-klien → RC4 dalam (`a977d392db0e55b99d1641c2d4f82739`) → framing 3B (`flags = 0x80 | rand6`, `csum16_be`) → `RC4+CBC("PESSERVERKEY2018", IV=0xea)` → 259B.
+3. **State 4 Framing:** decode `RC4+CBC(SessionKey, IV=0xea)` dengan dukungan penuh `RAW` (`flags & 0x40 == 0`) dan `ZLIB` (`flags & 0x40 != 0`, inflate `pt[1:]`, verifikasi `csum16` atas `[flags & ~0x40, 0, 0] + u[2:]`). Encode S→C selalu memakai `RAW` (`flags & 0x40 == 0`) atau zlib valid (mencegah bug `RAW_B40`).
+4. **Transport & Control State Machine:**
+   - Balas bit `0x80` dengan Pong `0x40 + u32(client_seq) + 0x00`.
+   - Ch `0x00`: `01 80` → `01 90`, `01 10` → majukan `ack=2`.
+   - Ch `0x01` Negotiator: dukung multi-pesan piggyback per chunk; `02 80 ch` → balas `02 90 ch` + buka kanal; `02 40 ch` → tutup kanal + majukan `ack` bersih (`3→4→5→6`).
+   - Ch `0x05` Topology: segera setelah klien membuka Ch `0x05`, dan setiap kali anggota `room_id` bertambah/berkurang, siarkan daftar node khusus per penerima `[len, 0x00|srv, 0xC0|self, *(0x80|peer for other peers in room)]` tanpa pernah mengubah `srv` maupun `self` milik sesi berjalan.
+5. **Data Channel Relay (`6..15`) & Retransmission Tick:**
+   - Unicast (`0x0e`, `mode==1`): parse 2B header `has_dst`/`dst_node_id`, teruskan ke peer `dst_node_id` di room yang sama dengan header `0x4000 | (src_node_id << 4)` + `payload` (dienkripsi ulang dengan `SessionKey` penerima).
+   - Broadcast (`0x0f`, `mode==2/3`): baca payload mentah dari pengirim, teruskan ke seluruh peer lain di room yang sama (yang telah membuka kanal tsb) dengan header `0x4000 | (src_node_id << 4)` + `payload`.
+   - Loop tick 50 ms untuk retransmisi chunk reliable yang belum di-ACK, pengiriman Pong, dan cleanup peer kadaluarsa (`PEER_TTL_SECONDS`) + siaran ulang daftar node Ch `0x05`.
+   - Jaminan isolasi: tidak mengubah jalur STUN maupun respons `CMD_GET_GAMERELAY` untuk Friendly 1v1 dan Quick Match.
+
+### Ledger sesi: sudah diperiksa / belum diperiksa / langkah berikutnya
+
+- **Sudah diperiksa:** `0x017da138`, `0x017be870`, `0x017be5a8`, `0x017deba4`, `0x017debf8`, `0x017d7cf8`, `0x017fc76c`, `0x017fb790`, `0x017fa230`, `0x017f968c`, `0x017d190c`, `0x017ce748`, `0x017e26a8`, `0x017e26c4`, `0x017b534c`, `0x017aff14`, `0x00a4c700`, `0x017aff44`, `0x017aeca8`, `0x017adf4c`, `0x017b1030`, `0x017b0ebc`, `0x017ad4ac`, `0x017ad6cc`, `0x017ad5fc`, `0x017ada20`, `0x017b0390`, `0x017b03d8`, `0x017b05ec`, `0x017b0760`, `0x017b0984`, `0x00ca2668`, `0x00c6f9b8`, `0x00c9dba4`, `0x00c9e220`, `0x00c9ebf4`, `0x00ca4988` callers (`0x06..0x0f`), `back-end/core/ncl_rpc_handlers.py` (`CMD_GET_GAMERELAY`), `back-end/network/gamerelay_server.py` (read-only), serta dekripsi penuh `1.663` paket zlib + `739` paket raw di `teamplay_komunitas.pcap`.
+- **Belum diperiksa:** mode kanal match `0x09..0x0d` (unicast vs broadcast di `0x00d0de5c..0x00d0e354`) untuk fase gameplay 11v11 pasca-DATASYNC; paket 8B `S->C FAIL` pasca-`KX 7B`; serta pengujian implementasi dinamis terhadap 2 PS3 lokal.
+- **Langkah berikutnya (menunggu persetujuan user untuk mengubah kode server):** implementasikan rancangan GameRelay dinamis per-klien di `back-end/network/gamerelay_server.py`, lengkapi unit test kripto/framing/state-machine/relay, lalu uji Team Play 2 PS3 (serta uji regresi Friendly & Quick Match).
