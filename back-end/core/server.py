@@ -1033,7 +1033,14 @@ if __name__ == '__main__':
                 stun_ports.append(int(sp))
 
         shared_state.service_status['stun'] = True
-        gamerelay_handler = GameRelayHandler(log_dir=shared_state.log_dir)
+        gamerelay_handler = GameRelayHandler(
+            log_dir=shared_state.log_dir,
+            teamplay_room_lookup=getattr(
+                getattr(shared_state, 'ncl_dispatcher', None),
+                'get_teamplay_room_id_for_ip',
+                None,
+            ),
+        )
         for sp in stun_ports:
             non_stun = gamerelay_handler.handle_packet if sp == 3479 else None
             s_inst = STUNServer(port=sp, log_dir=shared_state.log_dir, non_stun_handler=non_stun)

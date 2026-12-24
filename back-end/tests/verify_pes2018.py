@@ -7,6 +7,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest.mock import patch
 
 from config.config import GAME_CONFIG, NCL_CONFIG
 from core.server import create_server
@@ -14,6 +15,7 @@ from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
 from network.dns_server import LocalDNS, parse_dns_question
+from network.gamerelay_server import GameRelayHandler
 from network.ncl_codec import BlowfishCipher, NCLCodec, msgpack_decode_one, msgpack_encode
 from network.packet_decoder import PESPacketDecoder
 from network.stun_server import STUNServer
@@ -27,6 +29,43 @@ def build_dns_query(domain: str, qtype: int = 1, tx_id: int = 0x1234) -> bytes:
 
 
 class TestPES2018Server(unittest.TestCase):
+    def test_gamerelay_teamplay_forward_shadow_is_room_scoped_and_sends_nothing_extra(self):
+        room_by_ip = {
+            '192.168.1.23': 101,
+            '192.168.1.29': 101,
+            '192.168.1.30': 202,
+        }
+
+        def run_handler(shadow_enabled):
+            handler = GameRelayHandler(teamplay_room_lookup=room_by_ip.get)
+            sent = []
+            env = {'TEAMPLAY_RELAY_FORWARD': '1'} if shadow_enabled else {}
+            with patch.dict(os.environ, env, clear=False):
+                if not shadow_enabled:
+                    with patch.dict(os.environ):
+                        os.environ.pop('TEAMPLAY_RELAY_FORWARD', None)
+                        self._send_shadow_test_packets(handler, sent)
+                else:
+                    with self.assertLogs(level='INFO') as captured:
+                        self._send_shadow_test_packets(handler, sent)
+            return sent, captured.output if shadow_enabled else []
+
+        baseline_sent, _ = run_handler(False)
+        shadow_sent, shadow_logs = run_handler(True)
+        self.assertEqual(shadow_sent, baseline_sent)
+        self.assertEqual(len(shadow_sent), 7)  # 3 handshake replies + unchanged generic fan-out
+        self.assertTrue(any('room=101' in line and 'dst=192.168.1.23:12001' in line for line in shadow_logs))
+        self.assertTrue(any('room=202' in line and 'targets=0 sent=0 dst=-' in line for line in shadow_logs))
+
+    @staticmethod
+    def _send_shadow_test_packets(handler, sent):
+        send_fn = lambda payload, target: sent.append((payload, target))
+        handler.handle_packet(b'1234567', ('192.168.1.23', 12001), send_fn)
+        handler.handle_packet(b'abcdefg', ('192.168.1.29', 12002), send_fn)
+        handler.handle_packet(b'7654321', ('192.168.1.30', 12003), send_fn)
+        handler.handle_packet(b'\x11\x22\x33\x44', ('192.168.1.29', 12002), send_fn)
+        handler.handle_packet(b'\x55\x66\x77\x88', ('192.168.1.30', 12003), send_fn)
+
     def test_config_is_pes2018_ps3(self):
         self.assertEqual(GAME_CONFIG['version'], '2018')
         self.assertEqual(GAME_CONFIG['platform'], 'PS3')

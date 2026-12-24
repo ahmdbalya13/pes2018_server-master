@@ -48,11 +48,18 @@ class GameRelayHandler:
     REFERENCE_SESSION_S2C_TIMED = SESSION1_S2C_TIMED
     REFERENCE_KEEPALIVE_LOOP_START_IDX = SESSION1_KEEPALIVE_LOOP_START_IDX
 
-    def __init__(self, log_dir: Optional[str] = None, session_key: bytes = b'PESSERVERKEY2018'):
+    def __init__(
+        self,
+        log_dir: Optional[str] = None,
+        session_key: bytes = b'PESSERVERKEY2018',
+        teamplay_room_lookup: Optional[Callable[[str], Optional[int]]] = None,
+    ):
         self.log_dir = log_dir
         self.session_key = session_key
+        self.teamplay_room_lookup = teamplay_room_lookup
         self._lock = threading.Lock()
         self._peers: Dict[Tuple[str, int], Dict[str, Any]] = {}
+        self._teamplay_endpoints: Dict[Tuple[str, int], Dict[str, Any]] = {}
         self.packets_in = 0
         self.packets_out = 0
         self.handshakes = 0
@@ -217,6 +224,23 @@ class GameRelayHandler:
                 if (now - info['last_seen']) <= self.PEER_TTL_SECONDS and addr != exclude
             ]
 
+    def _shadow_teamplay_targets(self, addr: Tuple[str, int], room_id: Optional[int], now: float) -> list:
+        """Return same-room endpoints for diagnostics only; never sends packets."""
+        if room_id is None:
+            return []
+        with self._lock:
+            stale = [
+                endpoint for endpoint, info in self._teamplay_endpoints.items()
+                if now - info['last_seen'] > self.PEER_TTL_SECONDS
+            ]
+            for endpoint in stale:
+                self._teamplay_endpoints.pop(endpoint, None)
+            self._teamplay_endpoints[addr] = {'room_id': room_id, 'last_seen': now}
+            return [
+                endpoint for endpoint, info in self._teamplay_endpoints.items()
+                if endpoint != addr and info['room_id'] == room_id
+            ]
+
     def handle_packet(
         self,
         data: bytes,
@@ -230,6 +254,15 @@ class GameRelayHandler:
         now = time.time()
         self.packets_in += 1
         self._log_packet('in', addr, data)
+
+        shadow_enabled = os.environ.get('TEAMPLAY_RELAY_FORWARD') == '1'
+        room_id = None
+        if shadow_enabled and self.teamplay_room_lookup is not None:
+            try:
+                room_id = self.teamplay_room_lookup(addr[0])
+            except Exception as exc:
+                logging.debug('[GameRelay:3479] Team Play room lookup failed: %s', exc)
+        shadow_targets = self._shadow_teamplay_targets(addr, room_id, now) if room_id is not None else []
 
         if self.is_handshake_probe(data):
             self._touch_peer(addr, now, nonce=data[:7])
@@ -246,6 +279,11 @@ class GameRelayHandler:
                 f'[GameRelay:3479] Handshake {len(data)}B -> {len(resp)}B for {addr[0]}:{addr[1]} '
                 f'(nonce={data[:7].hex()})'
             )
+            if shadow_enabled and room_id is not None:
+                logging.info(
+                    '[GameRelay:3479] shadow room=%s src=%s:%s size=%s action=handshake targets=0 sent=0',
+                    room_id, addr[0], addr[1], len(data),
+                )
             return True
 
         self._touch_peer(addr, now)
@@ -289,6 +327,11 @@ class GameRelayHandler:
                     f'[GameRelay:3479] Session {len(data)}B -> sent {len(to_send)} S2C '
                     f'(up to #{to_send[-1][0]}, t={elapsed:.2f}s) for {addr[0]}:{addr[1]}'
                 )
+            if shadow_enabled and room_id is not None:
+                logging.info(
+                    '[GameRelay:3479] shadow room=%s src=%s:%s size=%s action=replay targets=0 sent=0',
+                    room_id, addr[0], addr[1], len(data),
+                )
             # Do NOT blindly forward raw per-client encrypted link-control/keepalive frames
             # (20B/29B/35B etc.) to other peers: each PS3 negotiates its own GameRelay link
             # prefix/sequence with port 3479, so injecting another PS3's link-control frames
@@ -297,6 +340,12 @@ class GameRelayHandler:
             return True
 
         peers = self.get_active_peers(exclude=addr)
+        if shadow_enabled and room_id is not None:
+            logging.info(
+                '[GameRelay:3479] shadow room=%s src=%s:%s size=%s action=forward_candidate targets=%s sent=0 dst=%s',
+                room_id, addr[0], addr[1], len(data), len(shadow_targets),
+                ','.join(f'{ip}:{port}' for ip, port in shadow_targets) or '-',
+            )
         if peers:
             for peer_addr in peers:
                 try:

@@ -236,6 +236,21 @@ class PES2018NCLDispatcher:
         except (TypeError, ValueError):
             return False
 
+    def get_teamplay_room_id_for_ip(self, client_ip: str) -> Optional[int]:
+        """Resolve a connected client's current Team Play room for UDP shadow diagnostics."""
+        with self.lock:
+            pid = self.ip_to_pid.get(client_ip)
+            player = self.pid_info.get(pid) if pid is not None else None
+            if not player or not self._is_teamplay_session(player):
+                return None
+            room_id = _to_int(player.get('room_id'), 0)
+            room = self.rooms.get(room_id)
+            if not room or not self._is_teamplay_room(room):
+                return None
+            if pid not in room.get('players', []):
+                return None
+            return room_id
+
     def _queue_push(self, client_ip: str, msg: Dict[str, Any]) -> None:
         with self.lock:
             self.pending_pushes.setdefault(client_ip, []).append(msg)
