@@ -188,29 +188,10 @@ class GameRelayHandler:
                 info['logged_first_20b_after_handshake'] = True
                 decode = self.decode_wire_packet(data)
                 marker = decode[2:5].hex()
-                if decode[3:5] == b'\xc5\x40':
-                    info['client_marker'] = decode[2:5]
-                    info['marker_delta'] = bytes(a ^ b for a, b in zip(b'\x1f\xc5\x40', decode[2:5]))
                 logging.info(
                     '[GameRelay:3479] post_handshake_first_20B peer=%s:%s bytes_2_6=%s marker=%s',
                     addr[0], addr[1], decode[2:7].hex(), marker,
                 )
-
-    def _adapt_replay_marker(self, data: bytes, addr: Tuple[str, int]) -> bytes:
-        """Translate only replay frames carrying the reference 1fc5xx marker."""
-        with self._lock:
-            info = self._peers.get(addr) or {}
-            if not info.get('hs_mutation_active'):
-                return data
-            delta = info.get('marker_delta')
-        if not delta or len(data) < 5:
-            return data
-        decoded = bytearray(self.decode_wire_packet(data))
-        if decoded[2:4] != b'\x1f\xc5':
-            return data
-        for idx in range(3):
-            decoded[2 + idx] ^= delta[idx]
-        return self.encode_wire_packet(decoded[0], bytes(decoded[1:-1]), decoded[-1])
 
     def build_ack_8b(self, client_20b: bytes) -> bytes:
         """
@@ -362,9 +343,6 @@ class GameRelayHandler:
                 self._peers[addr]['hs_time'] = now
                 self._peers[addr]['s_seq'] = 0
                 self._peers[addr]['hs_mutation_experiment'] = teamplay_room_id is not None
-                self._peers[addr]['hs_mutation_active'] = mutation is not None
-                self._peers[addr].pop('client_marker', None)
-                self._peers[addr].pop('marker_delta', None)
                 self._peers[addr]['logged_24b_after_handshake'] = False
                 self._peers[addr]['logged_first_20b_after_handshake'] = False
             resp = self.build_handshake_response(data)
@@ -400,13 +378,7 @@ class GameRelayHandler:
         # never time out on UDP 3479.
         is_session_frame = (
             len(data) in (24, 27, 35, 36, 34, 31, 29, 26, 28, 38, 43, 46, 47)
-            or (
-                len(data) == 20
-                and (
-                    self.decode_wire_packet(data)[2:4] == b'\x1f\xc5'
-                    or self._peer_has_active_handshake_mutation(addr)
-                )
-            )
+            or (len(data) == 20 and self.decode_wire_packet(data)[2:4] == b'\x1f\xc5')
         )
         teamplay_room_id = None
         if self.teamplay_room_lookup is not None:
@@ -416,6 +388,12 @@ class GameRelayHandler:
                 logging.debug('[GameRelay:3479] Team Play room lookup failed: %s', exc)
         is_teamplay = teamplay_room_id is not None
         decoded = self.decode_wire_packet(data) if len(data) == 20 else b''
+        if is_teamplay and len(data) == 20 and decoded[2:5] != b'\x1f\xc5\x40':
+            logging.info(
+                '[GameRelay:3479] drop_teamplay_20B_other_marker room=%s peer=%s:%s bytes_2_6=%s marker=%s',
+                teamplay_room_id, addr[0], addr[1], data[2:7].hex(), decoded[2:5].hex(),
+            )
+            return True
         if is_session_frame:
             to_send = []
             elapsed = 0.0
@@ -438,10 +416,9 @@ class GameRelayHandler:
                     idx += 1
                 info['replay_idx'] = idx
             for sent_idx, resp in to_send:
-                replay = self._adapt_replay_marker(resp, addr) if is_teamplay else resp
-                send_fn(replay, addr)
+                send_fn(resp, addr)
                 self.packets_out += 1
-                self._log_packet('out', addr, replay, note=f'session_s2c_{sent_idx}')
+                self._log_packet('out', addr, resp, note=f'session_s2c_{sent_idx}')
             if to_send:
                 logging.info(
                     f'[GameRelay:3479] Session {len(data)}B -> sent {len(to_send)} S2C '
@@ -482,8 +459,3 @@ class GameRelayHandler:
             f'(no active peer to relay yet)'
         )
         return True
-
-    def _peer_has_active_handshake_mutation(self, addr: Tuple[str, int]) -> bool:
-        with self._lock:
-            info = self._peers.get(addr) or {}
-            return bool(info.get('hs_mutation_active'))
