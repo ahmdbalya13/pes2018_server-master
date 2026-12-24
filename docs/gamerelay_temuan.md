@@ -102,3 +102,27 @@ Temuan ini adalah catatan riset sementara, bukan spesifikasi protokol final. Jan
 - **Diperiksa:** `0x023e35a8` (`recvfrom` string), `0x023e3478`/`0x023e3870` (`recvfromv` strings), `0x022e0e0c` (NTL RecvFrom Error string), `0x012ecd54` (wrapper/log NTL receive), `0x012de75c` (callee receive/buffer callback), serta compare `0x103` di `0x005167b8`, `0x0176cd28`, `0x019da31c`, `0x019e083c`, `0x019e700c`, `0x01e6d23c` dan compare `0x101` di `0x000f6f54`, `0x000f7068`, `0x019c2f6c`, `0x019da32c`, `0x019e084c`, `0x019e701c`.
 - **Belum diperiksa / belum ditelusuri:** pemanggil konkret `cellNetCtl`/`sys_net` atau indirect socket dispatch yang memilih endpoint UDP 3479; handler yang membedakan probe 7B dari respons 259B; parser struktur respons; implementasi loop XOR wire; dan xref/call-path dari receive NTL menuju consumer KeyExchange.
 - **Batas sesi:** pencarian ini berhenti pada receive-wrapper dan sejumlah kandidat pembanding panjang; tidak melanjutkan ke jalur AES atau inspeksi luas caller lainnya. Database Ghidra tidak diubah pada sesi pencarian ini.
+
+## Sesi terbatas: menelusuri ke atas dari wrapper RecvFrom
+
+### Fakta / observasi
+
+- Xref masuk database untuk alamat entry `.opd.FUN_012ecd54` (`0x012ecd54`) hanya satu, berupa **DATA** dari `0x025b9d60`. Byte pada `0x025b9d60` memulai deret pointer fungsi (`012ecd54`, `012ed424`, `012ed6c4`, `012ee458`, ...), konsisten dengan tabel descriptor/dispatch; ini bukan call-site langsung.
+- Pada entry `0x012ecd54`, instruksi `0x012ecd98–0x012ecd9c` memuat pointer berantai dari object yang dicapai lewat `param_2`, menaruhnya di CTR, lalu menjalankan `bctrl`. Jadi ada dispatch tidak langsung melalui object/vtable. Target yang dipilih runtime tidak diketahui dari instruksi itu saja.
+- Di jalur wrapper yang sudah didecompile, `0x012ecd54` memanggil `FUN_012e26f8` (`bl` di `0x012ecdbc`) untuk validasi/lookup state, lalu jalur receive melalui struktur callback; xref/callee statis menunjukkan `FUN_012de75c` dipanggil dari `0x012ecf58`. Wrapper juga merujuk string error RecvFrom pada `0x022e0e0c` dari `0x012ed06c`.
+- `FUN_012ecd54` mengalokasikan/membersihkan buffer lokal, termasuk area `auStack_577` berukuran `0x4ff`, dan beberapa area lokal. Bukti yang diambil belum cukup untuk membuktikan bahwa salah satu buffer itu adalah payload GameRelay yang diterima atau bahwa panjang buffer tersebut adalah panjang datagram UDP.
+- Pencarian konstanta `0x103` menemukan `0x005167b8` dalam `FUN_0051679c`; fungsi membaca `iVar3 = *param_1` lalu membandingkan nilai tersebut dengan `0x102`, `0x103`, `0x104`, dan `0x105` sebelum memilih jalur `FUN_00423360`/`FUN_0042393c`. Ini bukti compare terhadap field pertama struktur, **bukan** bukti bahwa `iVar3` adalah ukuran UDP atau panjang 259B.
+- Pencarian `0x101` dan `0x103` juga menemukan beberapa lokasi lain (`0x000f6f54`, `0x000f7068`, `0x019c2f6c`, `0x019da31c`, `0x019da32c`, `0x019e083c`, `0x019e084c`, `0x019e700c`, `0x019e701c`, `0x01e6d23c`). Cuplikan yang diperiksa tidak memberi xref yang membuktikan bahwa lokasi-lokasi itu berada di jalur paket UDP 3479.
+
+### Dugaan / batas kesimpulan
+
+- **Dugaan:** `0x025b9d60` adalah bagian dari tabel `.opd`/dispatch yang mengekspos wrapper receive `0x012ecd54`; belum diketahui siapa yang memilih atau memanggil descriptor tersebut pada runtime maupun kondisi selection-nya.
+- Ada jalur receive NTL dan dispatch tidak langsung di wrapper, tetapi **pemanggil logis yang mendaftarkan callback, target vtable saat receive, dan fungsi yang menerima buffer hasil callback masih belum ditemukan**.
+- Belum ada bukti bahwa `0x0051679c` atau kandidat compare `0x101/0x103` memilah respons GameRelay. Nilai `0x103` dapat merupakan enum/message kind atau field struktur; menyamakannya dengan 259 byte UDP hanya berdasarkan nilai hex adalah dugaan.
+- Sesi ini belum menemukan pemeriksaan byte pertama paket, parser respons 259B, atau loop XOR pada jalur yang terbukti berasal dari UDP 3479. Karena itu **fungsi pemroses 259B tetap belum teridentifikasi**.
+
+### Ledger sesi ini
+
+- **Diperiksa:** descriptor `0x025b9d60` → entry `0x012ecd54`; dispatch `bctrl` di `0x012ecd98–0x012ecd9c`; call ke `FUN_012e26f8` di `0x012ecdbc`; receive helper `FUN_012de75c` dari call-site `0x012ecf58`; string error `0x022e0e0c`; serta kandidat compare pertama `0x005167b8`/fungsi `0x0051679c`.
+- **Belum diperiksa:** code xref/caller yang memilih descriptor `0x012ecd54`; implementasi/caller `FUN_012de75c` sampai buffer diteruskan ke consumer; target callback/vtable pada `bctrl`; semua call-site UDP 3479 untuk kandidat compare `0x101/0x103`; dan pemilah berdasarkan byte pertama/loop wire XOR.
+- **Batas sesi:** berhenti di sini sesuai permintaan satu sesi; tidak mengubah byte program, tidak membentuk fungsi baru, dan tidak menelusuri AES.
