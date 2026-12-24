@@ -126,3 +126,94 @@ Temuan ini adalah catatan riset sementara, bukan spesifikasi protokol final. Jan
 - **Diperiksa:** descriptor `0x025b9d60` → entry `0x012ecd54`; dispatch `bctrl` di `0x012ecd98–0x012ecd9c`; call ke `FUN_012e26f8` di `0x012ecdbc`; receive helper `FUN_012de75c` dari call-site `0x012ecf58`; string error `0x022e0e0c`; serta kandidat compare pertama `0x005167b8`/fungsi `0x0051679c`.
 - **Belum diperiksa:** code xref/caller yang memilih descriptor `0x012ecd54`; implementasi/caller `FUN_012de75c` sampai buffer diteruskan ke consumer; target callback/vtable pada `bctrl`; semua call-site UDP 3479 untuk kandidat compare `0x101/0x103`; dan pemilah berdasarkan byte pertama/loop wire XOR.
 - **Batas sesi:** berhenti di sini sesuai permintaan satu sesi; tidak mengubah byte program, tidak membentuk fungsi baru, dan tidak menelusuri AES.
+
+## Sesi lanjutan: penelusuran vtable NtlHelper sampai pemroses respons 259B
+
+### Perbedaan dengan ringkasan awal
+
+Tidak ada kontradiksi fakta inti antara isi dokumen sebelumnya dan ringkasan sesi (259B handshake, 598/599 paket lokal identik, penanda `1fc540`/`5c595d`, mutasi posisi 1 dan 200 ditolak serta posisi 257 mengubah penanda menjadi `10c540` tanpa menyelesaikan Link-Up, `0x00c8cd0c`, AES `Te0` di `0x02335580`/`0x018088c8`, `0x012ecd54` memanggil `0x012e26f8` dan `0x012de75c`, serta xref data dari `0x025b9d60`). Perbedaan rincian:
+
+- **Hanya di ringkasan prompt (belum tertulis di dokumen sebelumnya):** gejala Team Play (`XWSF143` di `DATASYNC`, `"unable to join"`, syarat Friendly/Quick Match tidak boleh terganggu, klien Team Play keluar room tanpa objek `gamerelay`), path file `back-end/network/gamerelay_server.py`, deskripsi replay berbasis waktu, nama fungsi `decode_wire_packet`, string kunci literal `PESSERVERKEY2018`, TOC `r2=0x025eebe0`, dan catatan override `CALL_RETURN` pada helper penyimpanan register.
+- **Hanya di dokumen sebelumnya (tidak disebut di prompt):** Blowfish P-array (`0x261f18c`), keberadaan konstanta MD5/SHA-256, caveat `variant_ambiguous` SLEIGH, daftar kandidat compare `0x101`/`0x103`, serta dugaan awal bahwa `0x025b9d60` adalah awal tabel dispatch/vtable (dikoreksi di bawah).
+
+### Fakta / observasi dari EBOOT.ELF
+
+*(Caveat tetap berlaku: program `/EBOOT.ELF` di project `Njajalps3SCripts` dimuat sebagai `PowerPC:BE:64:A2ALT-32addr` dengan `variant_ambiguous: true` dari Ghidra.)*
+
+#### 1. `0x025b9d60` adalah deskriptor `.opd`, bukan vtable; vtable asli `NtlHelper` ada di `0x023f0248`
+
+- `0x025b9d60` berada di `SECTION22` (`0x0256cef8..0x025e6bdf`, `.opd`) dan menyimpan pasangan OPD 8-byte PS3 PowerPC `[0x012ecd54, 0x025eebe0]` (entry + TOC `r2=0x025eebe0`).
+- Vtable asli yang merujuk `0x025b9d60` berada di `SECTION12` (`.rodata`) pada **`0x023f0248..0x023f02f0`** (43 slot, diawali `0x00000000 0x00000000` di `0x023f0240..0x023f0247`). Slot utama:
+  - Slot 0 (`+0x00` @ `0x023f0248`): OPD `0x025b9c50` → `0x012e1394`
+  - Slot 1 (`+0x04` @ `0x023f024c`): OPD `0x025b9c58` → `0x012e149c` (merujuk `NtlHelper.cpp`)
+  - Slot 34 (`+0x88` @ `0x023f02d0`): OPD `0x025b9d60` → `0x012ecd54` (`NtlHelper::RecvFrom`, merujuk `NtlHelper.cpp` baris `0x9f5` `"RecvFrom Error"`)
+  - Slot 35 (`+0x8c` @ `0x023f02d4`): OPD `0x025b9d68` → `0x012ed424` (`NtlHelper::Recv`, wrapper berbasis peer yang memanggil `vtable+0x88` di `0x012ed53c`)
+  - Slot 36 (`+0x90` @ `0x023f02d8`): OPD `0x025b9d70` → `0x012ed6c4`
+  - Slot 37 (`+0x94` @ `0x023f02dc`): OPD `0x025b9d78` → `0x012ee458`
+  - Slot 38 (`+0x98` @ `0x023f02e0`): OPD `0x025b9d88` → `0x012eec54` (destructor `NtlHelper`)
+  - Slot 39 (`+0x9c` @ `0x023f02e4`): OPD `0x025b9d90` → `0x012eeda0` (deleting destructor, memanggil `0x012eec54` di `0x012eedb4`)
+  - Slot 40 (`+0xa0` @ `0x023f02e8`): OPD `0x025b9d80` → `0x012ee618`
+  - Slot 41 (`+0xa4` @ `0x023f02ec`): OPD `0x025b9d98` → `0x012eedc8`
+  - Slot 42 (`+0xa8` @ `0x023f02f0`): OPD `0x025b9c60` → `0x012e26ac`
+- **Constructor pemasang `0x023f0248`:** `FUN_012ee6d0` (`0x012ee6e0: lis r5, 0x23f`, `0x012ee6ec: addic r3, r5, 0x248`, `0x012ee6f4: stw r3, 0x0(r26)`). **Tidak** dimuat lewat TOC (konstanta 4-byte `02 3f 02 48` tidak muncul di binary). Destructor `0x012eec54` juga menulis `0x023f0248` di `0x012eec68..0x012eec74`.
+- **Satu-satunya caller `0x012ee6d0`:** `0x00ccd250` (dalam `FUN_00ccd004`, mengalokasikan `0x90c` byte, menyimpan pointer `NtlHelper*` di `this+0x8c4` pada `0x00ccd268`).
+- **Catatan `FUN_012de75c` → `FUN_012f1974` → `FUN_012f24f0`:** slot 0 di `0x0260f158`/`0x0260f160` menangani STUN/TURN (`"RecvStunMsg"` di `0x012f24f0`); paket UDP non-STUN disalin dari `0x027645e4` (panjang di `0x027655e4`) ke buffer pemanggil `RecvFrom`.
+
+#### 2. Rantai alur buffer terverifikasi dari `NtlHelper::RecvFrom` hingga pemroses respons 259B
+
+1. `0x012ecd54` (`NtlHelper::RecvFrom`, `vtable 0x023f0248 + 0x88`) ← dipanggil oleh `0x012ed424` (`NtlHelper::Recv`, `vtable 0x023f0248 + 0x8c`, call site `0x012ed53c`). *(Wrapper langsung `FUN_00cce748` ke `vtable+0x88` di `0x00cce7f8` hanya dipanggil oleh `0x00ce846c` dan `0x00ce86b4` untuk pemeriksaan RTT ping/pong 16-byte.)*
+2. `FUN_00cce52c` memanggil `NtlHelper::vtable[+0x8c]` (`0x012ed424`) melalui `this+0x8c4` di `0x00cce5d4..0x00cce600`.
+3. `.opd.FUN_00ca98fc` (`vtable 0x023c43c0 + 0x2c`, dikonstruksi oleh `FUN_00ca8c78`, dipanggil dari `0x00c993a4`) memanggil `FUN_00cce52c` di `0x00ca9940`. *(Kelas yang sama menyematkan sub-objek transport 4-slot di `+0xc8`, vtable `0x023c43a8`, yang metode `+0x0c`-nya `.opd.FUN_01daff18` juga memanggil `FUN_00cce52c` di `0x01daff54`.)*
+4. `FUN_00ca7900` memanggil `vtable+0x2c` (`.opd.FUN_00ca98fc`) di `0x00ca7948..0x00ca7958` ke buffer stack `0x1000` byte (`r1+0x98`), lalu meneruskan `(src_addr, recv_buf, recv_len)` ke `FUN_017a8ca4` di `0x00ca79bc`.
+5. `FUN_017a8ca4` mengambil `shared_ptr` manager via `0x017a8874` dan meneruskan `(manager, src_addr, recv_buf, recv_len)` ke `FUN_017b8418` di `0x017a8ce0`.
+6. `FUN_017b8418` mengalokasikan buffer output (`0x017b7ce0`) dan memanggil `FUN_017d0a18` di `0x017b84b8` dengan `(manager+0x128, src_addr, out_buf, out_cap, recv_buf, recv_len)`. Bila `0x017d0a18` mengembalikan `0` (seperti paket kontrol KeyExchange), `0x017b8418` berhenti tanpa meneruskan ke lapisan atas `0x017c0920`/`0x017c6c30`.
+7. `FUN_017d0a18` mencari/membuat link peer (`0x017cfb48`/`0x017cfd30`) lalu memanggil `FUN_017e875c` di `0x017d0b28`.
+8. `FUN_017e875c` melakukan dispatch pada `shared_ptr<LinkState>` peer (`this+0x28/+0x2c`) lewat **`State::vtable[+0x14]` (`OnRecv`)** di `0x017e888c..0x017e88b4`. Empat vtable `LinkState` di `.rodata`:
+   - `0x0240db50`: State 1 (`+0x10=0x017e992c`, `+0x14=0x017e9b40`)
+   - `0x0240dba8`: **State 2 — penerima KeyExchange klien** (`+0x10=0x017ea9b0`, **`+0x14=0x017eb410`**)
+   - `0x0240dc28`: State 3 (`+0x10=0x017eca84`, `+0x14=0x017ecf40`)
+   - `0x0240dc50`: State 4 — sesi established (`+0x10=0x017eecc4`, `+0x14=0x017eef18`)
+
+#### 3. Cara kerja pemrosesan respons 259B di `.opd.FUN_017eb410` (State 2 `OnRecv`)
+
+- **Cipher luar (`KeyExchangeEncryptionAlgorithm` = 0, bukan AES/Blowfish/Camellia):**
+  - `0x017eb410` memanggil `FUN_017e9004` untuk mendapatkan decryptor KeyExchange; untuk algoritma `0`, fungsi memanggil **`FUN_017febe8`** (`0x017e916c`).
+  - `FUN_017febe8` membentuk objek dengan vtable **`0x0240dcd8`** (pasangan encrypt: vtable **`0x0240dd08`**), menginisialisasi S-box RC4 256-byte standar dari `KeyExchangeEncryptionKey`, dan mengisi IV chaining 1-byte (`this+5`, `this+6`) dari **`0x02335544` = `0xea`**.
+  - `0x017eb410` memanggil `cipher->vtable[+0x0c]` = **`.opd.FUN_021a2ba4`** (encrypt: `.opd.FUN_021a2e04`), yang mendekripsi tiap byte dengan:
+    `out[k] = in[k] ^ rc4_ks[k] ^ prev_ct`, lalu `prev_ct = in[k]` (nilai awal `prev_ct = 0xea`).
+- **Lapisan framing paket (`FUN_017efce8` → `FUN_0219a18c`, serializer `FUN_0219aaf8`):**
+  - Header 3 byte + payload:
+    - `pt[0]`: bit `0x80` = flag kontrol/KeyExchange (diuji oleh `FUN_017eff18`/`FUN_017efe08`; State 2 mewajibkan `!= 0`, State 4 mewajibkan `== 0`), bit `0x40` = flag kompresi zlib (memanggil `FUN_017ef734` → `0x000ef678` bila aktif), bit `0..5` = acak.
+    - `pt[1..2]`: checksum 16-bit big-endian one's-complement atas frame dengan `pt[1..2] = 0` (dibentuk di `FUN_0219aaf8`).
+    - `pt[3..]`: payload (untuk respons 259B: tepat **256 byte**).
+  - **Verifikasi read-only pada `REFERENCE_HANDSHAKE_259B` (Python, tanpa mengubah server/binary):** dekripsi langsung byte mentah 259B memakai `0x021a2ba4` (`key = "PESSERVERKEY2018"`, `IV = 0xea`) menghasilkan `pt[0..2] = bb 97 bd` (`0x80` aktif, `0x40` nonaktif), dan checksum 16-bit one's-complement-nya tepat **`0x97bd`** (`cs_calc == cs_got == 0x97bd`).
+  - **Koreksi penting:** tidak ada lapisan "XOR kumulatif mundur" terpisah pada jalur wire ini; hubungan XOR antar-byte bersebelahan pada capture mentah berasal dari feedback ciphertext 1-byte (`in[k] ^ in[k-1] ^ rc4_ks[k]`) di `0x021a2ba4`/`0x021a2e04`.
+- **Parser dalam 256B KeyExchange (`FUN_017eb340` → `VT 0x0240dd40`):**
+  - `0x017eb410` meneruskan payload 256B `(local_70, 0x100)` ke **`FUN_017eb340`**, yang memanggil `KeyExchangeAlgo->vtable[+0x0c]` = **`.opd.FUN_017feef4`** (`VT 0x0240dd40`) → **`FUN_017f21d8`**.
+  - Di `FUN_017f21d8`, saat state internal `*(this+0x14) == 1` (klien menunggu respons server), fungsi memanggil **`FUN_017f11a4`** lalu mengubah state menjadi `3` (sukses) atau `4` (error).
+  - **`FUN_017f11a4`** menginisialisasi S-box RC4 standar (`0x017f145c..0x017f152c`) menggunakan vektor byte di `*(this+0x8)` (field kunci yang sama yang dipakai `FUN_017f0d8c` untuk mengenkripsi 4 byte acak pada probe 7B klien), mendekripsi payload 256B dengan RC4 (`0x017f1660..0x017f16d4`), memeriksa panjang `== *(this+0x0)` (`SessionKeyEncryptionKeyLength`, default `0x100` diset di `0x00c8da10`), dan menyimpan hasil dekripsi 256B ke `*(this+0x1c)` sebagai **`SessionKey`**.
+  - Kembali di `0x017eb410`, `FUN_017eae6c` mengambil `SessionKey` (via `VT 0x0240dd40 + 0x10` = `.opd.FUN_017fef18` → `FUN_017f227c`), membangun State 4 (Established, `VT 0x0240dc50`) lewat `FUN_017ee964`, dan memasangnya lewat `FUN_017e8a38`.
+- **Observasi tambahan konfigurasi:** `0x00c8d984` (pemanggil `0x00c8cd0c` di `0x00c8d930`/`0x00c8d954`) menyalin blob statis 256B dari `0x022843e6` (`0x00c8da40..0x00c8da58`) sebagai bagian inisialisasi default.
+
+#### 4. Perbaikan database Ghidra pada sesi ini (tanpa mengubah byte program atau nama fungsi)
+
+Override `CALL_RETURN` telah dihapus (`NONE`) pada 15 fungsi yang sebelumnya terpotong di sepanjang rantai ini, lalu database `/EBOOT.ELF` disimpan (`save_program` sukses):
+
+`0x012ee6d4` (`0x012ee6d0`), `0x012eec58` (`0x012eec54`), `0x00cce530` (`0x00cce52c`), `0x00ca9900` (`0x00ca98fc`), `0x00ca7904` (`0x00ca7900`), `0x017a8ca8` (`0x017a8ca4`), `0x017b841c` (`0x017b8418`), `0x017d0a1c` (`0x017d0a18`), `0x017e8760` (`0x017e875c`), `0x017e9008` (`0x017e9004`), `0x017febec` (`0x017febe8`), `0x017efcec` (`0x017efce8`), `0x017eb344` (`0x017eb340`), `0x017f21dc` (`0x017f21d8`), dan `0x017f11a8` (`0x017f11a4`).
+
+Verifikasi `force_decompile` pada `0x012ee6d0`, `0x00cce52c`, `0x017e875c`, `0x017febe8`, dan `0x017f11a4` mengonfirmasi isi fungsi penuh kini terdecompile (tidak lagi berhenti di stub 2-baris `FUN_01af2xxx(); return;`). *Caveat:* metadata `body_size` tersimpan di Ghidra untuk `FUN_012ee6d0` tetap tercatat 8 byte meski `clear_flow_and_repair` dan recreate telah dicoba sekali, sehingga pada 14 fungsi lainnya hanya penghapusan override `CALL_RETURN` yang dilakukan (tanpa `delete_function`/`clear_flow_and_repair`). Selain itu, `FUN_01ad4cf8` (memcpy) masih ditandai `no_return` di database sehingga sebagian tail decompile di `FUN_017febe8`/`FUN_017f11a4`/`FUN_00cce52c` menampilkan peringatan `Subroutine does not return`.
+
+### Dugaan / batas kesimpulan (belum terkonfirmasi)
+
+- **Dugaan:** belum terverifikasi dari mana asal vektor kunci RC4 dalam `*(this+0x8)` pada `VT 0x0240dd40` — apakah berasal dari `KeyExchangeEncryptionKey`, blob statis 256B di `0x022843e6`, atau nilai per-peer/per-sesi lain.
+- **Dugaan:** belum terverifikasi apakah State 4 (`0x017ee964` / `VT 0x0240dc50`) memakai cipher `0x021a2ba4`/`0x021a2e04` (RC4 + feedback ciphertext 1B) yang sama dengan `SessionKey`, atau memilih jalur AES (`0x018088c8`) berdasarkan `SessionKeyEncryptionAlgorithm`.
+- **Dugaan:** belum terbukti mengapa mutasi `257 1 01` mengubah penanda menjadi `10c540` tetapi tetap gagal Link-Up (kemungkinan besar memengaruhi byte dalam ciphertext/RC4 state sehingga checksum/payload atau `SessionKey` tidak konsisten).
+
+### Ledger sesi: sudah diperiksa / belum diperiksa / langkah berikutnya
+
+- **Sudah diperiksa:** `0x025b9d60` (OPD), `0x023f0248..0x023f02f0` (vtable `NtlHelper`), `0x012ee6d0` (ctor), `0x012eec54` (dtor), `0x00ccd250` (`FUN_00ccd004`), `0x012ecd54`, `0x012ed424`, `0x012de75c`, `0x012f1974`, `0x012f24f0`, `0x00cce52c`, `0x00cce748`, `0x00ce846c`, `0x00ce86b4`, `0x00ca98fc`, `0x00ca8c78`, `0x00c993a4`, `0x01daff18`, `0x00ca7900`, `0x017a8ca4`, `0x017b8418`, `0x017d0a18`, `0x017e875c`, `0x017eb410` (State 2 `OnRecv`), `0x017e9004`, `0x017febe8` (`VT 0x0240dcd8`), `0x021a2ba4`, `0x021a2e04`, `0x02335544` (`0xea`), `0x017efce8`, `0x017ef734`, `0x017efe08`, `0x017eff18`, `0x0219a18c`, `0x0219aaf8`, `0x017eb340`, `0x017feef4` (`VT 0x0240dd40`), `0x017fef18`, `0x017f21d8`, `0x017f11a4`, `0x017f0d8c`, `0x017f093c`, `0x00c8d984`, dan `0x022843e6`.
+- **Belum diperiksa:** constructor/inisialisasi `VT 0x0240dd40` (sumber kunci RC4 `*(this+0x8)` serta relasinya ke `0x022843e6`/`KeyExchangeEncryptionKey`); body penuh `FUN_017ee964` (pemilihan cipher State 4 dan apakah `SessionKeyEncryptionAlgorithm` memilih RC4+CBC atau AES); `FUN_017e9b40` (State 1), `FUN_017ecf40` (State 3), serta `FUN_017f1904`/`FUN_017f093c` (sisi responder); jalur verifikasi checksum saat receive; dan format paket Link-Up lapisan atas di `0x017c0920`/`0x017c6c30`.
+- **Langkah berikutnya:**
+  1. Inspeksi constructor `VT 0x0240dd40` untuk memastikan kunci `*(this+0x8)`, lalu dekripsi payload dalam 256B dari `REFERENCE_HANDSHAKE_259B` (dan sesi 2 komunitas) guna memulihkan `SessionKey` 256B masing-masing.
+  2. Inspeksi `FUN_017ee964` dan `FUN_017eef18` untuk memastikan cipher data State 4, lalu dekripsi paket pasca-handshake (24B/20B/35B) guna memastikan semantik penanda `1fc540`/`5c595d`.
+  3. Hanya setelah seluruh lapisan terverifikasi, rancang penanganan KeyExchange dan sesi dinamis per-klien di server tanpa mengganggu Friendly dan Quick Match.
