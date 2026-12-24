@@ -53,14 +53,10 @@ class GameRelayHandler:
         log_dir: Optional[str] = None,
         session_key: bytes = b'PESSERVERKEY2018',
         teamplay_room_lookup: Optional[Callable[[str], Optional[int]]] = None,
-        handshake_mutation_path: Optional[str] = None,
     ):
         self.log_dir = log_dir
         self.session_key = session_key
         self.teamplay_room_lookup = teamplay_room_lookup
-        self.handshake_mutation_path = handshake_mutation_path or os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hs_mutate.txt',
-        )
         self._lock = threading.Lock()
         self._peers: Dict[Tuple[str, int], Dict[str, Any]] = {}
         self._teamplay_endpoints: Dict[Tuple[str, int], Dict[str, Any]] = {}
@@ -131,67 +127,6 @@ class GameRelayHandler:
         Matches the exact format verified in teamplay_komunitas.pcap (#18 -> #19).
         """
         return self.REFERENCE_HANDSHAKE_259B
-
-    @staticmethod
-    def _roundtrip_wire_packet(data: bytes) -> bytes:
-        """Decode and re-encode a complete wire packet without changing any byte."""
-        if len(data) < 3:
-            return data
-        plain = GameRelayHandler.decode_wire_packet(data)
-        return GameRelayHandler.encode_wire_packet(data[0], plain[1:-1], plain[-1])
-
-    def _read_handshake_mutation(self) -> Optional[Tuple[int, int, bytes, str]]:
-        """Read `offset length xor_hex` on demand; reject anything outside bytes 1..257."""
-        try:
-            with open(self.handshake_mutation_path, 'r', encoding='ascii') as source:
-                fields = source.read().split()
-        except FileNotFoundError:
-            return None
-        except (OSError, UnicodeError) as exc:
-            logging.warning('[GameRelay:3479] Cannot read handshake mutation file: %s', exc)
-            return None
-        try:
-            if len(fields) != 3:
-                raise ValueError('expected: offset length xor_hex')
-            offset, length = int(fields[0], 0), int(fields[1], 0)
-            xor_hex = fields[2]
-            xor_bytes = bytes.fromhex(xor_hex)
-            if length <= 0 or offset < 1 or offset + length - 1 > 257:
-                raise ValueError('mutation range must be within wire byte indices 1..257')
-            if len(xor_bytes) != length:
-                raise ValueError('xor_hex byte count must equal length')
-            return offset, length, xor_bytes, f'{offset} {length} {xor_hex.lower()}'
-        except (ValueError, TypeError) as exc:
-            logging.warning('[GameRelay:3479] Ignoring invalid handshake mutation file: %s', exc)
-            return None
-
-    def _apply_handshake_mutation(self, response: bytes, mutation: Optional[Tuple[int, int, bytes, str]]) -> bytes:
-        """Round-trip then mutate decoded byte indices 1..257 and re-encode the packet."""
-        encoded = self._roundtrip_wire_packet(response)
-        if mutation is None:
-            return encoded
-        offset, length, xor_bytes, _description = mutation
-        changed = bytearray(self.decode_wire_packet(encoded))
-        for index in range(length):
-            changed[offset + index] ^= xor_bytes[index]
-        return self.encode_wire_packet(changed[0], bytes(changed[1:-1]), changed[-1])
-
-    def _log_handshake_followup(self, data: bytes, addr: Tuple[str, int]) -> None:
-        with self._lock:
-            info = self._peers.get(addr)
-            if not info or not info.get('hs_mutation_experiment'):
-                return
-            if len(data) == 24 and not info.get('logged_24b_after_handshake'):
-                info['logged_24b_after_handshake'] = True
-                logging.info('[GameRelay:3479] post_handshake_24B peer=%s:%s data=%s', addr[0], addr[1], data.hex())
-            if len(data) == 20 and not info.get('logged_first_20b_after_handshake'):
-                info['logged_first_20b_after_handshake'] = True
-                decode = self.decode_wire_packet(data)
-                marker = decode[2:5].hex()
-                logging.info(
-                    '[GameRelay:3479] post_handshake_first_20B peer=%s:%s bytes_2_6=%s marker=%s',
-                    addr[0], addr[1], decode[2:7].hex(), marker,
-                )
 
     def build_ack_8b(self, client_20b: bytes) -> bytes:
         """
@@ -331,28 +266,11 @@ class GameRelayHandler:
 
         if self.is_handshake_probe(data):
             self._touch_peer(addr, now, nonce=data[:7])
-            teamplay_room_id = None
-            if self.teamplay_room_lookup is not None:
-                try:
-                    teamplay_room_id = self.teamplay_room_lookup(addr[0])
-                except Exception as exc:
-                    logging.debug('[GameRelay:3479] Team Play room lookup failed: %s', exc)
-            mutation = self._read_handshake_mutation() if teamplay_room_id is not None else None
             with self._lock:
                 self._peers[addr]['replay_idx'] = 0
                 self._peers[addr]['hs_time'] = now
                 self._peers[addr]['s_seq'] = 0
-                self._peers[addr]['hs_mutation_experiment'] = teamplay_room_id is not None
-                self._peers[addr]['logged_24b_after_handshake'] = False
-                self._peers[addr]['logged_first_20b_after_handshake'] = False
             resp = self.build_handshake_response(data)
-            if teamplay_room_id is not None:
-                resp = self._apply_handshake_mutation(resp, mutation)
-                mutation_desc = mutation[3] if mutation is not None else 'none (roundtrip only)'
-                logging.info(
-                    '[GameRelay:3479] handshake_mutation room=%s peer=%s:%s mutation=%s',
-                    teamplay_room_id, addr[0], addr[1], mutation_desc,
-                )
             send_fn(resp, addr)
             self.packets_out += 1
             self.handshakes += 1
@@ -369,7 +287,6 @@ class GameRelayHandler:
             return True
 
         self._touch_peer(addr, now)
-        self._log_handshake_followup(data, addr)
 
         # Drive the verified Session-1 S->C sequence (0..70s, 1200 frames) paced
         # by elapsed time since 259B handshake so PS3 receives the exact Link-Up,
@@ -380,20 +297,6 @@ class GameRelayHandler:
             len(data) in (24, 27, 35, 36, 34, 31, 29, 26, 28, 38, 43, 46, 47)
             or (len(data) == 20 and self.decode_wire_packet(data)[2:4] == b'\x1f\xc5')
         )
-        teamplay_room_id = None
-        if self.teamplay_room_lookup is not None:
-            try:
-                teamplay_room_id = self.teamplay_room_lookup(addr[0])
-            except Exception as exc:
-                logging.debug('[GameRelay:3479] Team Play room lookup failed: %s', exc)
-        is_teamplay = teamplay_room_id is not None
-        decoded = self.decode_wire_packet(data) if len(data) == 20 else b''
-        if is_teamplay and len(data) == 20 and decoded[2:5] != b'\x1f\xc5\x40':
-            logging.info(
-                '[GameRelay:3479] drop_teamplay_20B_other_marker room=%s peer=%s:%s bytes_2_6=%s marker=%s',
-                teamplay_room_id, addr[0], addr[1], data[2:7].hex(), decoded[2:5].hex(),
-            )
-            return True
         if is_session_frame:
             to_send = []
             elapsed = 0.0

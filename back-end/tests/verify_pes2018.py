@@ -66,48 +66,6 @@ class TestPES2018Server(unittest.TestCase):
         handler.handle_packet(b'\x11\x22\x33\x44', ('192.168.1.29', 12002), send_fn)
         handler.handle_packet(b'\x55\x66\x77\x88', ('192.168.1.30', 12003), send_fn)
 
-    def test_gamerelay_handshake_mutation_roundtrip_is_identical_and_teamplay_only(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            mutation_file = os.path.join(tmp, 'hs_mutate.txt')
-            teamplay = GameRelayHandler(
-                teamplay_room_lookup=lambda ip: 101 if ip == '192.168.1.23' else None,
-                handshake_mutation_path=mutation_file,
-            )
-            friendly = GameRelayHandler(
-                teamplay_room_lookup=lambda _ip: None,
-                handshake_mutation_path=mutation_file,
-            )
-            original = teamplay.REFERENCE_HANDSHAKE_259B
-            self.assertEqual(len(original), 259)
-            self.assertEqual(teamplay._roundtrip_wire_packet(original), original)
-
-            sent_teamplay = []
-            teamplay.handle_packet(b'1234567', ('192.168.1.23', 12001), lambda payload, addr: sent_teamplay.append(payload))
-            self.assertEqual(sent_teamplay, [original])
-
-            with open(mutation_file, 'w', encoding='ascii') as f:
-                f.write('10 3 010203\n')
-            sent_mutated = []
-            teamplay.handle_packet(b'abcdefg', ('192.168.1.23', 12002), lambda payload, addr: sent_mutated.append(payload))
-            expected_plain = bytearray(teamplay.decode_wire_packet(original))
-            expected_plain[10] ^= 0x01
-            expected_plain[11] ^= 0x02
-            expected_plain[12] ^= 0x03
-            expected = teamplay.encode_wire_packet(expected_plain[0], bytes(expected_plain[1:-1]), expected_plain[-1])
-            self.assertEqual(sent_mutated, [expected])
-            self.assertNotEqual(sent_mutated[0], original)
-
-            sent_friendly = []
-            friendly.handle_packet(b'7654321', ('192.168.1.29', 12003), lambda payload, addr: sent_friendly.append(payload))
-            self.assertEqual(sent_friendly, [original])
-
-            # A 20B frame with a different decoded marker is dropped only for Team Play.
-            other_marker_plain = b'\xa0\x00\x5c\x59\x5d' + b'\x00' * 15
-            other_marker = teamplay.encode_wire_packet(other_marker_plain[0], other_marker_plain[1:-1], other_marker_plain[-1])
-            sent_other_marker = []
-            teamplay.handle_packet(other_marker, ('192.168.1.23', 12001), lambda payload, addr: sent_other_marker.append(payload))
-            self.assertEqual(sent_other_marker, [])
-
     def test_config_is_pes2018_ps3(self):
         self.assertEqual(GAME_CONFIG['version'], '2018')
         self.assertEqual(GAME_CONFIG['platform'], 'PS3')
