@@ -425,3 +425,110 @@ Verifikasi `force_decompile` pada `0x012ee6d0`, `0x00cce52c`, `0x017e875c`, `0x0
 - **Sudah diperiksa:** `0x017da138`, `0x017be870`, `0x017be5a8`, `0x017deba4`, `0x017debf8`, `0x017d7cf8`, `0x017fc76c`, `0x017fb790`, `0x017fa230`, `0x017f968c`, `0x017d190c`, `0x017ce748`, `0x017e26a8`, `0x017e26c4`, `0x017b534c`, `0x017aff14`, `0x00a4c700`, `0x017aff44`, `0x017aeca8`, `0x017adf4c`, `0x017b1030`, `0x017b0ebc`, `0x017ad4ac`, `0x017ad6cc`, `0x017ad5fc`, `0x017ada20`, `0x017b0390`, `0x017b03d8`, `0x017b05ec`, `0x017b0760`, `0x017b0984`, `0x00ca2668`, `0x00c6f9b8`, `0x00c9dba4`, `0x00c9e220`, `0x00c9ebf4`, `0x00ca4988` callers (`0x06..0x0f`), `back-end/core/ncl_rpc_handlers.py` (`CMD_GET_GAMERELAY`), `back-end/network/gamerelay_server.py` (read-only), serta dekripsi penuh `1.663` paket zlib + `739` paket raw di `teamplay_komunitas.pcap`.
 - **Belum diperiksa:** mode kanal match `0x09..0x0d` (unicast vs broadcast di `0x00d0de5c..0x00d0e354`) untuk fase gameplay 11v11 pasca-DATASYNC; paket 8B `S->C FAIL` pasca-`KX 7B`; serta pengujian implementasi dinamis terhadap 2 PS3 lokal.
 - **Langkah berikutnya (menunggu persetujuan user untuk mengubah kode server):** implementasikan rancangan GameRelay dinamis per-klien di `back-end/network/gamerelay_server.py`, lengkapi unit test kripto/framing/state-machine/relay, lalu uji Team Play 2 PS3 (serta uji regresi Friendly & Quick Match).
+
+
+---
+
+## Sesi 6 — Pemeriksaan Payload & Semantik Kanal Match `0x09..0x0d` (Fase Gameplay 11v11)
+
+### Fakta (terverifikasi dari `/EBOOT.ELF`)
+
+- `OpenCh` (`0x00ca4988` → `0x017af520`) menyalin `relay_mode` dari `cfg+0x10` (`0x017af610: lwz r28, 0x10(r24)` → `0x017af6c4`) ke entri kanal (`+0x18`); helper `0x00cacef0` menginisialisasi default `mode = 0`.
+- Inisialisasi kanal Match berada di `0x00d0de1c..0x00d0e354` dengan percabangan `session_type` (`0x00ca4df0`: `0` = GameRelay, `1` = P2P) di `0x00d0df6c..0x00d0df94`. Tujuan server pada kanal `mode = 0` diambil lewat `0x00ca5440` → `0x00ca75e8` (`VT +0x28` = `server_node_id`).
+
+#### Rincian 5 kanal Match (`0x09..0x0d`) di mode GameRelay (`session_type == 0`)
+
+- **Ch `0x09` (9) — `MatchOnlineCommandListener.cpp` (`0x01900bd4`), perintah gameplay 60Hz:**
+  - `OpenCh` `0x00d0de5c` (`mode = 0` Server-Direct).
+  - **Send** (`0x01904a04`/`0x01904b3c`/`0x01904ce8`/`0x019051ac` → `0x01914110` → `0x00d14748` → `0x00d0c59c` → `0x00d0bf80`): memanggil `0x00ca5118` (`self_node_id`), lalu serializer `0x00d14408` → `0x00d14264` membentuk **header 1-byte `byte0 = (self_node_id << 3) | ((extra_byte >> 5) & 0x07)`** (`0x00d14348..0x00d14374`) diikuti `payload` (`0x00d143f4`), dikirim mentah (tanpa header relay 2B) via `SendUni(server_node_id, ch=9)` (`0x00d0c3ec`).
+  - **Recv** (`0x019039e4` → `0x01914170` → `0x00d1477c` → `0x00d0d2f4` → `0x00d0c5ec`): membaca mentah via `0x00d0c9f8`, wajib `out_peer == server_node_id` (`0x00d0ca48..0x00d0ca54`), lalu deserializer `0x00d141a4` → `0x00d140ac` mengekstrak `src_node_id = (byte0 >> 3) & 0x1f`, `extra = (byte0 & 0x07) << 5`, `payload = raw[1:]` (wajib `consumed == raw_len` di `0x00d14174..0x00d14198`). `Ch9_Recv` mengisi `*out_src_peer = src_node_id` (`0x00d0cffc..0x00d0d010`) yang dicocokkan ke 24 slot pemain (`0x01903a00..0x01903a68`).
+  - **Implikasi server:** Tidak perlu *input aggregation* atau perubahan isi paket; server cukup mem-forward payload Ch `0x09` (`[byte0, payload]`) **mentah apa adanya tanpa header relay 2B** ke semua peer lain di room yang telah membuka Ch `0x09`.
+
+- **Ch `0x0a` (10) — `MatchOnlineDataSync.cpp` (`0x01907bbc`), Match DataSync:**
+  - `OpenCh` `0x00d0dfe4` (`0x00d0dfa4: li r4, 2` → `mode = 2` Broadcast di GameRelay; `0x00d0e2ac` `mode = 0` di P2P).
+  - Send `0x0190a6a0` → `0x019141cc` → `0x00d147b0` → `0x00d0d328` (`SendBcast` `0x00d0d354`); Recv `0x0190a760`/`0x0190acb0` → `0x01914200` → `0x00d147e4` → `0x00d0d368` (`RecvCh` `0x00d0d394`).
+  - **Implikasi server:** Broadcast standar (`mode = 2`): terima mentah C→S, kirim ke peer lain dengan header relay 2B `0x4000 | (src_node_id << 4)`.
+
+- **Ch `0x0b` (11) — `MatchOnlineSession.cpp` (`0x0191505c`) / `MatchOnlineCommandController.cpp` (`0x018ffa2c`), Laporan Metadata Match:**
+  - `OpenCh` `0x00d0e08c` (`mode = 0` Server-Direct; hanya dibuka di GameRelay, tidak dibuka di P2P).
+  - Send `0x018ffa2c` → `0x019145f0` (memuat `MATCH_ID_DIRECTONLINE` di `0x023455c8`, serialisasi via `0x01927900` dengan prefix byte `0x00`, dikirim per potongan maks `16B` dari `*(0x021f7170)`) → `0x01915004` → `0x00d14818` → `0x00d0d3a8` (`SendUni(server)` `0x00d0d42c`).
+  - **0 pemanggil `RecvCh(11)` di seluruh `/EBOOT.ELF`** (satu arah C→S).
+  - **Implikasi server:** ACK chunk NTL (`b0 b0`) saja dan log/sink; jangan forward ke peer lain dan jangan kirim data balik.
+
+- **Ch `0x0c` (12) — `MatchOnlineCommandListener.cpp`, Match Broadcast:**
+  - `OpenCh` `0x00d0e138` (`0x00d0e0f8: li r4, 2` → `mode = 2` Broadcast di GameRelay; `0x00d0e354` `mode = 0` di P2P).
+  - Send `0x01902830` → `0x01914234` → `0x00d1484c` → `0x00d0d46c` (`SendBcast` `0x00d0d498`); Recv `0x01790214`/`0x01900cdc` → `0x01914268` → `0x00d14880` → `0x00d0d4ac` (`RecvCh` `0x00d0d4d8`).
+  - **Implikasi server:** Broadcast standar (`mode = 2`): terima mentah C→S, kirim ke peer lain dengan header relay 2B `0x4000 | (src_node_id << 4)`.
+
+- **Ch `0x0d` (13) — Kontrol Kualitas / Rate Adaptif (`MatchOnlineSession+0x1b4`):**
+  - `OpenCh` `0x00d0df14` (`mode = 0` Server-Direct).
+  - Factory `0x01912464..0x01913000`: pada GameRelay (`session_type == 0`), membuat Class 1 (`0x00cf3100`, `vt 0x023c5c20`) atau Class 2 (`0x00cf7a28`, `vt 0x023c5c68`); pada P2P (`session_type == 1`), membuat Class 3–6 (`0x00cfa678`..`0x00d02a48`, format 6B `0x00d06cc0`/`0x00d06b20`).
+  - **Format asimetris di GameRelay:**
+    - C→S (`0x00cf6798` / `0x00d13b98`): telemetri 3–5B (`0x00d05df0` 3B = `u16_be(float*10.0)+u8`, `0x00d06750` 3B, `0x00d06488` 4B, `0x00d06150` 5B).
+    - S→C (`0x00cf680c` / `0x00cf8c10` → `0x00d05a68` → `0x00d0594c`): peta nibble 1–3B (`byte0 >> 4` = 4-bit mask key `0..3`, diikuti nilai 4-bit tiap key aktif; mengembalikan `0`/gagal bila `consumed != raw_len` di `0x00d05a38..0x00d05a5c`).
+  - Saat tidak ada paket S→C (`RecvCh(13)` return `0`), `0x00cf680c` tetap mengembalikan `1` (OK) (`0x00cf6820`, `0x00cf6848`) dan `0x00cf6af8` menggunakan konstanta float default `[0.0, FLT_EPSILON, 1.0]` (`0x00cf6aec`). Sebaliknya, mem-forward paket C→S mentah ke peer lain akan membuat `0x00d0594c` gagal dan `0x00cf680c` mengembalikan `0` (error).
+  - **Implikasi server:** **ACK chunk NTL (`d0 d0`) saja dan log/sink — JANGAN pernah di-forward ke peer lain.**
+
+#### Tabel Final Aturan Routing Server GameRelay (`0x05..0x0f`)
+
+| Kanal | Mode | Peran | Aturan Routing Server |
+|---|---|---|---|
+| `0x05` | Control | Topology / Daftar Node | S→C per-penerima (`[len, 0x00\|srv, 0xC0\|self, 0x80\|peer...]`) |
+| `0x06` | `mode = 0` | Game-layer (Server-Direct) | Sink + ACK saja (tidak dibuka di PCAP Team Play) |
+| `0x07`, `0x08` | `mode = 3` | Voice Chat (Broadcast) | C→S mentah → S→C `0x4000 \| (src << 4)` ke peer lain |
+| `0x09` | `mode = 0` | Match Commands 60Hz | C→S `[byte0, payload]` → **forward mentah apa adanya tanpa header 2B** ke peer lain yang membuka Ch `0x09` |
+| `0x0a`, `0x0c`, `0x0f` | `mode = 2` | DataSync / Match Bcast / Lobby Bcast | C→S mentah → S→C `0x4000 \| (src << 4)` ke peer lain yang membuka kanal tsb |
+| `0x0b`, `0x0d` | `mode = 0` | Metadata (`MATCH_ID_DIRECTONLINE`) / Quality Telemetry | **Sink + ACK saja; JANGAN forward** |
+| `0x0e` | `mode = 1` | Lobby Unicast | C→S `0x8000 \| (dst << 9)` → S→C `0x4000 \| (src << 4)` ke `dst` |
+
+### Dugaan / Batas Kesimpulan
+
+- Belum teruji live di 2 PS3 apakah pada fase pertandingan penuh ada perilaku khusus bila Ch `0x0d` tidak mendapat umpan balik nibble S→C dalam durasi lama (mis. indikator kualitas koneksi di HUD), namun di kode `0x00cf680c`/`0x00cf69c4`/`0x00cf6af8` tidak ada pemutusan koneksi saat `RecvCh(13) == 0`.
+
+### Ledger sesi: sudah diperiksa / belum diperiksa / langkah berikutnya
+
+- **Sudah diperiksa:** `0x00d0de1c..0x00d0e354`, `0x00d0bf80..0x00d0d5e0`, `0x00d13f70..0x00d14448`, `0x00d058c0..0x00d06df0`, `0x00cf6720..0x00cf6c44`, `0x00cf8c10`, `0x019039c0..0x01904a40`, `0x01912464..0x01913000`, `0x01913d00..0x01913e38`, `0x019140f0..0x019142a0`, `0x01914e60..0x01915040`, dan pemetaan string `MatchOnline*.cpp`.
+- **Belum diperiksa:** uji live 2 PS3 dan implementasi server GameRelay dinamis per-klien.
+- **Langkah berikutnya:** implementasikan rancangan GameRelay dinamis per-klien beserta tabel routing final `0x05..0x0f` di `back-end/network/gamerelay_server.py` (setelah persetujuan user), lengkapi unit test, lalu uji Team Play 2 PS3 serta uji regresi Friendly & Quick Match.
+
+
+---
+
+## Sesi 7 — Parser Chunk Unreliable (`bit 0`), Implementasi GameRelay Dinamis, & Verifikasi Unit Test
+
+### Fakta (terverifikasi dari `/EBOOT.ELF` dan `pcap_ubuntu/teamplay_komunitas.pcap`)
+
+#### 1. Format Lengkap Chunk `ProtocolChannel` (`0x017f968c`, `0x017facc4`, `0x017f8648`, `0x017f94a0`, `0x017f910c`)
+
+- Byte 0–1: `<ch>0` dan `(ch << 4) | ch_flags` (`ch = 0..15`), diikuti `uint32_be ack_seq` (Bytes 2–5).
+- Hanya ada 2 bit flag pada `ch_flags`:
+  - **`bit 1 (0x02)` — Reliable** (`0x017facc4` → `0x017f8648`): `uint8 (seg_count - 1)`, lalu tiap segmen berisi `uint32_be start_seq` + `uint16_be (seg_len - 1)` + `seg[seg_len]`, di mana tiap item dalam segmen diawali `uint8 item_len + item_bytes[item_len]`.
+  - **`bit 0 (0x01)` — Unreliable** (`0x017f94a0` → `0x017f910c`): diawali `uint8 flags_u`:
+    - `bit 7 (0x80)` (`type = 0`, antrean FIFO `FUN_017f2568`): `uint8 (count - 1)`, diikuti `count` item berformat `uint16_be (len - 1) + payload[len]`.
+    - `bit 6 (0x40)` (`type = 1`, antrean `FUN_017f3eb8`): `uint8 (count - 1)`, diikuti `count` item berformat `uint16_be (len - 1) + payload[len]`.
+- Keduanya dapat muncul terpisah (`<c>0 <c>2` / `<c>0 <c>1`), kosong (`<c>0 <c>0` ACK-only), atau bersamaan (`<c>0 <c>3`).
+
+#### 2. Implementasi Server GameRelay Dinamis (`back-end/network/gamerelay_server.py`)
+
+- Mengganti replay statis (`REFERENCE_SESSION_S2C_TIMED` / `gamerelay_session1_data.py`) dengan mesin GameRelay dinamis per-klien:
+  - **KeyExchange 259B dinamis:** `generate_session_key()` (256B `0x00..0xFE` unik per endpoint) → `RC4(INNER_KX_KEY)` → framing 3B (`0x80 | rand6` + `csum16_be`) → `RC4+CBC(OUTER_KX_KEY, IV=0xEA)`.
+  - **State 4 framing:** `decode_state4_packet` mendukung `RAW` dan `ZLIB` dengan verifikasi checksum 16-bit one's-complement serta penolakan ketat `flags & 0x80` dan zlib rusak; `encode_state4_packet` default `RAW` (mencegah bug `RAW_B40`).
+  - **Transport & `ProtocolChannel`:** Ping (`0x80`) → Pong (`0x40`), parser/encoder chunk reliable (`bit 1`) maupun unreliable (`bit 0` tipe 0/1), buffer pengurutan ulang `rx_ooo`, pelacakan `tx_unacked`, serta thread tick internal 50 ms untuk retransmisi (`0.20s`), flush Pong/ACK, re-lookup `room_id` dinamis, dan cleanup peer kadaluarsa (`PEER_TTL_SECONDS = 30.0s`).
+  - **Kontrol & Topologi:** Ch `0x00` (`0180` → `0190`), Ch `0x01` Negotiator multi-pesan (`0280ch` → `0290ch`, `0240ch` → ACK-only maju bersih `3→6`), Ch `0x05` topologi per-penerima (`[0x00|srv, 0xC0|self, *(0x80|peer)]`) dengan `server_node_id = 1` dan `node_id` klien konstan (`2..31`).
+  - **Aturan routing kanal data `0x06..0x0f`:**
+    - `0x0e` (`mode=1`): unicast 2B `0x8000|(dst<<9)` → `0x4000|(src<<4)` khusus ke `dst` dalam room yang sama.
+    - `0x07, 0x08, 0x0a, 0x0c, 0x0f` (`mode=2/3`): broadcast C→S mentah → S→C `0x4000|(src<<4)` ke peer lain di room yang telah membuka kanal tsb.
+    - `0x09` (`mode=0` Match 60Hz): forward **mentah apa adanya tanpa header 2B** (mempertahankan header 1B klien dan mode pengiriman `reliable`/`unrel0`/`unrel1`).
+    - `0x06, 0x0b, 0x0d` (`mode=0` Server-Direct): sink + ACK saja, **tidak pernah** di-forward.
+  - **Isolasi tetap utuh:** `stun_server.py`, `ncl_rpc_handlers.py`, dan `server.py` tidak diubah.
+
+#### 3. Pembaruan Unit Test (`back-end/tests/verify_pes2018.py`) & Smoke-Test PCAP
+
+- Memperbarui 3 tes lama (`test_gamerelay_teamplay_forward_shadow_is_room_scoped_and_sends_nothing_extra`, `test_23_udp_3479_multiplexed_stun_and_gamerelay`, `test_25_teamplay_notice_no_self_echo_room_option_and_keepalive`) dan menambahkan `test_26_gamerelay_dynamic_protocol_and_match_channels` (vektor kripto PCAP, multi-pesan piggyback, late `room_id` join, immutabilitas Ch `0x05`, seluruh kanal `0x07..0x0f`, `unrel0`/`unrel1`, sink-only `0x0b`/`0x0d`, dan retransmisi tick).
+- Smoke-test read-only codec baru terhadap `pcap_ubuntu/teamplay_komunitas.pcap`: **`ok_dec=2353, fail_dec=0, chunks=9421, parse_errors=0`** (kanal `0x0, 0x1, 0x5, 0xe, 0xf`).
+
+### Ledger sesi: sudah diperiksa / belum diperiksa / langkah berikutnya
+
+- **Sudah diperiksa & dikerjakan:** parser `0x017f910c` / `0x017facc4` / `0x017f8648`, implementasi `back-end/network/gamerelay_server.py`, pembaruan `back-end/tests/verify_pes2018.py`, dan smoke-test codec pada `teamplay_komunitas.pcap`.
+- **Belum diperiksa:** uji live 2 PS3 pada Team Play 11v11 (Lobby → DATASYNC → Match gameplay `0x09..0x0d`) serta uji regresi live Friendly 1v1 dan Quick Match.
+- **Langkah berikutnya:** jalankan server dengan kode baru, uji **Team Play 2 PS3** (pastikan keduanya lolos `DATASYNC` dan periksa log Ch `0x05`/`0x09..0x0f`), lalu jalankan **uji regresi Friendly 1v1 & Quick Match**.

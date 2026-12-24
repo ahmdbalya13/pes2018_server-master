@@ -15,7 +15,17 @@ from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
 from network.dns_server import LocalDNS, parse_dns_question
-from network.gamerelay_server import GameRelayHandler
+from network.gamerelay_server import (
+    GameRelayHandler,
+    decode_key_exchange_259b,
+    decode_state4_packet,
+    encode_channel_chunk,
+    encode_state4_packet,
+    encode_transport_body,
+    parse_channel_chunks,
+    parse_transport_body,
+    rc4_keystream,
+)
 from network.ncl_codec import BlowfishCipher, NCLCodec, msgpack_decode_one, msgpack_encode
 from network.packet_decoder import PESPacketDecoder
 from network.stun_server import STUNServer
@@ -35,36 +45,113 @@ class TestPES2018Server(unittest.TestCase):
             '192.168.1.29': 101,
             '192.168.1.30': 202,
         }
+        handler = GameRelayHandler(teamplay_room_lookup=room_by_ip.get, enable_tick_thread=False)
+        try:
+            sent_by_addr = {}
 
-        def run_handler(shadow_enabled):
-            handler = GameRelayHandler(teamplay_room_lookup=room_by_ip.get)
-            sent = []
-            env = {'TEAMPLAY_RELAY_FORWARD': '1'} if shadow_enabled else {}
-            with patch.dict(os.environ, env, clear=False):
-                if not shadow_enabled:
-                    with patch.dict(os.environ):
-                        os.environ.pop('TEAMPLAY_RELAY_FORWARD', None)
-                        self._send_shadow_test_packets(handler, sent)
-                else:
-                    with self.assertLogs(level='INFO') as captured:
-                        self._send_shadow_test_packets(handler, sent)
-            return sent, captured.output if shadow_enabled else []
+            def send_fn(payload, target):
+                sent_by_addr.setdefault(target, []).append(payload)
 
-        baseline_sent, _ = run_handler(False)
-        shadow_sent, shadow_logs = run_handler(True)
-        self.assertEqual(shadow_sent, baseline_sent)
-        self.assertEqual(len(shadow_sent), 7)  # 3 handshake replies + unchanged generic fan-out
-        self.assertTrue(any('room=101' in line and 'dst=192.168.1.23:12001' in line for line in shadow_logs))
-        self.assertTrue(any('room=202' in line and 'targets=0 sent=0 dst=-' in line for line in shadow_logs))
+            def drain_decoded(target, skey):
+                out = []
+                for raw in sent_by_addr.pop(target, []):
+                    dec = decode_state4_packet(raw, skey)
+                    self.assertIsNotNone(dec)
+                    pseq, f2, pong, rest = parse_transport_body(dec[1])
+                    out.append((pseq, f2, pong, parse_channel_chunks(rest)))
+                return out
 
-    @staticmethod
-    def _send_shadow_test_packets(handler, sent):
-        send_fn = lambda payload, target: sent.append((payload, target))
-        handler.handle_packet(b'1234567', ('192.168.1.23', 12001), send_fn)
-        handler.handle_packet(b'abcdefg', ('192.168.1.29', 12002), send_fn)
-        handler.handle_packet(b'7654321', ('192.168.1.30', 12003), send_fn)
-        handler.handle_packet(b'\x11\x22\x33\x44', ('192.168.1.29', 12002), send_fn)
-        handler.handle_packet(b'\x55\x66\x77\x88', ('192.168.1.30', 12003), send_fn)
+            def send_s4(addr, skey, pseq, chunks_bytes, ping=False):
+                body = encode_transport_body(pseq, chunks_bytes, ping_req=ping)
+                handler.handle_packet(encode_state4_packet(body, skey), addr, send_fn)
+
+            a1 = ('192.168.1.23', 12001)
+            a2 = ('192.168.1.29', 12002)
+            a3 = ('192.168.1.30', 12003)
+
+            keys = {}
+            for addr, probe in ((a1, b'1234567'), (a2, b'abcdefg'), (a3, b'7654321')):
+                handler.handle_packet(probe, addr, send_fn)
+                raw_hs = sent_by_addr.pop(addr)
+                self.assertEqual(len(raw_hs), 1)
+                skey = decode_key_exchange_259b(raw_hs[0])
+                self.assertIsNotNone(skey)
+                keys[addr] = skey
+
+            self.assertEqual(len(set(keys.values())), 3)
+
+            # Open Ch 0x05, 0x0e, 0x0f on all three clients
+            nodes = {}
+            last_topo_by_addr = {}
+            for addr in (a1, a2, a3):
+                c = encode_channel_chunk(
+                    0x01, 0, reliable_segments=[(0, [b'\x80\x05', b'\x80\x0e', b'\x80\x0f'])]
+                )
+                send_s4(addr, keys[addr], 0, c)
+                pkts = drain_decoded(addr, keys[addr])
+                topo_items = [
+                    item
+                    for _, _, _, chs in pkts
+                    for ch in chs
+                    if ch['ch'] == 0x05
+                    for _, item in ch['reliable']
+                ]
+                self.assertTrue(topo_items)
+                last_topo = topo_items[-1]
+                self.assertEqual(last_topo[0], handler.SERVER_NODE_ID)
+                self.assertEqual(last_topo[1] & 0xC0, 0xC0)
+                nodes[addr] = last_topo[1] & 0x1F
+                last_topo_by_addr[addr] = last_topo
+
+            # Drain any topology update queued on a1 if a2 joined after a1 opened Ch 0x05
+            a1_updates = drain_decoded(a1, keys[a1])
+            a1_topo_items = [
+                item
+                for _, _, _, chs in a1_updates
+                for ch in chs
+                if ch['ch'] == 0x05
+                for _, item in ch['reliable']
+            ]
+            if a1_topo_items:
+                self.assertEqual(list(a1_topo_items[-1]), [1, 0xC0 | nodes[a1], 0x80 | nodes[a2]])
+            else:
+                self.assertEqual(list(last_topo_by_addr[a1]), [1, 0xC0 | nodes[a1], 0x80 | nodes[a2]])
+            self.assertEqual(list(last_topo_by_addr[a3]), [1, 0xC0 | nodes[a3]])  # room 202 isolated
+            self.assertEqual(drain_decoded(a3, keys[a3]), [])  # room 202 isolated
+
+            # Ch 0x0f broadcast from a2 reaches ONLY a1 with 2B src header, never a3
+            send_s4(a2, keys[a2], 1, encode_channel_chunk(0x0F, 0, reliable_segments=[(0, [b'HELLO101'])]))
+            a1_bcast = drain_decoded(a1, keys[a1])
+            a1_f_items = [
+                item
+                for _, _, _, chs in a1_bcast
+                for ch in chs
+                if ch['ch'] == 0x0F
+                for _, item in ch['reliable']
+            ]
+            expected_hdr = struct.pack('!H', 0x4000 | (nodes[a2] << 4))
+            self.assertEqual(a1_f_items, [expected_hdr + b'HELLO101'])
+            self.assertEqual(drain_decoded(a3, keys[a3]), [])
+
+            # Ch 0x0e unicast from a2 -> a3 (cross-room) must be dropped
+            cross_hdr = struct.pack('!H', 0x8000 | (nodes[a3] << 9))
+            send_s4(a2, keys[a2], 2, encode_channel_chunk(0x0E, 0, reliable_segments=[(0, [cross_hdr + b'NOPE'])]))
+            self.assertEqual(drain_decoded(a3, keys[a3]), [])
+
+            # Ch 0x0e unicast from a2 -> a1 (same room) succeeds with 2B src header
+            same_hdr = struct.pack('!H', 0x8000 | (nodes[a1] << 9))
+            send_s4(a2, keys[a2], 3, encode_channel_chunk(0x0E, 0, reliable_segments=[(1, [same_hdr + b'YES'])]))
+            a1_uni = drain_decoded(a1, keys[a1])
+            a1_e_items = [
+                item
+                for _, _, _, chs in a1_uni
+                for ch in chs
+                if ch['ch'] == 0x0E
+                for _, item in ch['reliable']
+            ]
+            self.assertEqual(a1_e_items, [expected_hdr + b'YES'])
+        finally:
+            handler.stop()
 
     def test_config_is_pes2018_ps3(self):
         self.assertEqual(GAME_CONFIG['version'], '2018')
@@ -1511,7 +1598,17 @@ class TestPES2018Server(unittest.TestCase):
         import struct
         import tempfile
         import threading
-        from network.gamerelay_server import GameRelayHandler
+        from network.gamerelay_server import (
+    GameRelayHandler,
+    decode_key_exchange_259b,
+    decode_state4_packet,
+    encode_channel_chunk,
+    encode_state4_packet,
+    encode_transport_body,
+    parse_channel_chunks,
+    parse_transport_body,
+    rc4_keystream,
+)
         from network.stun_server import STUNServer
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
@@ -1520,7 +1617,11 @@ class TestPES2018Server(unittest.TestCase):
             port = probe_sock.getsockname()[1]
             probe_sock.close()
 
-            relay_handler = GameRelayHandler(log_dir=tmpdir)
+            relay_handler = GameRelayHandler(
+                log_dir=tmpdir,
+                teamplay_room_lookup=lambda ip: 101,
+                enable_tick_thread=False,
+            )
             stun_srv = STUNServer(host='127.0.0.1', port=port, log_dir=tmpdir, non_stun_handler=relay_handler.handle_packet)
             t = threading.Thread(target=stun_srv.start, daemon=True)
             t.start()
@@ -1545,12 +1646,12 @@ class TestPES2018Server(unittest.TestCase):
                     self.assertEqual(len(stun_resp), 44)
                     self.assertEqual(struct.unpack('!H', stun_resp[:2])[0], 0x0101)
 
-                    # 2. 7B probe receives verified 259B wire-encoded KeyExchange response
+                    # 2. 7B probe receives a valid dynamic 259B KeyExchange response
                     probe7 = bytes.fromhex('c6236bc861e32c')
                     c1.sendto(probe7, addr)
                     hs7, _ = c1.recvfrom(1024)
                     self.assertEqual(len(hs7), 259)
-                    self.assertEqual(hs7, GameRelayHandler.REFERENCE_HANDSHAKE_259B)
+                    self.assertIsNotNone(decode_key_exchange_259b(hs7))
 
                     # Verify wire codec round-trip on real pcap 20B frame
                     sample20 = bytes.fromhex('a67c8e915414cebf4913d5089aebfa1327e0dbff')
@@ -1558,22 +1659,45 @@ class TestPES2018Server(unittest.TestCase):
                     reenc20 = GameRelayHandler.encode_wire_packet(dec20[0], dec20[1:-1], dec20[-1])
                     self.assertEqual(reenc20, sample20)
 
-                    # 3. 18B GameRelay probes also receive 259B handshake responses
+                    # 3. 18B GameRelay probes receive unique valid 259B handshake responses
                     probe1 = b'\x01\x02\x03\x04\x05\x06\x07' + (b'\x00' * 11)
                     probe2 = b'\xaa\xbb\xcc\xdd\xee\xff\x01' + (b'\x00' * 11)
                     c1.sendto(probe1, addr)
                     hs1, _ = c1.recvfrom(1024)
                     self.assertEqual(len(hs1), 259)
+                    skey1 = decode_key_exchange_259b(hs1)
+                    self.assertIsNotNone(skey1)
 
                     c2.sendto(probe2, addr)
                     hs2, _ = c2.recvfrom(1024)
                     self.assertEqual(len(hs2), 259)
+                    skey2 = decode_key_exchange_259b(hs2)
+                    self.assertIsNotNone(skey2)
+                    self.assertNotEqual(skey1, skey2)
 
-                    # 4. Subsequent relay frame from c1 forwards to c2
-                    payload = b'\x03\x00\x10\x20TEST_RELAY_FRAME'
-                    c1.sendto(payload, addr)
+                    # 4. Open Ch 0x05 + Ch 0x0f on c1 & c2 and verify encrypted Ch 0x0f relay over UDP
+                    open_ch = encode_channel_chunk(0x01, 0, reliable_segments=[(0, [b'\x80\x05', b'\x80\x0f'])])
+                    c1.sendto(encode_state4_packet(encode_transport_body(0, open_ch), skey1), addr)
+                    c1_open_resp, _ = c1.recvfrom(1024)
+                    c1_dec = decode_state4_packet(c1_open_resp, skey1)
+                    self.assertIsNotNone(c1_dec)
+                    c1_chunks = parse_channel_chunks(parse_transport_body(c1_dec[1])[3])
+                    c1_topo = [item for ch in c1_chunks if ch['ch'] == 0x05 for _, item in ch['reliable']][-1]
+                    c1_node_id = c1_topo[1] & 0x1F
+
+                    c2.sendto(encode_state4_packet(encode_transport_body(0, open_ch), skey2), addr)
+                    c2.recvfrom(1024)
+
+                    bcast_payload = b'TEST_RELAY_FRAME'
+                    bcast_chunk = encode_channel_chunk(0x0F, 0, reliable_segments=[(0, [bcast_payload])])
+                    c1.sendto(encode_state4_packet(encode_transport_body(1, bcast_chunk), skey1), addr)
                     fwd, _ = c2.recvfrom(1024)
-                    self.assertEqual(fwd, payload)
+                    fwd_dec = decode_state4_packet(fwd, skey2)
+                    self.assertIsNotNone(fwd_dec)
+                    fwd_chunks = parse_channel_chunks(parse_transport_body(fwd_dec[1])[3])
+                    fwd_items = [item for ch in fwd_chunks if ch['ch'] == 0x0F for _, item in ch['reliable']]
+                    expected_src_hdr = struct.pack('!H', 0x4000 | (c1_node_id << 4))
+                    self.assertEqual(fwd_items, [expected_src_hdr + bcast_payload])
                 finally:
                     c1.close()
                     c2.close()
@@ -1583,6 +1707,7 @@ class TestPES2018Server(unittest.TestCase):
                 self.assertEqual(relay_handler.handshakes, 3)
                 self.assertEqual(relay_handler.relayed_packets, 1)
             finally:
+                relay_handler.stop()
                 stun_srv.stop()
                 t.join(timeout=2.0)
 
@@ -1648,7 +1773,17 @@ class TestPES2018Server(unittest.TestCase):
         import time
         from core.ncl_rpc_handlers import PES2018NCLDispatcher
         from core.server import PES2018ServerState
-        from network.gamerelay_server import GameRelayHandler
+        from network.gamerelay_server import (
+    GameRelayHandler,
+    decode_key_exchange_259b,
+    decode_state4_packet,
+    encode_channel_chunk,
+    encode_state4_packet,
+    encode_transport_body,
+    parse_channel_chunks,
+    parse_transport_body,
+    rc4_keystream,
+)
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
             state = PES2018ServerState(
@@ -1706,45 +1841,248 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(rm['auto_start_num'], 8)
             self.assertEqual(rm['game_rating_limit'], 'SIMILAR')
 
-            # 4. GameRelayHandler keeps emitting S->C frames past t=10s and loops past t=70s
-            gr = GameRelayHandler()
-            sent = []
-            addr = ('192.168.1.35', 30536)
-            gr.handle_packet(bytes.fromhex('df4d20a678059e'), addr, lambda b, a: sent.append(b))
-            self.assertEqual(len(sent), 1)
-            self.assertEqual(len(sent[0]), 259)
+            # 4. Dynamic GameRelayHandler handles LinkUp, Open/Close, and Ping/Pong cleanly
+            room_map = {'192.168.1.35': rid, '192.168.1.6': rid}
+            gr = GameRelayHandler(teamplay_room_lookup=room_map.get, enable_tick_thread=False)
+            try:
+                sent = {}
+                send_cb = lambda b, a: sent.setdefault(a, []).append(b)
+                addr = ('192.168.1.35', 30536)
+                peer2 = ('192.168.1.6', 41000)
 
-            # Simulate elapsed = 35s (well past old 10s cutoff)
-            gr._peers[addr]['hs_time'] = time.time() - 35.0
-            sent.clear()
-            gr.handle_packet(b'\xaa' * 35, addr, lambda b, a: sent.append(b))
-            self.assertGreater(len(sent), 100)
+                gr.handle_packet(bytes.fromhex('df4d20a678059e'), addr, send_cb)
+                hs1 = sent.pop(addr)
+                self.assertEqual(len(hs1), 1)
+                self.assertEqual(len(hs1[0]), 259)
+                skey1 = decode_key_exchange_259b(hs1[0])
+                self.assertIsNotNone(skey1)
 
-            # Simulate elapsed = 75s (past 70s end -> must loop keepalive window instead of going silent)
-            gr._peers[addr]['hs_time'] = time.time() - 75.0
-            gr._peers[addr]['replay_idx'] = len(gr.REFERENCE_SESSION_S2C_TIMED)
-            sent.clear()
-            gr.handle_packet(b'\xaa' * 35, addr, lambda b, a: sent.append(b))
-            self.assertGreater(len(sent), 0)
+                gr.handle_packet(bytes.fromhex('df4d20a678059e'), peer2, send_cb)
+                hs2 = sent.pop(peer2)
+                skey2 = decode_key_exchange_259b(hs2[0])
+                self.assertIsNotNone(skey2)
+                self.assertNotEqual(skey1, skey2)
 
-            # 5. Team Play joiner must NOT receive CMD_WATCH_DECIDE_GAMEENV immediately on join
-            disp.pop_pending_pushes(p2_ip)
-            disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 30, 'room_id': rid}, client_ip=p2_ip)
-            p2_join_pushes = [m['msgid'] for m in disp.pop_pending_pushes(p2_ip)]
-            self.assertNotIn('CMD_WATCH_DECIDE_GAMEENV', p2_join_pushes)
+                # Ch 0x00 LinkUp + Ch 0x01 Open (0x05, 0x0e, 0x0f) + Ping (0x80)
+                open_body = encode_transport_body(
+                    22,
+                    encode_channel_chunk(0x00, 0, reliable_segments=[(0, [b'\x80'])])
+                    + encode_channel_chunk(0x01, 0, reliable_segments=[(0, [b'\x80\x05', b'\x80\x0e', b'\x80\x0f'])]),
+                    ping_req=True,
+                )
+                gr.handle_packet(encode_state4_packet(open_body, skey1), addr, send_cb)
+                # Control frames on peer1 must NEVER leak to peer2
+                self.assertEqual(sent.get(peer2, []), [])
 
-            # 6. Multi-player GameRelay: per-client 35B link-control frames must NOT be blindly
-            #    injected into peer2 (prevents link-key collision / "Unable to join the session"),
-            #    while non-session frames still relay cleanly.
-            peer2 = ('192.168.1.6', 41000)
-            gr.handle_packet(bytes.fromhex('df4d20a678059e'), peer2, lambda b, a: None)
-            relayed = []
-            payload_35b = b'\xbb' * 35
-            gr.handle_packet(payload_35b, addr, lambda b, a: relayed.append((a, b)))
-            self.assertFalse(any(dest == peer2 and pkt == payload_35b for dest, pkt in relayed))
-            payload_64b = b'\xcc' * 64
-            gr.handle_packet(payload_64b, addr, lambda b, a: relayed.append((a, b)))
-            self.assertTrue(any(dest == peer2 and pkt == payload_64b for dest, pkt in relayed))
+                r1 = sent.pop(addr)
+                self.assertTrue(r1)
+                p_dec = decode_state4_packet(r1[0], skey1)
+                self.assertIsNotNone(p_dec)
+                _, f2, pong, rest = parse_transport_body(p_dec[1])
+                self.assertEqual(f2 & 0x40, 0x40)
+                self.assertEqual(pong, (22, 0))
+                chs = {c['ch']: c for c in parse_channel_chunks(rest)}
+                self.assertEqual([m for _, m in chs[0x00]['reliable']], [b'\x90'])
+                self.assertEqual([m for _, m in chs[0x01]['reliable']], [b'\x90\x05', b'\x90\x0e', b'\x90\x0f'])
+                p1_node = chs[0x05]['reliable'][0][1][1] & 0x1F
+
+                # 5. Team Play joiner must NOT receive CMD_WATCH_DECIDE_GAMEENV immediately on join
+                disp.pop_pending_pushes(p2_ip)
+                disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 30, 'room_id': rid}, client_ip=p2_ip)
+                p2_join_pushes = [m['msgid'] for m in disp.pop_pending_pushes(p2_ip)]
+                self.assertNotIn('CMD_WATCH_DECIDE_GAMEENV', p2_join_pushes)
+
+                # 6. Peer2 opens Ch 0x05 + Ch 0x0f; broadcast on Ch 0x0f relays with 2B src header,
+                #    then Ch 0x01 Close advances ack cleanly from 3 -> 6.
+                gr.handle_packet(
+                    encode_state4_packet(
+                        encode_transport_body(
+                            0,
+                            encode_channel_chunk(0x01, 0, reliable_segments=[(0, [b'\x80\x05', b'\x80\x0f'])]),
+                        ),
+                        skey2,
+                    ),
+                    peer2,
+                    send_cb,
+                )
+                sent.pop(peer2, None)
+                sent.pop(addr, None)
+
+                payload_64b = b'\xcc' * 64
+                gr.handle_packet(
+                    encode_state4_packet(
+                        encode_transport_body(
+                            23,
+                            encode_channel_chunk(0x0F, 0, reliable_segments=[(0, [payload_64b])]),
+                        ),
+                        skey1,
+                    ),
+                    addr,
+                    send_cb,
+                )
+                fwd_list = sent.pop(peer2, [])
+                self.assertEqual(len(fwd_list), 1)
+                fwd_chs = parse_channel_chunks(parse_transport_body(decode_state4_packet(fwd_list[0], skey2)[1])[3])
+                self.assertEqual(
+                    [m for _, m in fwd_chs[0]['reliable']],
+                    [struct.pack('!H', 0x4000 | (p1_node << 4)) + payload_64b],
+                )
+                sent.pop(addr, None)  # drain Ch 0x0f ACK on sender
+
+                # Piggybacked close [02 40 0e, 02 40 0f, 02 40 05] -> ack advances to 6
+                close_body = encode_transport_body(
+                    24,
+                    encode_channel_chunk(0x01, 3, reliable_segments=[(3, [b'\x40\x0e', b'\x40\x0f', b'\x40\x05'])]),
+                )
+                gr.handle_packet(encode_state4_packet(close_body, skey1), addr, send_cb)
+                close_resp = sent.pop(addr)
+                self.assertTrue(close_resp)
+                close_chs = parse_channel_chunks(parse_transport_body(decode_state4_packet(close_resp[0], skey1)[1])[3])
+                ch1_close = [c for c in close_chs if c['ch'] == 0x01]
+                self.assertEqual(ch1_close[0]['ack_seq'], 6)
+                self.assertEqual(ch1_close[0]['reliable'], [])
+            finally:
+                gr.stop()
+
+    def test_26_gamerelay_dynamic_protocol_and_match_channels(self):
+        import time
+
+        # 1. Verify crypto helpers against real PCAP Session-1 KeyExchange 259B
+        skey_s1 = decode_key_exchange_259b(GameRelayHandler.REFERENCE_HANDSHAKE_259B)
+        self.assertIsNotNone(skey_s1)
+        self.assertEqual(skey_s1[:16].hex(), 'b5b7ba6371ec482586a2d34a2a612d3b')
+        self.assertEqual(rc4_keystream(skey_s1, 6)[3:6].hex(), '1fc540')
+
+        # RAW & ZLIB round-trip + invalid flag / checksum / zlib rejection
+        sample_body = encode_transport_body(7, b'\x00' * 80)
+        raw_pkt = encode_state4_packet(sample_body, skey_s1, compress=False, rand6=0x15)
+        self.assertEqual(decode_state4_packet(raw_pkt, skey_s1), (0x15, sample_body))
+        zlib_pkt = encode_state4_packet(sample_body, skey_s1, compress=True, rand6=0x15)
+        self.assertEqual(decode_state4_packet(zlib_pkt, skey_s1), (0x55, sample_body))
+        self.assertIsNone(decode_state4_packet(GameRelayHandler.REFERENCE_HANDSHAKE_259B, skey_s1))
+        bad_raw = bytearray(raw_pkt)
+        bad_raw[-1] ^= 0xFF
+        self.assertIsNone(decode_state4_packet(bytes(bad_raw), skey_s1))
+        bad_zlib = bytearray(zlib_pkt)
+        bad_zlib[-1] ^= 0xFF
+        self.assertIsNone(decode_state4_packet(bytes(bad_zlib), skey_s1))
+
+        # 2. Late room_id join + Ch 0x05 immutability + all Match/Lobby channels (0x07..0x0f) + retransmit
+        room_by_ip = {'10.0.0.1': None, '10.0.0.2': 500, '10.0.0.3': 500}
+        gr = GameRelayHandler(teamplay_room_lookup=room_by_ip.get, enable_tick_thread=False)
+        try:
+            sent = {}
+            send_cb = lambda b, a: sent.setdefault(a, []).append(b)
+            a1 = ('10.0.0.1', 30001)
+            a2 = ('10.0.0.2', 30002)
+            a3 = ('10.0.0.3', 30003)
+
+            def hs(addr):
+                gr.handle_packet(b'\x01\x02\x03\x04\x05\x06\x07', addr, send_cb)
+                return decode_key_exchange_259b(sent.pop(addr)[0])
+
+            def recv_chunks(addr, skey):
+                out = []
+                for pkt in sent.pop(addr, []):
+                    dec = decode_state4_packet(pkt, skey)
+                    self.assertIsNotNone(dec)
+                    out.extend(parse_channel_chunks(parse_transport_body(dec[1])[3]))
+                return out
+
+            def send_chunk(addr, skey, pseq, chunk_bytes):
+                gr.handle_packet(encode_state4_packet(encode_transport_body(pseq, chunk_bytes), skey), addr, send_cb)
+
+            k1, k2, k3 = hs(a1), hs(a2), hs(a3)
+
+            # Client 1 connects before room_id is known: opens Ch 0x05 -> [0x01, 0xC0 | n1]
+            send_chunk(a1, k1, 0, encode_channel_chunk(0x01, 0, reliable_segments=[(0, [b'\x80\x05'])]))
+            c1_chs = recv_chunks(a1, k1)
+            c1_topo = [m for c in c1_chs if c['ch'] == 0x05 for _, m in c['reliable']][-1]
+            n1 = c1_topo[1] & 0x1F
+            self.assertEqual(list(c1_topo), [1, 0xC0 | n1])
+
+            # Client 1 receives retransmission if Ch 0x05 is un-ACKed after RETRANSMIT_INTERVAL_SECONDS
+            gr.tick(now=time.time() + gr.RETRANSMIT_INTERVAL_SECONDS + 0.05)
+            retx_chs = recv_chunks(a1, k1)
+            self.assertTrue(any(c['ch'] == 0x05 and c['reliable'] for c in retx_chs))
+
+            # Client 1 ACKs Ch 0x05 (ack=1) -> no further retransmission
+            send_chunk(a1, k1, 1, encode_channel_chunk(0x05, 1))
+            recv_chunks(a1, k1)
+            gr.tick(now=time.time() + gr.RETRANSMIT_INTERVAL_SECONDS + 0.1)
+            self.assertEqual(recv_chunks(a1, k1), [])
+
+            # Open Ch 0x05 + all data channels on a2 and a3
+            all_open = [bytes([0x80, ch]) for ch in (0x05, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F)]
+            send_chunk(a2, k2, 0, encode_channel_chunk(0x01, 0, reliable_segments=[(0, all_open)]))
+            c2_topo = [m for c in recv_chunks(a2, k2) if c['ch'] == 0x05 for _, m in c['reliable']][-1]
+            n2 = c2_topo[1] & 0x1F
+
+            send_chunk(a3, k3, 0, encode_channel_chunk(0x01, 0, reliable_segments=[(0, all_open)]))
+            c3_topo = [m for c in recv_chunks(a3, k3) if c['ch'] == 0x05 for _, m in c['reliable']][-1]
+            n3 = c3_topo[1] & 0x1F
+            recv_chunks(a2, k2)
+
+            # Client 1 opens data channels and late-joins room 500 -> tick() syncs topology without mutating node_ids
+            a1_data_open = [bytes([0x80, ch]) for ch in (0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F)]
+            send_chunk(a1, k1, 2, encode_channel_chunk(0x01, 1, reliable_segments=[(1, a1_data_open)]))
+            recv_chunks(a1, k1)
+            room_by_ip['10.0.0.1'] = 500
+            gr.tick()
+            for addr, skey, self_n, others in (
+                (a1, k1, n1, sorted([n2, n3])),
+                (a2, k2, n2, sorted([n1, n3])),
+                (a3, k3, n3, sorted([n1, n2])),
+            ):
+                t_items = [m for c in recv_chunks(addr, skey) if c['ch'] == 0x05 for _, m in c['reliable']]
+                self.assertTrue(t_items)
+                self.assertEqual(list(t_items[-1]), [1, 0xC0 | self_n] + [0x80 | o for o in others])
+
+            # Ch 0x0e Unicast (a1 -> a2 only, NOT a3)
+            u_hdr = struct.pack('!H', 0x8000 | (n2 << 9))
+            send_chunk(a1, k1, 3, encode_channel_chunk(0x0E, 0, reliable_segments=[(0, [u_hdr + b'UNI'])]))
+            expected_from_n1 = struct.pack('!H', 0x4000 | (n1 << 4))
+            self.assertEqual([m for c in recv_chunks(a2, k2) if c['ch'] == 0x0E for _, m in c['reliable']], [expected_from_n1 + b'UNI'])
+            self.assertEqual(recv_chunks(a3, k3), [])
+            recv_chunks(a1, k1)
+
+            # Ch 0x07, 0x08, 0x0a, 0x0c, 0x0f Broadcast with 2B src header
+            for ch in (0x07, 0x08, 0x0A, 0x0C, 0x0F):
+                pay = f'BC_{ch:02x}'.encode('ascii')
+                send_chunk(a1, k1, 10 + ch, encode_channel_chunk(ch, 0, reliable_segments=[(0, [pay])]))
+                recv_chunks(a1, k1)
+                for peer_addr, peer_key in ((a2, k2), (a3, k3)):
+                    got = [m for c in recv_chunks(peer_addr, peer_key) if c['ch'] == ch for _, m in c['reliable']]
+                    self.assertEqual(got, [expected_from_n1 + pay])
+
+            # Ch 0x09 Match 60Hz commands: forward VERBATIM (NO 2B header) on reliable, unrel0, and unrel1
+            cmd_item = bytes([(n1 << 3) | 0x05]) + b'CMD60HZ'
+            send_chunk(a1, k1, 30, encode_channel_chunk(0x09, 0, reliable_segments=[(0, [cmd_item])]))
+            recv_chunks(a1, k1)
+            for peer_addr, peer_key in ((a2, k2), (a3, k3)):
+                got = [m for c in recv_chunks(peer_addr, peer_key) if c['ch'] == 0x09 for _, m in c['reliable']]
+                self.assertEqual(got, [cmd_item])
+
+            send_chunk(a1, k1, 31, encode_channel_chunk(0x09, 0, unrel0=[cmd_item]))
+            for peer_addr, peer_key in ((a2, k2), (a3, k3)):
+                got = [m for c in recv_chunks(peer_addr, peer_key) if c['ch'] == 0x09 for m in c['unrel0']]
+                self.assertEqual(got, [cmd_item])
+
+            send_chunk(a1, k1, 32, encode_channel_chunk(0x09, 0, unrel1=[cmd_item]))
+            for peer_addr, peer_key in ((a2, k2), (a3, k3)):
+                got = [m for c in recv_chunks(peer_addr, peer_key) if c['ch'] == 0x09 for m in c['unrel1']]
+                self.assertEqual(got, [cmd_item])
+
+            # Ch 0x0b & Ch 0x0d Sink-only: ACK returned to sender, ZERO packets forwarded to peers
+            for ch in (0x0B, 0x0D):
+                send_chunk(a1, k1, 40 + ch, encode_channel_chunk(ch, 0, reliable_segments=[(0, [b'\x01\x02\x03'])]))
+                ack_chs = [c for c in recv_chunks(a1, k1) if c['ch'] == ch]
+                self.assertEqual(len(ack_chs), 1)
+                self.assertEqual(ack_chs[0]['ack_seq'], 1)
+                self.assertEqual(recv_chunks(a2, k2), [])
+                self.assertEqual(recv_chunks(a3, k3), [])
+        finally:
+            gr.stop()
 
 
 if __name__ == '__main__':
