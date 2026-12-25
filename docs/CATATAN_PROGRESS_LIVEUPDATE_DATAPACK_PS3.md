@@ -1,6 +1,6 @@
 # Catatan Progress & Bukti Temuan — PES 2018 PS3 Private Server, Live Update & Custom Data Pack
 
-**Tanggal:** 25 Desember 2026  
+**Tanggal:** 25–26 Desember 2026  
 **Workspace:** `pes2018_server-master` (branch `Testing`)  
 **Target Platform:** PlayStation 3 (`BLUS31612` Disc / `NPUB31864` Digital PSN, Patch `1.05.02`, Region US `VT088-U1`)  
 **Status Unit Test Backend:** **31 / 31 PASS (`OK`)** (`back-end/tests/verify_pes2018.py`)
@@ -11,10 +11,10 @@
 
 | Komponen | Status | Keterangan Singkat |
 |---|---|---|
-| **Live Update eFootball 2025/2026 (`LIVE00000000`)** | ✅ **Jalan di PS3 (`v20261229` siap tes)** | `v20261229`, 213 klub (mengecualikan 81 Timnas & `199`/`200` fake), 6.178 delta pemain (5.160 slot-0 baru incl. 5 clone `Player4.bin` + 1.018 lama) dengan stat 1:1 eFootball. Lolos cek integritas `FUN_01685c40` ketat slot-0. |
+| **Live Update eFootball 2025/2026 (`LIVE00000000`)** | ✅ **Jalan & Terverifikasi di PS3 (`v20261229`)** | `v20261229` sudah di-pull & dijalankan di server Ubuntu (`sudo python3 core/server.py`) dan berhasil diterapkan di PS3. 213 klub (mengecualikan 81 Timnas & `199`/`200` fake), 6.178 delta pemain (5.160 slot-0 baru incl. 5 clone `Player4.bin` + 1.018 lama) dengan stat 1:1 eFootball. Lolos cek integritas `FUN_01685c40` ketat slot-0. |
 | **Pure-Python Face Converter PC → PS3** | ✅ **Diperbaiki & Siap Tes** | 4 ketidakcocokan format PS3 terhadap `dt36_ps3.cpk` resmi sudah diperbaiki. Paket tes 6 wajah (`TEST_5_FACES_PS3.cpk`, 20.95 MB) siap diuji di PS3. |
-| **Data Pack Mount (`DpFileList.bin` & `PARAM.SFO`)** | 🔄 **Sedang Verifikasi PS3** | Akar masalah teridentifikasi: game di PS3 adalah versi PSN `NPUB31864` dan `PARAM.SFO` Data Pack sebelumnya masih `CATEGORY=HG`. Sudah dibuatkan `PARAM.SFO` `CATEGORY=GD` terpisah. |
-| **Apply Live Update ke Edit Data** | ✅ **Root Cause Ditemukan & Diperbaiki (`v20261229` siap tes)** | Tes User PS3 baru (kosong) tanpa `dt80` tetap gagal `0x00e600c0`, lalu root cause ditemukan di `/EBOOT.ELF` `0x00fe72a8..0x00fe7354` + `0x00fc4ef0`: bug namespace `Player4.bin` (slot 4 `0x4000xxxx`) membuat **Oscar (`pid=41232`, São Paulo FC `1255`)** hilang dari `LIVE00000000/Player.bin` slot-0. Sudah diperbaiki di `v20261229` + mengecualikan `199 PES UNITED` & `200 WE UNITED`. |
+| **Data Pack Mount (`DpFileList.bin` & `PARAM.SFO`)** | 🔄 **Akar Masalah Dikoreksi → Siap Uji PS3** | Meski game yang dijalankan adalah PSN Digital `NPUB31864`, `/EBOOT.ELF` (`0x01e67db8..0x01e67e14`, tabel `0x022bd924`) me-remap ID ke **`BLUS31612`**, sehingga folder Data Pack yang dicari adalah **`/dev_hdd0/game/BLUS31612_DATAPACK/`** (bukan `NPUB31864_DATAPACK`). Terkonfirmasi oleh `BLUS31612LIVE00000000` (`PARAM_LIVEUPDATE.SFO`) dan `BLUS31612EDIT00000000` di PS3. |
+| **Apply Live Update ke Edit Data** | ✅ **Sukses & Terverifikasi di PS3 (`v20261229`)** | Perbaikan bug namespace `Player4.bin` slot-4 (Oscar `pid=41232`, São Paulo FC `1255`) dan pengecualian klub fake `199`/`200` di `/EBOOT.ELF` (`0x00fe72a8..0x00fe7354` + `0x00fc4ef0`) berhasil menghilangkan error `0x00e600c0` pada uji PS3. |
 | **Team Play 11v11 (`GameRelay` UDP 3479)** | ⏸️ **Dijeda Sementara** | Bug premature start & blind-forward link-control sudah diperbaiki. Sisa blocker: `XWSF143` di fase `DATASYNC` (`rtt_max=16777215`). Menunggu riset lanjutan `EBOOT.ELF`. |
 
 ---
@@ -75,14 +75,17 @@
   - `common/etc/version/version_wu.bin`: `16 B` (`"20261229"`)
   - 12 file lain (`TeamWeekly.bin`, `TeamWeeklyDiffList.bin`, `Tactics.bin`, `TacticsFormation.bin`, dll.): stub `1 B` (`0x00`)
 
-#### 3. Hasil Isolasi PS3 & Dugaan Sisa (Jika `v20261229` Masih Gagal)
+#### 3. Hasil Isolasi & Verifikasi Sukses di PS3
 - **Fakta isolasi (25 Des 2026):**
-  - `dt80` **tidak ada** di PS3 (`DpFileList.bin` di `back-end/cpk` adalah milik teman).
+  - `dt80` **tidak ada** di PS3 (`back-end/cpk/DpFileList.bin` adalah milik teman).
   - Tes `v20261228` di **User PS3 baru (kosong)** yang belum pernah menyentuh Live Update **tetap gagal** dengan `"The current live update cannot be applied to the edit data."` (`0x00e600c0`) → membuktikan bug berasal dari `LIVE00000000`, dan langsung mengarah ke penemuan bug *phantom player* Oscar (`41232`).
-- **Catatan/dugaan cadangan bila `v20261229` masih gagal di User baru:**
-  - **Sinkronisasi server & cache PS3:** pastikan server aktif (bila di Ubuntu / mesin lain) sudah memakai `LIVE00000000` `v20261229` (`423,936 B`, MD5 `8c25a956df2eef7b4a75a99817bbbc5a`) dan `manifest.json` terbaru, serta PS3 benar-benar mengunduh ulang (bukan cache versi lama).
-  - **Player ID eFootball `>= 0x1000a0` (`8,392,647..8,566,631`):** pada `v20261229` masih tersisa **279 pemain** yang masuk rentang ID *created/special player* pada `FUN_01685c40` L244; perlu verifikasi runtime di PS3 jika `v20261229` masih ditolak.
-  - **Khusus User utama (`BLUS31612EDIT00000000` lama):** bila User baru berhasil tetapi User utama gagal, penyebabnya adalah isi save lama (kapasitas `20.999` atau konflik pemain/tim dengan patch lama).
+- **Fakta verifikasi sukses (26 Des 2026):**
+  - Build `v20261229` (`LIVE00000000` `423,936 B`, MD5 `8c25a956df2eef7b4a75a99817bbbc5a`, SHA256 `e30784305f1fa563709f9358c72c11e374c4183270c98527c847a4b7562b8a40`) di-push ke GitHub, di-pull ke server Ubuntu, dan server dijalankan ulang (`sudo python3 core/server.py`).
+  - **Apply Live Update di PS3 SUKSES 100%** — error `0x00e600c0` tidak lagi muncul.
+- **Fakta observasi lanjutan setelah Live Update sukses:**
+  - Wajah pemain baru tetap *generic*, dan wajah Mbappé (`110718`) masih memakai aset lama PES 2018.
+  - Di XMB *Game Data Utility*, hanya muncul `PRO EVOLUTION SOCCER 2018 Live Update` (belum ada `Data Pack`) walau folder `NPUB31864_DATAPACK` sudah terpasang di PS3.
+  - Observasi ini langsung mengarah pada temuan koreksi mekanisme *mount* Data Pack (`NPUB31864` → `BLUS31612`) di Bagian 3.
 
 ---
 
@@ -101,38 +104,62 @@ Semua perilaku diverifikasi langsung dengan membongkar `decrypted file/EBOOT.ELF
   ```
 - **Alamat `0xfafe00..0xfafe54` (`cellGameCreateGameData`):**
   - `TITLE`: `"PRO EVOLUTION SOCCER 2018 Data Pack"`
-  - `TITLE_ID`: 9 karakter ID game utama (`BLUS31612` atau `NPUB31864`)
+  - `TITLE_ID`: 9 karakter ID game utama (setelah remap di bawah: **`BLUS31612`**)
   - `VERSION`: `"00.00"`
   - `CATEGORY`: **`"GD"`** (Game Data)
+- **Fakta Remap `TITLE_ID` di `/EBOOT.ELF` (`0x01e67db8..0x01e67e14` & tabel `0x022bd924`):**
+  - Terdapat tabel remap **9 entri × 16 byte** di `0x022bd924`. Entri pada **`0x022bd984`** berisi:
+    - `[0]` = `"NPUB31864"` (`0x022bd8f8`) — ID PSN Digital yang di-boot
+    - `[1]` = `"BLUS31612"` (`0x022bd888`) — ID target hasil remap
+    - `[2]` = `"BLUS31598"` (`0x022bd898`)
+  - Saat inisialisasi (`0x01e67db8..0x01e67e14`), game menyalin ID boot asli (`NPUB31864`) ke `r28+0x0e` (dikembalikan oleh `0x00fb1038`), lalu mencocokkan tabel `0x022bd924` dan **menimpa `r28+0x04` (dikembalikan oleh `0x00fb1014`) menjadi `"BLUS31612"`** (`0x01e67e0c`).
+  - Karena `SystemDataPackManager` (`0x00fafd10..0x00fafd48`, `"%s_DATAPACK"`) memanggil **`0x00fb1014`**, maka **bahkan saat boot PSN Digital `NPUB31864`**, `cellGameDataCheck(3, dirName, &size)` mencari **`/dev_hdd0/game/BLUS31612_DATAPACK/`**, bukan `NPUB31864_DATAPACK`.
 
-### B. Bukti Penyebab Data Pack Sebelumnya Tidak Pernah Ter-Mount di PS3
-Hasil parse `cpk/PARAM.SFO` yang sebelumnya dipasang di PS3 (`1,092 B`):
-```text
-CATEGORY            = 'HG'          <-- SALAH! Ini HDD Game, bukan 'GD' (Game Data)
-TITLE_ID            = 'NPUB31864'   <-- Membuktikan game di PS3 adalah versi Digital PSN (NPUB31864), bukan BLUS31612
-BOOTABLE            = 1
-APP_VER             = '01.08'
-```
-**Dampak:**
-1. `EBOOT.ELF` versi `NPUB31864` mencari folder **`/dev_hdd0/game/NPUB31864_DATAPACK/`**, bukan `BLUS31612_DATAPACK/`.
-2. `cellGameDataCheck` menolak folder dengan `PARAM.SFO` ber-`CATEGORY = 'HG'`, sehingga `DpFileList.bin` dan `TEST_5_FACES_PS3.cpk` sama sekali tidak pernah dibaca.
-3. **Perbaikan:** Dibuatkan `PARAM.SFO` valid (`340 B`, `CATEGORY = 'GD'`, `VERSION = '00.00'`) untuk kedua versi:
-   - `cpk/PARAM_SFO_BLUS31612_DATAPACK/PARAM.SFO`
-   - `cpk/PARAM_SFO_NPUB31864_DATAPACK/PARAM.SFO`
-   - *Catatan keamanan:* Folder game utama `/dev_hdd0/game/NPUB31864/PARAM.SFO` **wajib** tetap memakai file asli `1,092 B` (`CATEGORY = 'HG'`), sedangkan `PARAM.SFO` `340 B` (`CATEGORY = 'GD'`) ditaruh di folder terpisah `/dev_hdd0/game/NPUB31864_DATAPACK/PARAM.SFO`.
+### B. Bukti Penyebab Data Pack Sebelumnya Tidak Pernah Ter-Mount di PS3 (Koreksi)
+
+> **Koreksi atas kesimpulan sebelumnya:** Kesimpulan lama bahwa PSN Digital `NPUB31864` membutuhkan `/dev_hdd0/game/NPUB31864_DATAPACK/` **keliru dan terbantahkan** oleh `/EBOOT.ELF` `0x01e67db8..0x01e67e14` serta bukti langsung dari HDD PS3.
+
+- **Fakta struktur HDD PS3:**
+  - `/dev_hdd0/game/` hanya berisi `NPUB31864`, `BLUS31612LIVE00000000`, dan `NPUB31864_DATAPACK` (diabaikan game).
+  - `/dev_hdd0/home/<user>/savedata/` berisi `BLUS31612EDIT00000000` (`DATA` = `5,203,168 B` / `0x4f64e0`, terenkripsi PFD).
+- **Fakta hasil parse `back-end/cpk/PARAM_LIVEUPDATE.SFO` (`2,720 B`, salinan dari `BLUS31612LIVE00000000/PARAM.SFO` buatan PS3 sendiri):**
+  ```text
+  CATEGORY            = 'GD'
+  TITLE               = 'PRO EVOLUTION SOCCER 2018 Live Update' (+ TITLE_00..19)
+  TITLE_ID            = 'BLUS31612'   <-- membuktikan game yang boot NPUB31864 pun memakai ID 'BLUS31612'
+  VERSION             = '01.00'
+  (tanpa key ATTRIBUTE maupun PARENTAL_LEVEL)
+  ```
+- **Fakta hasil parse `cpk/PARAM.SFO` lama (`1,092 B`):**
+  ```text
+  CATEGORY            = 'HG'          <-- HDD Game (bukan 'GD' Game Data)
+  TITLE_ID            = 'NPUB31864'
+  BOOTABLE            = 1
+  APP_VER             = '01.08'
+  ```
+- **Dampak:**
+  1. Walau game di-boot sebagai `NPUB31864`, engine me-remap ID ke `BLUS31612` (`0x01e67e0c`) dan mencari **`/dev_hdd0/game/BLUS31612_DATAPACK/`**, sehingga `NPUB31864_DATAPACK` tidak pernah dibaca.
+  2. `cellGameDataCheck` juga menolak folder Data Pack bila `PARAM.SFO`-nya ber-`CATEGORY = 'HG'`, bukan `'GD'`.
+- **Struktur folder PS3 yang benar (Terkoreksi):**
+  - `/dev_hdd0/game/NPUB31864/PARAM.SFO` — **wajib** tetap file asli `1,092 B` (`CATEGORY = 'HG'`, `TITLE_ID = 'NPUB31864'`).
+  - `/dev_hdd0/game/BLUS31612_DATAPACK/PARAM.SFO` — pakai `back-end/cpk/PARAM_SFO_BLUS31612_DATAPACK/PARAM.SFO` (`340 B`, `CATEGORY = 'GD'`, `TITLE_ID = 'BLUS31612'`, `VERSION = '00.00'`).
+  - `/dev_hdd0/game/BLUS31612_DATAPACK/USRDIR/` — berisi `DpFileList.bin` (`3,088 B`, milik teman) + `TEST_5_FACES_PS3.cpk` (`20.95 MB`).
+- **Catatan XMB & dugaan cadangan:**
+  - *Fakta:* folder yang disalin manual lewat FTP/MultiMAN sering tidak tampil di daftar XMB *Game Data Utility* karena cache database `mms`, tetapi `cellGameDataCheck` membaca langsung ke HDD.
+  - *Dugaan cadangan:* jika `BLUS31612_DATAPACK` tetap gagal ter-mount dengan `PARAM.SFO` `340 B`, buat `PARAM.SFO` baru yang meniru struktur `PARAM_LIVEUPDATE.SFO` persis (`CATEGORY = 'GD'`, `TITLE` + `TITLE_00..19`, `TITLE_ID = 'BLUS31612'`, `VERSION = '00.00'`, tanpa `ATTRIBUTE` / `PARENTAL_LEVEL`).
 
 ### C. Parser `DpFileList.bin` (`0xf98a64..0xf98d54` & `0xf9c050..0xf9c418`)
 - `0xf98c44`: `cmplwi r5, 0xc08` → `DpFileList.bin` **wajib >= 3,080 byte** (8 byte header + 64 slot × 48 byte). File 64 byte dari generator PC langsung diabaikan PS3.
 - `0xf98cac`: `lwz r3, 0x34(r30); cmpwi r3, 0` → setiap slot aktif wajib memiliki `slot + 0x2c != 0` (`1`).
 - `0xf98ce4..0xf98ce8`: `lwz r5, 0xc(r30); cmplw r6, r5` → `slot + 0x04` (required DLC version) harus `<=` versi DLC aktif (`0` selalu lolos).
 - `0xf9c3c8..0xf9c408`: memanggil `0x10d6f90` (CriFs Mount) untuk setiap slot valid.
-- File `cpk/DpFileList.bin` (`3,088 B`, count `1`, slot 0 = `TEST_5_FACES_PS3.cpk`, flag `+0x34 = 1`) sudah 100% sesuai.
+- File `cpk/DpFileList.bin` (`3,088 B`, milik teman, count `1`, slot 0 = `TEST_5_FACES_PS3.cpk`, flag `+0x34 = 1`) sudah 100% sesuai.
 
 ---
 
 ## 4. Temuan & Bukti #3 — Loader Wajah 3D PS3 & Perbaikan Format Konverter
 
-### A. Bukti dari `EBOOT.ELF` (`0x16c43c8..0x16c4460`)
+### A. Bukti dari `EBOOT.ELF` (`0x16c43c8..0x16c4460`, `0x16dc3a4..0x16dc3c0`, `0x16c43b4`)
 ```asm
 016c43c8: bl    0xfc4ee8          ; ambil player_id
 016c43f4: addic r5, r5, 0x108     ; 0x2230108 "%d"
@@ -141,7 +168,10 @@ APP_VER             = '01.08'
 016c4444: addic r4, r4, -0x3eb4   ; ".cpk"
 016c4460: bl    0xf9a2f4          ; cek keberadaan file di CriFs VFS
 ```
-**Kesimpulan Mutlak:** PES 2018 PS3 **tidak memerlukan** flag khusus di `PlayerAppearance.bin` untuk memuat wajah real — game langsung mengecek apakah `common/character0/model/character/face/real/<ID>.cpk` ada di CPK yang ter-mount.
+- **Fakta alur pemanggil (`0x016dc3a4..0x016dc3c0` & guard `0x016c43b4`):** engine memanggil `0x016352a0(PlayerAppearance)` lebih dulu (cek wajah *edited/custom*); jika mengembalikan `0`, barulah memanggil `0x016c4390(pid, 0)` (`HasRealFace`), yang menolak `(pid & 0x40000) != 0` (`0x016c43b4`) lalu mengecek file `cpk_dat/common/character0/model/character/face/real/<pid>.cpk` melalui `0x00f9a2f4`.
+- **Kesimpulan Mutlak:** PES 2018 PS3 **tidak memerlukan** flag khusus di `PlayerAppearance.bin` untuk memuat wajah real — selama file `<ID>.cpk` ada di CPK yang ter-mount (dan `pid & 0x40000 == 0`).
+- **Fakta hasil uji `v20261229` di PS3:** Mbappé (`110718`) masih memakai wajah lama PES 2018 dan 5 pemain baru masih *generic* karena `TEST_5_FACES_PS3.cpk` sebelumnya ditaruh di `/dev_hdd0/game/NPUB31864_DATAPACK/` yang diabaikan oleh game (seharusnya `BLUS31612_DATAPACK`).
+- **Dugaan cadangan:** jika setelah dipindah ke `BLUS31612_DATAPACK` wajah Mbappé (`110718`) tampil baru namun 5 pemain baru tetap *generic*, periksa kebutuhan flag wajah real (`--real-face-ids` / `PlayerAppearance`).
 
 ### B. Perbandingan Byte-per-Byte: Official `dt36_ps3.cpk/7511.cpk` (Messi) vs Konverter Kita
 
@@ -184,17 +214,17 @@ Berisi 6 wajah nested `<ID>.cpk` yang sudah diverifikasi byte-per-byte:
 
 ## 7. Langkah Selanjutnya (Next Steps)
 
-1. **Verifikasi 6 Wajah Tes di PS3 (`NPUB31864_DATAPACK`):**
-   - Pastikan `/dev_hdd0/game/NPUB31864/PARAM.SFO` sudah kembali ke file asli (`1,092 B`, `CATEGORY=HG`).
-   - Pastikan `/dev_hdd0/game/NPUB31864_DATAPACK/` berisi `PARAM.SFO` (`340 B`, `CATEGORY=GD`) dan `USRDIR/` berisi `DpFileList.bin` (`3,088 B`) + `TEST_5_FACES_PS3.cpk` (`20.95 MB`).
-   - Tes **Mbappé** di Menu Edit (PSG) dan **Lamine Yamal** di Exhibition Match (Live Update ON).
+1. **Verifikasi 6 Wajah Tes di PS3 (`BLUS31612_DATAPACK`):**
+   - Pastikan `/dev_hdd0/game/NPUB31864/PARAM.SFO` tetap memakai file asli (`1,092 B`, `CATEGORY=HG`, `TITLE_ID=NPUB31864`).
+   - Hapus/abaikan `/dev_hdd0/game/NPUB31864_DATAPACK/`, lalu pasang **`/dev_hdd0/game/BLUS31612_DATAPACK/`** berisi `PARAM.SFO` dari `back-end/cpk/PARAM_SFO_BLUS31612_DATAPACK/PARAM.SFO` (`340 B`, `CATEGORY=GD`, `TITLE_ID=BLUS31612`) dan `USRDIR/` berisi `DpFileList.bin` (`3,088 B`, milik teman) + `TEST_5_FACES_PS3.cpk` (`20.95 MB`).
+   - Tes **Mbappé (`110718`)** di Menu Edit (PSG) dan **Lamine Yamal** di Exhibition Match (Live Update ON).
+   - *Fallback bila `PARAM.SFO` `340 B` masih tidak ter-mount:* buat `PARAM.SFO` baru untuk `BLUS31612_DATAPACK` yang meniru struktur `PARAM_LIVEUPDATE.SFO` persis (`CATEGORY='GD'`, `TITLE` + `TITLE_00..19`, `TITLE_ID='BLUS31612'`, `VERSION='00.00'`, tanpa `ATTRIBUTE`/`PARENTAL_LEVEL`).
+   - *Bila Mbappé tampil benar namun 5 pemain baru tetap generic:* uji kebutuhan flag wajah real (`--real-face-ids` / `PlayerAppearance`).
 2. **Batch-Convert 2.739 Wajah (`FACES_2026_PS3.cpk`):**
    - Setelah 6 wajah tes terbukti tampil mulus di PS3, tambahkan auto-resize `.dds` ke maksimal `512×512` (menghindari OOM di RAM PS3 256 MB) lalu konversi massal seluruh `cpk/faces_cat1_cat2/`.
 3. **Custom Graphic Data Pack (Nama Klub, Logo, Jersey):**
    - Bangun `Team.bin` + CPK logo/jersey terbuka untuk menyelaraskan nama klub dengan eFootball 2025/2026.
-4. **Verifikasi Apply Live Update `v20261229` (Fix Oscar `41232` / `Player4.bin` Slot-4):**
-   - Pastikan server aktif sudah memakai `LIVE00000000` `v20261229` (`423,936 B`, MD5 `8c25a956df2eef7b4a75a99817bbbc5a`) dan `manifest.json` terbaru.
-   - Uji *Extras → Apply Live Update* di **User PS3 baru (kosong)** terlebih dahulu, lalu di **User utama (`BLUS31612EDIT00000000`)**.
-   - Hanya jika di **User baru** `v20261229` masih gagal `0x00e600c0`, uji filter/remap terhadap `279` pemain eFootball ber-ID `>= 0x1000a0` (atau build mini 5 klub `--clubs 108,109,173,101,103`).
+4. **Apply Live Update `v20261229` (Fix Oscar `41232` / `Player4.bin` Slot-4) — ✅ SELESAI & TERVERIFIKASI DI PS3 (`v20261229`):**
+   - `LIVE00000000` `v20261229` (`423,936 B`, MD5 `8c25a956df2eef7b4a75a99817bbbc5a`, SHA256 `e30784305f1fa563709f9358c72c11e374c4183270c98527c847a4b7562b8a40`) sudah di-pull ke server Ubuntu, dijalankan (`sudo python3 core/server.py`), dan **berhasil diterapkan di PS3 tanpa error `0x00e600c0`**.
 5. **Opsional:**
    - Custom `EBOOT.BIN` (anti-IndiHome `FDDN540`) & lanjutan riset Team Play 11v11 (`XWSF143`).
