@@ -223,6 +223,24 @@ def build_p18_player_record(
     return bytes(buf)
 
 
+def load_national_team_ids(team_bin_plain: bytes) -> Set[int]:
+    """Return all National Team IDs from PES 2018 PS3 Team.bin (stride 1400 B / 0x578).
+
+    Matches FUN_0104817c in EBOOT.ELF: bit 7 of byte +0x17 is 1 for all 81 National Teams
+    (tid < 100 plus 26 high-ID teams in 1010..1184 and 1550).
+    """
+    stride = 1400
+    if len(team_bin_plain) % stride != 0:
+        raise ValueError(f"Unexpected Team.bin size {len(team_bin_plain)} (not a multiple of {stride})")
+    nt_ids: Set[int] = set()
+    for off in range(0, len(team_bin_plain), stride):
+        rec = team_bin_plain[off : off + stride]
+        tid = struct.unpack_from(">I", rec, 8)[0]
+        if (rec[0x17] >> 7) & 1:
+            nt_ids.add(tid)
+    return nt_ids
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Convert eFootball database -> PES 2018 PS3 LIVE00000000")
     parser.add_argument(
@@ -238,12 +256,12 @@ def main() -> int:
         default=os.path.join(os.path.dirname(__file__), "..", "data", "livedata"),
     )
     parser.add_argument("--clubs", default="108,109,173,101,103", help="Comma-separated club team_ids to update")
-    parser.add_argument("--all-clubs", action="store_true", help="Update ALL matching clubs (240 clubs)")
+    parser.add_argument("--all-clubs", action="store_true", help="Update ALL matching club teams (excluding National Teams)")
     parser.add_argument("--update-existing", action="store_true", help="Also update 22 stats of existing PES 2018 players in target clubs")
     parser.add_argument(
         "--dt36",
         default=os.path.join(os.path.dirname(__file__), "..", "..", "decrypted file", "dt36_ps3.cpk"),
-        help="Optional dt36_ps3.cpk to extract official 72B PlayerAppearance.bin real_face template",
+        help="Optional dt36_ps3.cpk to extract official 60B PlayerAppearance.bin real_face template",
     )
     parser.add_argument(
         "--real-face-ids",
@@ -285,7 +303,8 @@ def main() -> int:
 
     p18_existing_pids: Set[int] = set(p18_existing_recs.keys())
     p18_teams = load_team_names(p18_team_plain)
-    print(f"      PES 2018 base: {len(p18_existing_pids)} players, {len(p18_teams)} teams, {len(p18_templates)} pos templates.")
+    p18_national_tids: Set[int] = load_national_team_ids(p18_team_plain)
+    print(f"      PES 2018 base: {len(p18_existing_pids)} players, {len(p18_teams)} teams ({len(p18_national_tids)} national), {len(p18_templates)} pos templates.")
 
     # 2. Load eFootball CSVs + unpacked 400B Player.bin
     print(f"[2/5] Reading eFootball database from: {ef_dir}")
@@ -323,13 +342,19 @@ def main() -> int:
             ef_base_recs[u64] = rec
     print(f"      eFootball: {len(ef_base_recs)} base player binary recs, {len(ef_players_csv)} CSV players.")
 
-    # 3. Determine target clubs
-    common_clubs = sorted(t for t in (set(ef_teams_csv) & set(p18_teams)) if t >= 100 and t in ef_squads)
+    # 3. Determine target clubs (never overwrite National Teams identified by Team.bin bit 7 @ +0x17)
+    common_clubs = sorted(
+        t for t in (set(ef_teams_csv) & set(p18_teams))
+        if t not in p18_national_tids and t in ef_squads
+    )
     if args.all_clubs:
         target_clubs = common_clubs
     else:
         target_clubs = [int(x.strip()) for x in args.clubs.split(",") if x.strip()]
     target_set = set(target_clubs)
+    nt_overlap = sorted(target_set & p18_national_tids)
+    if nt_overlap:
+        raise ValueError(f"Target clubs contain National Team IDs (refusing to overwrite): {nt_overlap}")
     print(f"[3/5] Converting {len(target_clubs)} clubs (boost=+{args.boost}):")
 
     # 4. Build updated PlayerAssignment.bin + delta Player.bin (new players only)
@@ -345,8 +370,8 @@ def main() -> int:
         eid, pid, tid, flags = struct.unpack(">IIII", p18_pa_plain[off : off + 16])
         if eid > max_eid:
             max_eid = eid
-        # Keep national teams (<100) untouched!
-        if tid < 100:
+        # Keep ALL national teams untouched (81 teams from Team.bin bit 7 @ +0x17, incl. 1010..1184 & 1550)
+        if tid in p18_national_tids:
             kept_pa.append((eid, pid, tid, flags))
             continue
         # Drop old squad of target clubs
@@ -379,8 +404,9 @@ def main() -> int:
                     shirt += 1
             used_shirts.add(shirt)
             max_eid += 1
-            # flags byte3=shirt, byte2=order_idx, byte1=0, byte0=0
-            flags = ((shirt & 0xFF) << 24) | ((order_idx & 0xFF) << 16)
+            # EBOOT.ELF 0x01e886d4: rlwinm r4, r4, 0xe, 0x1a, 0x1f -> order_idx = (flags >> 18) & 0x3F
+            # Bits 31..24 = shirt_number, bits 23..18 = order_idx (0..31), bits 17..16 = role flags (0)
+            flags = ((shirt & 0xFF) << 24) | ((order_idx & 0x3F) << 18)
             kept_pa.append((max_eid, pid, tid, flags))
 
             if pid in p18_existing_pids:
@@ -440,6 +466,54 @@ def main() -> int:
     print("\n      Sample converted NEW players (with real eFootball stats):")
     for s in sample_new_players:
         print("        *", s)
+
+    # Post-build integrity check mirroring FUN_01685c40 in EBOOT.ELF
+    merged_pids: Set[int] = p18_existing_pids | set(new_player_recs.keys())
+    team_squads: Dict[int, List[Tuple[int, int]]] = {}
+    club_pid_owner: Dict[int, int] = {}
+    nt_pid_owner: Dict[int, int] = {}
+    for _, pid, tid, flags in kept_pa:
+        if tid not in p18_teams:
+            raise ValueError(f"FUN_01685c40 check failed: unknown team_id {tid} in PlayerAssignment.bin")
+        if pid not in merged_pids:
+            raise ValueError(f"FUN_01685c40 check failed: unknown player_id {pid} in team {tid}")
+        team_squads.setdefault(tid, []).append((pid, flags))
+        if tid in p18_national_tids:
+            if pid in nt_pid_owner:
+                raise ValueError(f"FUN_01685c40 check failed: duplicate player {pid} in national teams {nt_pid_owner[pid]} and {tid}")
+            nt_pid_owner[pid] = tid
+        else:
+            if pid in club_pid_owner:
+                raise ValueError(f"FUN_01685c40 check failed: duplicate player {pid} in clubs {club_pid_owner[pid]} and {tid}")
+            club_pid_owner[pid] = tid
+
+    for tid, members in team_squads.items():
+        sz = len(members)
+        if sz < 16:
+            raise ValueError(f"FUN_01685c40 check failed: team {tid} has {sz} players (< 16 minimum)")
+        if tid in p18_national_tids and sz > 23:
+            raise ValueError(f"National team limit check failed: team {tid} has {sz} players (> 23 limit at 0x016785a0)")
+        if tid not in p18_national_tids and sz > 32:
+            raise ValueError(f"Club squad limit check failed: team {tid} has {sz} players (> 32 max)")
+        if len({p for p, _ in members}) != sz:
+            raise ValueError(f"FUN_01685c40 check failed: duplicate player within team {tid}")
+        if tid in target_set:
+            order_vals = [(f >> 18) & 0x3F for _, f in members]
+            role_bits = [(f >> 16) & 0x3 for _, f in members]
+            if sorted(order_vals) != list(range(sz)):
+                raise ValueError(f"order_idx check failed for club {tid}: got {sorted(order_vals)}")
+            if any(rb != 0 for rb in role_bits):
+                raise ValueError(f"role flag bits (17..16) non-zero for club {tid}: {role_bits}")
+
+    high_id_count = sum(1 for p in new_player_recs if p >= 0x1000a0)
+    new_only_count = len(merged_pids) - len(p18_existing_pids)
+    print(f"\n      [FUN_01685c40 integrity check] PASS:")
+    print(f"        Teams checked        : {len(team_squads)} ({sum(1 for t in team_squads if t in p18_national_tids)} national, {sum(1 for t in team_squads if t not in p18_national_tids)} club)")
+    print(f"        Merged players total : {len(merged_pids):,} / 20,999 EDIT00000000 hard cap (0x00ee2464)")
+    print(f"        New players added    : {new_only_count:,} (delta records incl. updated existing: {len(new_player_recs):,})")
+    print(f"        Delta pid >= 0x1000a0: {high_id_count:,}")
+    if len(merged_pids) >= 21000:
+        print(f"        [WARNING] Merged players ({len(merged_pids):,}) exceeds EDIT00000000 20,999-player cap!")
 
     # Sort new Player.bin delta by player_id ascending (required for binary search!)
     sorted_new_pids = sorted(new_player_recs.keys())

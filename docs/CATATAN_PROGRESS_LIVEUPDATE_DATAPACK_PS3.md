@@ -11,10 +11,10 @@
 
 | Komponen | Status | Keterangan Singkat |
 |---|---|---|
-| **Live Update eFootball 2025/2026 (`LIVE00000000`)** | ✅ **Jalan di PS3** | `v20261227`, 240 klub, 6.830 pemain (5.744 baru + 1.086 lama) dengan stat 1:1 eFootball. Terverifikasi penuh di Exhibition Match + pergantian pemain. |
+| **Live Update eFootball 2025/2026 (`LIVE00000000`)** | ✅ **Jalan di PS3 (`v20261228` siap tes)** | `v20261228`, 215 klub, 6.223 delta pemain (5.155 baru + 1.068 lama) dengan stat 1:1 eFootball. Bug `order_idx << 18` & proteksi 81 Timnas sudah diperbaiki + lolos cek integritas `FUN_01685c40`. |
 | **Pure-Python Face Converter PC → PS3** | ✅ **Diperbaiki & Siap Tes** | 4 ketidakcocokan format PS3 terhadap `dt36_ps3.cpk` resmi sudah diperbaiki. Paket tes 6 wajah (`TEST_5_FACES_PS3.cpk`, 20.95 MB) siap diuji di PS3. |
 | **Data Pack Mount (`DpFileList.bin` & `PARAM.SFO`)** | 🔄 **Sedang Verifikasi PS3** | Akar masalah teridentifikasi: game di PS3 adalah versi PSN `NPUB31864` dan `PARAM.SFO` Data Pack sebelumnya masih `CATEGORY=HG`. Sudah dibuatkan `PARAM.SFO` `CATEGORY=GD` terpisah. |
-| **Apply Live Update ke Edit Data** | ⏸️ **Ditunda Sementara** | Muncul `"current live update cannot be applied in this edit data"` karena `TeamWeekly.bin` di `LIVE00000000` masih 1 byte kosong. Tidak menghalangi Exhibition Match (Live Update ON). |
+| **Apply Live Update ke Edit Data** | 🔄 **Bug Ditemukan & Diperbaiki (`v20261228`)** | **Bukan** karena `TeamWeekly.bin` kosong; gerbang error `0x00e600c0` berasal dari validator integritas `FUN_01685c40`. Dua bug biner di `LIVE00000000` sudah diperbaiki (`v20261228`); tersisa faktor kapasitas 21.000 pemain / isi `EDIT00000000` di PS3 yang belum dicek. |
 | **Team Play 11v11 (`GameRelay` UDP 3479)** | ⏸️ **Dijeda Sementara** | Bug premature start & blind-forward link-control sudah diperbaiki. Sisa blocker: `XWSF143` di fase `DATASYNC` (`rtt_max=16777215`). Menunggu riset lanjutan `EBOOT.ELF`. |
 
 ---
@@ -23,22 +23,54 @@
 
 ### A. Sumber Data & Pemetaan
 - **Tool:** `back-end/tools/build_efootball_live_update.py`
-- **Output:** `back-end/data/livedata/LIVE00000000` (`454,656 B`, MD5 `5ee493448d207179283b00c451627485`, versi `20261227`) + `manifest.json`.
+- **Output:** `back-end/data/livedata/LIVE00000000` (`425,984 B`, MD5 `57bfeae135aece3907dc5da7d9bdf367`, versi `20261228`) + `manifest.json`.
+  - *(Build sebelumnya `v20261227`: `454,656 B`, MD5 `5ee493448d207179283b00c451627485`, 240 klub, 6.830 delta pemain — terverifikasi jalan di Exhibition Match + pergantian pemain.)*
 - **Sumber eFootball:** `decrypted file/database efootball/2cc69818...unpacked.bin` (`17,202,000 B` = `43,005 × 400 B` Little-Endian) + 8 CSV (`players.csv`, `player_assignments.csv`, dll.).
 - **Temuan Penting:**
   1. Pada `player_assignments.csv` hasil dump eFootball, kolom `entry_id` dan `player_id` **tertukar** (`entry_id` adalah `player_id` asli, cocok `22,127 / 22,127` atau 100% dengan `players.csv`).
-  2. Terdapat **240 klub** yang cocok langsung dengan `Team.bin` PES 2018 PS3 (`tid >= 100`).
+  2. Terdapat **215 klub** yang cocok langsung dengan `Team.bin` PES 2018 PS3 (sebelumnya tertulis 240 karena 25 Timnas ber-ID `1010..1184` ikut terhitung sebagai klub).
   3. Pemetaan bitfield `Player.bin` PES 2018 PS3 (`192 B` Big-Endian) diverifikasi terhadap pemain asli (Ronaldo, Messi, Bale): sebelumnya `Speed` dan `Kicking Power` tertukar, sudah diperbaiki menjadi **`speed = bit 192`** dan **`kicking_power = bit 248`** dengan `--boost 0` (stat 1:1 eFootball).
-  4. `PlayerAppearance.bin` pada `dt36_ps3.cpk` berukuran `797,400 B` = **`13,290 × 60 byte`** (bukan 72 byte). Karena sebelumnya sempat memakai stride 72 byte di `v20261226`, pada `v20261227` dikembalikan kosong 1 byte sambil memperbaiki loop template ke 60 byte.
+  4. `PlayerAppearance.bin` pada `dt36_ps3.cpk` berukuran `797,400 B` = **`13,290 × 60 byte`** (bukan 72 byte). Pada `v20261227` dan `v20261228` dibiarkan stub kosong 1 byte sambil memperbaiki loop template ke 60 byte.
+  5. **Format `order_idx` di `PlayerAssignment.bin` (`EBOOT.ELF 0x01e886d0..0x01e886dc`):** instruksi `rlwinm r4, r4, 0xe, 0x1a, 0x1f` mengekstrak **`order_idx = (flags >> 18) & 0x3F`** (bits `23..18`, cocok dengan `dt10_ps3.dat` di mana byte ke-2 selalu kelipatan 4: `0x00, 0x04, 0x08, ..., 0x5c`). Sebelumnya script menulis `((order_idx & 0xFF) << 16)` (kurang geser 2 bit) sehingga 4 pemain berturut-turut bertumpuk ke indeks `0..7` dan mengotori bit flag `17..16` pada **3.931 entri**. Sudah diperbaiki menjadi **`((order_idx & 0x3F) << 18)`**.
+  6. **Deteksi 81 Timnas dari `Team.bin` (`stride 1400 B / 0x578`, 476 tim):** sesuai `FUN_0104817c` di `EBOOT.ELF`, **Timnas ditandai oleh `byte +0x17 bit 7 == 1`** (total **81 Timnas**: `tid < 100` ditambah **26 Timnas ber-ID `>= 100`**: `1010..1184` dan `1550` Serbia). Sebelumnya script hanya melindungi `tid < 100`, sehingga **25 Timnas (`1010..1184`) ikut tertimpa menjadi 26 pemain** (melebihi batas 23 pemain Timnas di `0x016785a0`). Sudah diperbaiki dengan helper `load_national_team_ids()` + proteksi & cek integritas `FUN_01685c40` otomatis di akhir build.
 
-### B. Penyebab `"current live update cannot be applied in this edit data"`
-- Isi `LIVE00000000` saat ini:
-  - `Player.bin`: `1,311,360 B` (terisi penuh)
-  - `PlayerAssignment.bin`: `205,072 B` (terisi penuh)
-  - `common/etc/version/version_wu.bin`: `16 B` (`"20261227"`)
-  - `TeamWeekly.bin`, `TeamWeeklyDiffList.bin`, `Tactics.bin`, `TacticsFormation.bin`: masing-masing masih `1 B` (`0x00`)
-- Untuk **Exhibition Match (Live Update ON)**, game memuat langsung `Player.bin` & `PlayerAssignment.bin` dari `LIVE00000000` sehingga berjalan normal hingga full-time.
-- Untuk **Extras → Apply Live Update ke `EDIT00000000`**, `EBOOT.ELF` (`Edit/DataManagement/EditLiveUpdatePermit`) melakukan validasi tambahan terhadap paket Live Update / `TeamWeekly.bin`.
+### B. Penyebab `"current live update cannot be applied in this edit data"` (Hasil Reverse Engineering `EBOOT.ELF`)
+
+> **Koreksi atas catatan sebelumnya:** Hipotesis lama bahwa error ini disebabkan oleh `TeamWeekly.bin` 1 byte kosong **terbantahkan** oleh disassembly `/EBOOT.ELF` di Ghidra.
+
+#### 1. Fakta Terverifikasi dari `/EBOOT.ELF` (Ghidra)
+- **`TeamWeekly.bin` kosong dilewati bersih oleh engine:**
+  - Tabel 14 file LiveData berada di `0x0262025c..0x02620290` (`TeamWeekly.bin` indeks `11` di `0x02620288`, `TeamWeeklyDiffList.bin` indeks `12` di `0x0262028c`), dimuat `LiveDataSetFlow` (`0x01846ea4..0x01847238`) ke buffer `PesDb+0x40`.
+  - Parser `TeamWeekly.bin` (`0x00fee4a0..0x00fee4c4`) dan `TeamWeeklyDiffList.bin` (`0x00fee558..0x00fee574`) langsung melompat keluar bila 0 record (`cmpwi r7, 0; beq 0x00fee558` dan `cmpwi r3, 0; beq 0x00fee9bc`).
+  - `Edit/DataManagement/EditLiveUpdatePermit` (`0x008b1f58..0x008b2024`, dialog `0x00e600c8`) bukan validator `TeamWeekly.bin`; fungsinya hanya layar izin yang menyetel flag `0x0279d004 = 1`.
+- **Alur asli *Apply Live Update ke `EDIT00000000`* (`ProcessEditLiveUpdateLogin`, `0x00ed8828..0x00ed8d70`):**
+  1. State `0` (`0x00ed8964..0x00ed8984`): memuat LiveData via `ProcessEditLiveUpdate_LiveDataSetFlow` (`0x018455ec`).
+  2. State `3` (`0x00ed8a64..0x00ed8a84`): memanggil `0x0167794c(EditMgr, flags)` dengan `flags = (*(0x0279d004) | 4) & ~2` (Club ON, Live Update ON, **National Team dipaksa OFF**), yang menjalankan `EditManagerDPThread` (`0x0167b408` → **`FUN_0167895c`**). Thread ini menyalin `EDIT00000000`, menerapkan perubahan `Player`/`Team`/`Squad`/`Tactics` dari `PesDb` (filter tim `0x016785b8`, dedup lintas-tim `0x01678614`, copy squad `0x016782d8` / `0x01659f30`, fixup `0x016943f0` → `FUN_01692b28`), lalu menimpa `EDIT00000000` di RAM.
+  3. State `6` (`0x00ed8b0c..0x00ed8b58`): memanggil validator integritas **`FUN_01685c40()`**. Jika mengembalikan `0` → memunculkan dialog error **`0x00e600c0`** (`"current live update cannot be applied in this edit data"`) dan membatalkan save. Jika `!= 0` → menulis versi Live Update ke `edit_data + 0x35b24`, menyimpan `editSaveData` (`0x0167f270`), lalu memunculkan dialog sukses `0x00e600c7` (`0x00ed8d14`).
+- **5 syarat mutlak di `FUN_01685c40` (salah satu gagal → `return 0` → `0x00e600c0`):**
+  1. **Teams (`0x1e0` B/rec):** semua Team ID di `EDIT00000000` harus ada di `PesDb` & unik.
+  2. **Coaches (`0x58` B/rec):** semua Coach ID harus ada di `PesDb` (kecuali created coach) & unik.
+  3. **Players (`0xbc` B/rec):** semua Player ID di `EDIT00000000` harus ada di `PesDb` (kecuali created player bit 10 / `pid >= 0x1000a0`) & tidak boleh duplikat.
+  4. **Team → Coach FK:** coach tiap tim harus valid & tidak ganda antar tim.
+  5. **Squads / `PlayerAssignment` (`0xa4` B/rec):** setiap skuad non-kosong wajib punya **`>= 16` (`0x10`) pemain**, semua `player_id` harus valid di tabel pemain `EDIT00000000`, serta tidak boleh muncul di `> 1` klub atau `> 1` timnas (klasifikasi via `FUN_0104817c`).
+- **Hard cap `EditData` = `21.000` pemain (`0x0167b408` loop `21000`; `0x00ee2464..0x00ee2474`):**
+  - Saat `count >= 20.999`, fungsi insert pemain `0x00ee2300` diam-diam mengembalikan `0`, sementara `FUN_0167895c` (`0x01678b60`) **tidak memeriksa return value-nya**. Jika pemain baru gagal masuk tabel tetapi tetap tertulis di skuad klub → gagal di `FUN_01685c40` Loop 5 → error `0x00e600c0`.
+
+#### 2. Bug Nyata di `LIVE00000000` `v20261227` (Sudah Diperbaiki di `v20261228`)
+1. **`order_idx` salah bit-shift (`<< 16` vs `<< 18`, `EBOOT.ELF 0x01e886d4`):** 3.931 entri terdampak di `v20261227`. Diperbaiki di `v20261228` → 0 tabrakan & bits `17..16` bersih `0`.
+2. **25 Timnas ber-ID `>= 100` (`1010..1184`) ikut ditimpa sebagai klub:** diubah menjadi 26 pemain (melanggar batas 23 pemain Timnas di `0x016785a0`) dan pemainnya tercabut dari klub asal. Diperbaiki di `v20261228` → seluruh 81 Timnas (`byte +0x17 bit 7 == 1`) utuh 100% sesuai `dt10_ps3.dat` (`<= 23` pemain).
+- **Isi `LIVE00000000` `v20261228` saat ini:**
+  - `Player.bin` (delta): `6,223` record (`1,194,816 B / 1,843,200 B max`) — `5,155` pemain baru + `1,068` pemain lama ter-update
+  - `PlayerAssignment.bin`: `12,743` entri (`203,888 B / 307,200 B max`)
+  - Total pemain gabungan (`dt10 | live`): **`18,424 / 20,999`** (sisa ruang **`2,575` slot** di `EDIT00000000`; sebelumnya `19,013`)
+  - `common/etc/version/version_wu.bin`: `16 B` (`"20261228"`)
+  - 12 file lain (`TeamWeekly.bin`, `TeamWeeklyDiffList.bin`, `Tactics.bin`, `TacticsFormation.bin`, dll.): stub `1 B` (`0x00`)
+
+#### 3. Dugaan / Faktor PS3 yang Belum Terverifikasi (karena `EDIT00000000` & Data Pack di PS3 belum dicek langsung)
+- **Kapasitas `21.000` pemain (`0x00ee2464`):** `v20261228` memakai `18,424 / 20,999` terhadap base `dt10_ps3.dat` (`13,269` pemain). Bila PS3 memiliki Data Pack resmi (DP 1.0–4.0) atau `EDIT00000000` berisi banyak pemain Option File / hasil patch, total bisa melewati `20.999` → gagal insert diam-diam → gagal `FUN_01685c40` Loop 5 (`0x00e600c0`).
+- **Selisih basis `dt10_ps3.dat` vs Data Pack / Option File di `EDIT00000000`:** bila ada pemain di `EDIT00000000` yang hilang dari `PesDb` atau bentrok dengan klub *fake/editable* (bit 21 di `0x016785b8`) sehingga skuad menyusut `< 16` setelah dedup `0x01678614`, `FUN_01685c40` juga akan mengembalikan `0`.
+- **Player ID eFootball `>= 0x1000a0` (`8,392,647..8,566,631`):** pada `v20261228` masih tersisa **279 pemain** (turun dari `747` di `v20261227`) yang masuk rentang ID *created/special player* pada `FUN_01685c40` L244; perlu verifikasi perilaku runtime di PS3 saat *Apply Live Update*.
+- **Stub `1 B` (`0x00`) pada 12 file kosong:** lolos di Exhibition Match, namun fungsi pembaca ukurannya (`0x01844df8` → `0x01ba8538`) belum dibongkar detailnya apakah mengembalikan `0` atau `1` byte saat *Apply Live Update*.
 
 ---
 
@@ -148,6 +180,9 @@ Berisi 6 wajah nested `<ID>.cpk` yang sudah diverifikasi byte-per-byte:
    - Setelah 6 wajah tes terbukti tampil mulus di PS3, tambahkan auto-resize `.dds` ke maksimal `512×512` (menghindari OOM di RAM PS3 256 MB) lalu konversi massal seluruh `cpk/faces_cat1_cat2/`.
 3. **Custom Graphic Data Pack (Nama Klub, Logo, Jersey):**
    - Bangun `Team.bin` + CPK logo/jersey terbuka untuk menyelaraskan nama klub dengan eFootball 2025/2026.
-4. **Opsional:**
-   - Isi `TeamWeekly.bin` di `LIVE00000000` agar *Extras → Apply Live Update* bisa masuk ke `EDIT00000000`.
+4. **Apply Live Update ke `EDIT00000000` (`v20261228`):**
+   - Uji `LIVE00000000` `v20261228` (sudah memperbaiki `order_idx << 18` & proteksi 81 Timnas) dengan `EDIT00000000` bersih terlebih dahulu.
+   - Jika error `0x00e600c0` masih muncul, periksa bersama teman yang mem-patch PS3 apakah terpasang Data Pack resmi / Option File besar yang mendorong total pemain melewati hard cap **`20.999`** (`0x00ee2464`) atau mengubah daftar pemain dari base `dt10_ps3.dat`.
+   - Jika perlu, evaluasi remap/filter untuk 279 pemain eFootball ber-ID `>= 0x1000a0` dan isi buffer kosong `0 B` untuk 12 file LiveData yang tidak dipakai.
+5. **Opsional:**
    - Custom `EBOOT.BIN` (anti-IndiHome `FDDN540`) & lanjutan riset Team Play 11v11 (`XWSF143`).
