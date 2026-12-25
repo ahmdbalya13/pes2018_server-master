@@ -241,6 +241,25 @@ def load_national_team_ids(team_bin_plain: bytes) -> Set[int]:
     return nt_ids
 
 
+def load_fake_team_ids(team_bin_plain: bytes) -> Set[int]:
+    """Return fake/editable club IDs from PES 2018 PS3 Team.bin (stride 1400 B / 0x578).
+
+    Bit 8 (0x0100) of u32 BE at +0x14 marks fake/editable teams (e.g. 199 PES UNITED, 200 WE UNITED)
+    that EBOOT.ELF 0x016785b8 skips during Live Update apply.
+    """
+    stride = 1400
+    if len(team_bin_plain) % stride != 0:
+        raise ValueError(f"Unexpected Team.bin size {len(team_bin_plain)} (not a multiple of {stride})")
+    fake_ids: Set[int] = set()
+    for off in range(0, len(team_bin_plain), stride):
+        rec = team_bin_plain[off : off + stride]
+        tid = struct.unpack_from(">I", rec, 8)[0]
+        w14 = struct.unpack_from(">I", rec, 0x14)[0]
+        if (w14 & 0x0100) != 0:
+            fake_ids.add(tid)
+    return fake_ids
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Convert eFootball database -> PES 2018 PS3 LIVE00000000")
     parser.add_argument(
@@ -285,26 +304,41 @@ def main() -> int:
     p18_team_plain = wesys_decompress(cpk_files["common/etc/pesdb/Team.bin"])
     p18_pa_plain = wesys_decompress(cpk_files["common/etc/pesdb/PlayerAssignment.bin"])
 
-    # Collect all existing PES 2018 player records (across Player.bin + Player1..6.bin) + position templates
-    p18_existing_recs: Dict[int, bytes] = {}
+    # Separate slot-0 (Player.bin) from other slots (Player1..6.bin).
+    # EBOOT.ELF 0x00fe72a8..0x00fe7354 + 0x00fc4ef0 namespaces runtime player_id as (slot << 28) | pid:
+    # LIVE00000000/Player.bin & PlayerAssignment.bin operate in slot 0 (0x0000xxxx), so Player4.bin
+    # (AFC CL, 0x4000xxxx) must NOT be treated as already existing in slot 0!
+    p18_slot0_recs: Dict[int, bytes] = {}
+    p18_other_slot_recs: Dict[int, bytes] = {}
     p18_templates: Dict[int, bytes] = {}
     for k in sorted(cpk_files):
         if k.startswith("common/etc/pesdb/Player") and k.endswith(".bin") and "Assign" not in k and "Delete" not in k and "Install" not in k:
+            is_slot0 = k == "common/etc/pesdb/Player.bin"
             raw = wesys_decompress(cpk_files[k])
             for off in range(0, len(raw) - 191, 192):
                 rec = raw[off : off + 192]
                 pid = struct.unpack(">I", rec[8:12])[0]
                 if pid == 0:
                     continue
-                p18_existing_recs[pid] = rec
+                if is_slot0:
+                    p18_slot0_recs[pid] = rec
+                else:
+                    p18_other_slot_recs[pid] = rec
                 pos = read_bits_be(rec, 297, 4)
                 if pos not in p18_templates and 0 <= pos <= 12:
                     p18_templates[pos] = rec
 
-    p18_existing_pids: Set[int] = set(p18_existing_recs.keys())
+    p18_existing_recs: Dict[int, bytes] = p18_slot0_recs
+    p18_existing_pids: Set[int] = set(p18_slot0_recs.keys())
+    p18_other_slot_count: int = len(p18_other_slot_recs)
     p18_teams = load_team_names(p18_team_plain)
     p18_national_tids: Set[int] = load_national_team_ids(p18_team_plain)
-    print(f"      PES 2018 base: {len(p18_existing_pids)} players, {len(p18_teams)} teams ({len(p18_national_tids)} national), {len(p18_templates)} pos templates.")
+    p18_fake_tids: Set[int] = load_fake_team_ids(p18_team_plain)
+    print(
+        f"      PES 2018 base: {len(p18_existing_pids)} slot-0 players (+{p18_other_slot_count} other-slot), "
+        f"{len(p18_teams)} teams ({len(p18_national_tids)} national, {len(p18_fake_tids)} fake), "
+        f"{len(p18_templates)} pos templates."
+    )
 
     # 2. Load eFootball CSVs + unpacked 400B Player.bin
     print(f"[2/5] Reading eFootball database from: {ef_dir}")
@@ -342,10 +376,10 @@ def main() -> int:
             ef_base_recs[u64] = rec
     print(f"      eFootball: {len(ef_base_recs)} base player binary recs, {len(ef_players_csv)} CSV players.")
 
-    # 3. Determine target clubs (never overwrite National Teams identified by Team.bin bit 7 @ +0x17)
+    # 3. Determine target clubs (never overwrite National Teams or fake/editable clubs in --all-clubs)
     common_clubs = sorted(
         t for t in (set(ef_teams_csv) & set(p18_teams))
-        if t not in p18_national_tids and t in ef_squads
+        if t not in p18_national_tids and t not in p18_fake_tids and t in ef_squads
     )
     if args.all_clubs:
         target_clubs = common_clubs
@@ -431,29 +465,49 @@ def main() -> int:
             else:
                 added_cnt += 1
                 if pid not in new_player_recs:
-                    pcsv = ef_players_csv[pid]
-                    pos_str = pcsv.get("position", "CMF")
-                    pos_code = POS_MAP.get(pos_str, 5)
-                    h_cm = int(pcsv.get("height_cm", 180) or 180)
-                    w_kg = int(pcsv.get("weight_kg", 75) or 75)
-                    name = pcsv.get("name", f"Player {pid}")
-                    shirt_nm = pcsv.get("shirt_name", name)
-                    if pid in ef_base_recs:
-                        ef_stats = decode_ef_stats(ef_base_recs[pid], boost=args.boost)
+                    if pid in p18_other_slot_recs:
+                        # Clone existing PES 2018 record from Player1..6.bin (e.g. AFC CL slot 4)
+                        # into slot 0, preserving real face/commentary/nationality/skills/names!
+                        cbuf = bytearray(p18_other_slot_recs[pid])
+                        struct.pack_into(">I", cbuf, 8, pid)
+                        if pid in ef_base_recs:
+                            pcsv = ef_players_csv[pid]
+                            pos_str = pcsv.get("position", "CMF")
+                            pos_code = POS_MAP.get(pos_str, read_bits_be(cbuf, 297, 4))
+                            h_cm = int(pcsv.get("height_cm", 180) or 180)
+                            w_kg = int(pcsv.get("weight_kg", 75) or 75)
+                            ef_stats = decode_ef_stats(ef_base_recs[pid], boost=args.boost)
+                            p18_stats = map_ef_to_p18_stats(ef_stats, is_gk=(pos_code == 0))
+                            write_bits_be(cbuf, 115, 7, max(48, min(115, h_cm - 100)))
+                            write_bits_be(cbuf, 128, 7, max(15, min(95, w_kg - 30)))
+                            write_bits_be(cbuf, 297, 4, pos_code)
+                            for sk, bit_off in P18_STAT_BITS.items():
+                                write_bits_be(cbuf, bit_off, 6, max(40, min(99, p18_stats[sk])) - 40)
+                        new_player_recs[pid] = bytes(cbuf)
                     else:
-                        ef_stats = {k: 75 for k in EF_STAT_BITS}
-                    p18_stats = map_ef_to_p18_stats(ef_stats, is_gk=(pos_code == 0))
-                    tmpl = p18_templates[pos_code]
-                    new_player_recs[pid] = build_p18_player_record(
-                        tmpl, pid, name, shirt_nm, pos_code, h_cm, w_kg, p18_stats
-                    )
-                    if len(sample_new_players) < 12:
-                        sample_new_players.append(
-                            f"{name} ({pos_str}, #{shirt}, {ef_teams_csv.get(tid, tid)}): "
-                            f"Spd={p18_stats['speed']} Drb={p18_stats['dribbling']} "
-                            f"Fin={p18_stats['finishing']} LowP={p18_stats['low_pass']} "
-                            f"Def={p18_stats['defensive_prowess']} GK={p18_stats['goalkeeping']}"
+                        pcsv = ef_players_csv[pid]
+                        pos_str = pcsv.get("position", "CMF")
+                        pos_code = POS_MAP.get(pos_str, 5)
+                        h_cm = int(pcsv.get("height_cm", 180) or 180)
+                        w_kg = int(pcsv.get("weight_kg", 75) or 75)
+                        name = pcsv.get("name", f"Player {pid}")
+                        shirt_nm = pcsv.get("shirt_name", name)
+                        if pid in ef_base_recs:
+                            ef_stats = decode_ef_stats(ef_base_recs[pid], boost=args.boost)
+                        else:
+                            ef_stats = {k: 75 for k in EF_STAT_BITS}
+                        p18_stats = map_ef_to_p18_stats(ef_stats, is_gk=(pos_code == 0))
+                        tmpl = p18_templates[pos_code]
+                        new_player_recs[pid] = build_p18_player_record(
+                            tmpl, pid, name, shirt_nm, pos_code, h_cm, w_kg, p18_stats
                         )
+                        if len(sample_new_players) < 12:
+                            sample_new_players.append(
+                                f"{name} ({pos_str}, #{shirt}, {ef_teams_csv.get(tid, tid)}): "
+                                f"Spd={p18_stats['speed']} Drb={p18_stats['dribbling']} "
+                                f"Fin={p18_stats['finishing']} LowP={p18_stats['low_pass']} "
+                                f"Def={p18_stats['defensive_prowess']} GK={p18_stats['goalkeeping']}"
+                            )
         summary_clubs.append({
             "team_id": tid,
             "name": ef_teams_csv.get(tid, str(tid)),
@@ -467,16 +521,16 @@ def main() -> int:
     for s in sample_new_players:
         print("        *", s)
 
-    # Post-build integrity check mirroring FUN_01685c40 in EBOOT.ELF
-    merged_pids: Set[int] = p18_existing_pids | set(new_player_recs.keys())
+    # Post-build integrity check mirroring FUN_01685c40 in EBOOT.ELF (slot 0 ONLY!)
+    slot0_valid_pids: Set[int] = p18_existing_pids | set(new_player_recs.keys())
     team_squads: Dict[int, List[Tuple[int, int]]] = {}
     club_pid_owner: Dict[int, int] = {}
     nt_pid_owner: Dict[int, int] = {}
     for _, pid, tid, flags in kept_pa:
         if tid not in p18_teams:
             raise ValueError(f"FUN_01685c40 check failed: unknown team_id {tid} in PlayerAssignment.bin")
-        if pid not in merged_pids:
-            raise ValueError(f"FUN_01685c40 check failed: unknown player_id {pid} in team {tid}")
+        if pid not in slot0_valid_pids:
+            raise ValueError(f"FUN_01685c40 check failed: slot-0 missing player_id {pid} in team {tid}")
         team_squads.setdefault(tid, []).append((pid, flags))
         if tid in p18_national_tids:
             if pid in nt_pid_owner:
@@ -506,14 +560,16 @@ def main() -> int:
                 raise ValueError(f"role flag bits (17..16) non-zero for club {tid}: {role_bits}")
 
     high_id_count = sum(1 for p in new_player_recs if p >= 0x1000a0)
-    new_only_count = len(merged_pids) - len(p18_existing_pids)
-    print(f"\n      [FUN_01685c40 integrity check] PASS:")
+    new_only_count = len(slot0_valid_pids) - len(p18_existing_pids)
+    total_pesdb_players = len(slot0_valid_pids) + p18_other_slot_count
+    cloned_other_slot = sorted(p for p in (set(new_player_recs) - p18_existing_pids) if p in p18_other_slot_recs)
+    print(f"\n      [FUN_01685c40 integrity check] PASS (slot-0 strict):")
     print(f"        Teams checked        : {len(team_squads)} ({sum(1 for t in team_squads if t in p18_national_tids)} national, {sum(1 for t in team_squads if t not in p18_national_tids)} club)")
-    print(f"        Merged players total : {len(merged_pids):,} / 20,999 EDIT00000000 hard cap (0x00ee2464)")
-    print(f"        New players added    : {new_only_count:,} (delta records incl. updated existing: {len(new_player_recs):,})")
+    print(f"        Slot-0 players total : {len(slot0_valid_pids):,} (+{p18_other_slot_count:,} other-slot = {total_pesdb_players:,} / 20,999 EDIT00000000 hard cap)")
+    print(f"        New slot-0 players   : {new_only_count:,} (cloned from Player1..6.bin: {len(cloned_other_slot)} {cloned_other_slot}, delta recs total: {len(new_player_recs):,})")
     print(f"        Delta pid >= 0x1000a0: {high_id_count:,}")
-    if len(merged_pids) >= 21000:
-        print(f"        [WARNING] Merged players ({len(merged_pids):,}) exceeds EDIT00000000 20,999-player cap!")
+    if total_pesdb_players >= 21000:
+        print(f"        [WARNING] Total PesDb players ({total_pesdb_players:,}) exceeds EDIT00000000 20,999-player cap!")
 
     # Sort new Player.bin delta by player_id ascending (required for binary search!)
     sorted_new_pids = sorted(new_player_recs.keys())

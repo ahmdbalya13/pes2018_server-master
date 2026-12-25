@@ -11,10 +11,10 @@
 
 | Komponen | Status | Keterangan Singkat |
 |---|---|---|
-| **Live Update eFootball 2025/2026 (`LIVE00000000`)** | ✅ **Jalan di PS3 (`v20261228` siap tes)** | `v20261228`, 215 klub, 6.223 delta pemain (5.155 baru + 1.068 lama) dengan stat 1:1 eFootball. Bug `order_idx << 18` & proteksi 81 Timnas sudah diperbaiki + lolos cek integritas `FUN_01685c40`. |
+| **Live Update eFootball 2025/2026 (`LIVE00000000`)** | ✅ **Jalan di PS3 (`v20261229` siap tes)** | `v20261229`, 213 klub (mengecualikan 81 Timnas & `199`/`200` fake), 6.178 delta pemain (5.160 slot-0 baru incl. 5 clone `Player4.bin` + 1.018 lama) dengan stat 1:1 eFootball. Lolos cek integritas `FUN_01685c40` ketat slot-0. |
 | **Pure-Python Face Converter PC → PS3** | ✅ **Diperbaiki & Siap Tes** | 4 ketidakcocokan format PS3 terhadap `dt36_ps3.cpk` resmi sudah diperbaiki. Paket tes 6 wajah (`TEST_5_FACES_PS3.cpk`, 20.95 MB) siap diuji di PS3. |
 | **Data Pack Mount (`DpFileList.bin` & `PARAM.SFO`)** | 🔄 **Sedang Verifikasi PS3** | Akar masalah teridentifikasi: game di PS3 adalah versi PSN `NPUB31864` dan `PARAM.SFO` Data Pack sebelumnya masih `CATEGORY=HG`. Sudah dibuatkan `PARAM.SFO` `CATEGORY=GD` terpisah. |
-| **Apply Live Update ke Edit Data** | 🔄 **Sedang Isolasi PS3 (`v20261228` masih `0x00e600c0`)** | **Bukan** karena `TeamWeekly.bin` / stub `1 B` kosong (`0x00fee4a0`, `0x00fee558`, `0x01ba8538`). Dua bug biner (`order_idx << 18` & 81 Timnas) sudah diperbaiki di `v20261228`, tetapi di PS3 patch teman masih muncul `"The current live update cannot be applied to the edit data."` (`0x00e600c0`). Perlu isolasi User PS3 baru (`EDIT00000000` kosong) / build mini 5 klub. |
+| **Apply Live Update ke Edit Data** | ✅ **Root Cause Ditemukan & Diperbaiki (`v20261229` siap tes)** | Tes User PS3 baru (kosong) tanpa `dt80` tetap gagal `0x00e600c0`, lalu root cause ditemukan di `/EBOOT.ELF` `0x00fe72a8..0x00fe7354` + `0x00fc4ef0`: bug namespace `Player4.bin` (slot 4 `0x4000xxxx`) membuat **Oscar (`pid=41232`, São Paulo FC `1255`)** hilang dari `LIVE00000000/Player.bin` slot-0. Sudah diperbaiki di `v20261229` + mengecualikan `199 PES UNITED` & `200 WE UNITED`. |
 | **Team Play 11v11 (`GameRelay` UDP 3479)** | ⏸️ **Dijeda Sementara** | Bug premature start & blind-forward link-control sudah diperbaiki. Sisa blocker: `XWSF143` di fase `DATASYNC` (`rtt_max=16777215`). Menunggu riset lanjutan `EBOOT.ELF`. |
 
 ---
@@ -23,16 +23,17 @@
 
 ### A. Sumber Data & Pemetaan
 - **Tool:** `back-end/tools/build_efootball_live_update.py`
-- **Output:** `back-end/data/livedata/LIVE00000000` (`425,984 B`, MD5 `57bfeae135aece3907dc5da7d9bdf367`, versi `20261228`) + `manifest.json`.
-  - *(Build sebelumnya `v20261227`: `454,656 B`, MD5 `5ee493448d207179283b00c451627485`, 240 klub, 6.830 delta pemain — terverifikasi jalan di Exhibition Match + pergantian pemain.)*
+- **Output:** `back-end/data/livedata/LIVE00000000` (`423,936 B`, MD5 `8c25a956df2eef7b4a75a99817bbbc5a`, versi `20261229`) + `manifest.json`.
+  - *(Build sebelumnya: `v20261228` `425,984 B`, MD5 `57bfeae135aece3907dc5da7d9bdf367`, 215 klub, 6.223 delta pemain; `v20261227` `454,656 B`, MD5 `5ee493448d207179283b00c451627485`, 240 klub, 6.830 delta pemain.)*
 - **Sumber eFootball:** `decrypted file/database efootball/2cc69818...unpacked.bin` (`17,202,000 B` = `43,005 × 400 B` Little-Endian) + 8 CSV (`players.csv`, `player_assignments.csv`, dll.).
 - **Temuan Penting:**
   1. Pada `player_assignments.csv` hasil dump eFootball, kolom `entry_id` dan `player_id` **tertukar** (`entry_id` adalah `player_id` asli, cocok `22,127 / 22,127` atau 100% dengan `players.csv`).
-  2. Terdapat **215 klub** yang cocok langsung dengan `Team.bin` PES 2018 PS3 (sebelumnya tertulis 240 karena 25 Timnas ber-ID `1010..1184` ikut terhitung sebagai klub).
+  2. Terdapat **213 klub** yang cocok langsung dengan `Team.bin` PES 2018 PS3 (sebelumnya 240 karena 25 Timnas `1010..1184` ikut terhitung, lalu 215 sebelum mengecualikan 2 klub *fake/editable* `199 PES UNITED` & `200 WE UNITED`).
   3. Pemetaan bitfield `Player.bin` PES 2018 PS3 (`192 B` Big-Endian) diverifikasi terhadap pemain asli (Ronaldo, Messi, Bale): sebelumnya `Speed` dan `Kicking Power` tertukar, sudah diperbaiki menjadi **`speed = bit 192`** dan **`kicking_power = bit 248`** dengan `--boost 0` (stat 1:1 eFootball).
-  4. `PlayerAppearance.bin` pada `dt36_ps3.cpk` berukuran `797,400 B` = **`13,290 × 60 byte`** (bukan 72 byte). Pada `v20261227` dan `v20261228` dibiarkan stub kosong 1 byte sambil memperbaiki loop template ke 60 byte.
+  4. `PlayerAppearance.bin` pada `dt36_ps3.cpk` berukuran `797,400 B` = **`13,290 × 60 byte`** (bukan 72 byte). Pada `v20261227`–`v20261229` dibiarkan stub kosong 1 byte sambil memperbaiki loop template ke 60 byte.
   5. **Format `order_idx` di `PlayerAssignment.bin` (`EBOOT.ELF 0x01e886d0..0x01e886dc`):** instruksi `rlwinm r4, r4, 0xe, 0x1a, 0x1f` mengekstrak **`order_idx = (flags >> 18) & 0x3F`** (bits `23..18`, cocok dengan `dt10_ps3.dat` di mana byte ke-2 selalu kelipatan 4: `0x00, 0x04, 0x08, ..., 0x5c`). Sebelumnya script menulis `((order_idx & 0xFF) << 16)` (kurang geser 2 bit) sehingga 4 pemain berturut-turut bertumpuk ke indeks `0..7` dan mengotori bit flag `17..16` pada **3.931 entri**. Sudah diperbaiki menjadi **`((order_idx & 0x3F) << 18)`**.
-  6. **Deteksi 81 Timnas dari `Team.bin` (`stride 1400 B / 0x578`, 476 tim):** sesuai `FUN_0104817c` di `EBOOT.ELF`, **Timnas ditandai oleh `byte +0x17 bit 7 == 1`** (total **81 Timnas**: `tid < 100` ditambah **26 Timnas ber-ID `>= 100`**: `1010..1184` dan `1550` Serbia). Sebelumnya script hanya melindungi `tid < 100`, sehingga **25 Timnas (`1010..1184`) ikut tertimpa menjadi 26 pemain** (melebihi batas 23 pemain Timnas di `0x016785a0`). Sudah diperbaiki dengan helper `load_national_team_ids()` + proteksi & cek integritas `FUN_01685c40` otomatis di akhir build.
+  6. **Deteksi 81 Timnas dari `Team.bin` (`stride 1400 B / 0x578`, 476 tim):** sesuai `FUN_0104817c` di `EBOOT.ELF`, **Timnas ditandai oleh `byte +0x17 bit 7 == 1`** (total **81 Timnas**: `tid < 100` ditambah **26 Timnas ber-ID `>= 100`**: `1010..1184` dan `1550` Serbia). Sudah diperbaiki dengan helper `load_national_team_ids()` + proteksi & cek integritas `FUN_01685c40` otomatis di akhir build.
+  7. **Namespace slot `Player*.bin` (`EBOOT.ELF 0x00fe72a8..0x00fe7354` + `0x00fc4ef0`) — Root Cause `0x00e600c0` pada User Baru:** setiap file `Player*.bin` memberi namespace runtime `player_id = (slot << 28) | (raw_pid & 0x0fffffff)`. `Player.bin` & `LIVE00000000/Player.bin` ada di **slot 0 (`0x0000xxxx`)**, sedangkan `Player4.bin` (AFC CL, 936 pemain) ada di **slot 4 (`0x4000xxxx`)** dan **tidak di-dedup** terhadap `LIVE00000000` (`0x00fe72bc: cmpwi r29, 0; bne 0x00fe7330`). Sebelumnya script menggabungkan `Player4.bin` ke `p18_existing_pids`, sehingga **Oscar (`pid = 41232`)** yang hanya ada di `Player4.bin` (`0x4000a110`) dan tidak ada di `ef_base_recs` **tidak ditulis ke `LIVE00000000/Player.bin`**, tetapi tetap dimasukkan sebagai **`0x0000a110`** di skuad **São Paulo FC (`tid = 1255`)**! Sudah diperbaiki di `v20261229`: `slot 0` dipisah ketat dari `Player1..6.bin`; **5 pemain** khusus `Player4.bin` (`[41232, 46373, 115558, 115659, 115662]`) di-clone ke `slot 0` sambil mempertahankan wajah/komentari/skills asli PES 2018; dan klub *fake/editable* (`w14 & 0x0100`, seperti `199 PES UNITED` & `200 WE UNITED`) dikecualikan lewat `load_fake_team_ids()`.
 
 ### B. Penyebab `"current live update cannot be applied in this edit data"` (Hasil Reverse Engineering `EBOOT.ELF`)
 
@@ -57,22 +58,31 @@
 - **Hard cap `EditData` = `21.000` pemain (`0x0167b408` loop `21000`; `0x00ee2464..0x00ee2474`):**
   - Saat `count >= 20.999`, fungsi insert pemain `0x00ee2300` diam-diam mengembalikan `0`, sementara `FUN_0167895c` (`0x01678b60`) **tidak memeriksa return value-nya**. Jika pemain baru gagal masuk tabel tetapi tetap tertulis di skuad klub → gagal di `FUN_01685c40` Loop 5 → error `0x00e600c0`.
 
-#### 2. Bug Nyata di `LIVE00000000` `v20261227` (Sudah Diperbaiki di `v20261228`)
-1. **`order_idx` salah bit-shift (`<< 16` vs `<< 18`, `EBOOT.ELF 0x01e886d4`):** 3.931 entri terdampak di `v20261227`. Diperbaiki di `v20261228` → 0 tabrakan & bits `17..16` bersih `0`.
-2. **25 Timnas ber-ID `>= 100` (`1010..1184`) ikut ditimpa sebagai klub:** diubah menjadi 26 pemain (melanggar batas 23 pemain Timnas di `0x016785a0`) dan pemainnya tercabut dari klub asal. Diperbaiki di `v20261228` → seluruh 81 Timnas (`byte +0x17 bit 7 == 1`) utuh 100% sesuai `dt10_ps3.dat` (`<= 23` pemain).
-- **Isi `LIVE00000000` `v20261228` saat ini:**
-  - `Player.bin` (delta): `6,223` record (`1,194,816 B / 1,843,200 B max`) — `5,155` pemain baru + `1,068` pemain lama ter-update
+- **Namespace slot `Player*.bin` (`0x00fe72a8..0x00fe7354` + `0x00fc4ef0`):**
+  - Runtime `player_id` diberi prefix slot di 4 bit teratas: `(slot << 28) | (raw_pid & 0x0fffffff)`.
+  - `Player4.bin` (`slot = 4`, AFC CL) memiliki ID `0x4000xxxx` dan **tidak di-dedup** terhadap `LIVE00000000/Player.bin` (`slot = 0`, `0x00fe72bc: cmpwi r29, 0; bne 0x00fe7330`).
+  - Akibatnya, satu *phantom player* (`0x0000a110` / Oscar `41232` di São Paulo FC `1255`) sudah cukup membuat `FUN_01685c40` Loop 5 (`count < 3`) langsung gagal dan memunculkan `0x00e600c0`, **bahkan pada User PS3 baru (kosong) tanpa `dt80`**.
+
+#### 2. Bug Nyata di `LIVE00000000` yang Sudah Diperbaiki (`v20261228` → `v20261229`)
+1. **`order_idx` salah bit-shift (`<< 16` vs `<< 18`, `EBOOT.ELF 0x01e886d4`):** 3.931 entri terdampak di `v20261227`. Diperbaiki di `v20261228+` → 0 tabrakan & bits `17..16` bersih `0`.
+2. **25 Timnas ber-ID `>= 100` (`1010..1184`) ikut ditimpa sebagai klub:** diubah menjadi 26 pemain (melanggar batas 23 pemain Timnas di `0x016785a0`) dan pemainnya tercabut dari klub asal. Diperbaiki di `v20261228+` → seluruh 81 Timnas (`byte +0x17 bit 7 == 1`) utuh 100% sesuai `dt10_ps3.dat` (`<= 23` pemain).
+3. **Bug namespace `Player4.bin` slot-4 (Oscar `pid = 41232`, São Paulo FC `1255`) — diperbaiki di `v20261229`:** `p18_existing_pids` kini hanya berisi `slot 0` (`Player.bin`, `12,354` pemain). 5 pemain khusus `Player4.bin` (`[41232, 46373, 115558, 115659, 115662]`) di-clone ke `slot 0` pada `LIVE00000000/Player.bin`, dan validator build kini ketat **slot-0 ONLY**.
+4. **Klub *fake/editable* `199 PES UNITED` & `200 WE UNITED` (`w14 & 0x0100`) — diperbaiki di `v20261229`:** dikecualikan dari `--all-clubs` via `load_fake_team_ids()` agar tidak bentrok dengan filter `0x016785b8`.
+- **Isi `LIVE00000000` `v20261229` saat ini:**
+  - `Player.bin` (delta, slot 0): `6,178` record (`1,186,176 B / 1,843,200 B max`) — `5,160` pemain slot-0 baru (termasuk 5 clone `Player4.bin`) + `1,018` pemain lama ter-update
   - `PlayerAssignment.bin`: `12,743` entri (`203,888 B / 307,200 B max`)
-  - Total pemain gabungan (`dt10 | live`): **`18,424 / 20,999`** (sisa ruang **`2,575` slot** di `EDIT00000000`; sebelumnya `19,013`)
-  - `common/etc/version/version_wu.bin`: `16 B` (`"20261228"`)
+  - Total pemain `PesDb` gabungan: **`17,514` slot-0 + `936` slot-4 = `18,450 / 20,999`** (sisa ruang **`2,549` slot** di `EDIT00000000`)
+  - `common/etc/version/version_wu.bin`: `16 B` (`"20261229"`)
   - 12 file lain (`TeamWeekly.bin`, `TeamWeeklyDiffList.bin`, `Tactics.bin`, `TacticsFormation.bin`, dll.): stub `1 B` (`0x00`)
 
-#### 3. Hasil Uji `v20261228` & Dugaan / Faktor PS3 yang Belum Terverifikasi
-- **Hasil uji PS3 (25 Des 2026):** setelah `LIVE00000000` dibangun ulang ke `v20261228` (lolos seluruh assert `FUN_01685c40` offline terhadap `dt10_ps3.dat`), *Extras → Apply Live Update* di PS3 **masih menampilkan** `"The current live update cannot be applied to the edit data."` (`0x00e600c0`).
-- **Sinkronisasi server & cache PS3 (belum dipastikan):** bila server yang dipakai PS3 berjalan di Ubuntu / mesin lain, pastikan `LIVE00000000` (`425,984 B`, MD5 `57bfeae135aece3907dc5da7d9bdf367`) dan `manifest.json` (`v20261228`) sudah tersalin ke sana dan PS3 benar-benar mengunduh versi baru (bukan cache `v20261227`).
-- **Kapasitas `21.000` pemain (`0x00ee2464`):** `v20261228` memakai `18,424 / 20,999` terhadap base `dt10_ps3.dat` (`13,269` pemain, sisa `2,575` slot). Bila PS3 hasil patch teman sudah terpasang **Data Pack 4.00 + Patch `dt80_*` + Option File `EDIT00000000`**, total mudah melewati `20.999` → `0x00ee2300` gagal insert diam-diam → gagal `FUN_01685c40` Loop 5 (`0x00e600c0`).
-- **Selisih basis `dt10_ps3.dat` vs Data Pack / Patch `dt80_*` / `EDIT00000000`:** `LIVE00000000/PlayerAssignment.bin` adalah pengganti penuh berbasis `dt10_ps3.dat`. Bila patch teman menghapus/mengganti pemain `dt10` di `dt80_*`, atau `EDIT00000000` mengisi tim *fake/editable* (bit 21 di `0x016785b8`) dengan pemain yang bentrok dengan 215 klub `LIVE00000000` sehingga skuad menyusut `< 16` setelah dedup `0x01678614`, `FUN_01685c40` langsung mengembalikan `0`.
-- **Player ID eFootball `>= 0x1000a0` (`8,392,647..8,566,631`):** pada `v20261228` masih tersisa **279 pemain** (turun dari `747` di `v20261227`) yang masuk rentang ID *created/special player* pada `FUN_01685c40` L244; perlu verifikasi perilaku runtime di PS3 saat *Apply Live Update*.
+#### 3. Hasil Isolasi PS3 & Dugaan Sisa (Jika `v20261229` Masih Gagal)
+- **Fakta isolasi (25 Des 2026):**
+  - `dt80` **tidak ada** di PS3 (`DpFileList.bin` di `back-end/cpk` adalah milik teman).
+  - Tes `v20261228` di **User PS3 baru (kosong)** yang belum pernah menyentuh Live Update **tetap gagal** dengan `"The current live update cannot be applied to the edit data."` (`0x00e600c0`) → membuktikan bug berasal dari `LIVE00000000`, dan langsung mengarah ke penemuan bug *phantom player* Oscar (`41232`).
+- **Catatan/dugaan cadangan bila `v20261229` masih gagal di User baru:**
+  - **Sinkronisasi server & cache PS3:** pastikan server aktif (bila di Ubuntu / mesin lain) sudah memakai `LIVE00000000` `v20261229` (`423,936 B`, MD5 `8c25a956df2eef7b4a75a99817bbbc5a`) dan `manifest.json` terbaru, serta PS3 benar-benar mengunduh ulang (bukan cache versi lama).
+  - **Player ID eFootball `>= 0x1000a0` (`8,392,647..8,566,631`):** pada `v20261229` masih tersisa **279 pemain** yang masuk rentang ID *created/special player* pada `FUN_01685c40` L244; perlu verifikasi runtime di PS3 jika `v20261229` masih ditolak.
+  - **Khusus User utama (`BLUS31612EDIT00000000` lama):** bila User baru berhasil tetapi User utama gagal, penyebabnya adalah isi save lama (kapasitas `20.999` atau konflik pemain/tim dengan patch lama).
 
 ---
 
@@ -182,10 +192,9 @@ Berisi 6 wajah nested `<ID>.cpk` yang sudah diverifikasi byte-per-byte:
    - Setelah 6 wajah tes terbukti tampil mulus di PS3, tambahkan auto-resize `.dds` ke maksimal `512×512` (menghindari OOM di RAM PS3 256 MB) lalu konversi massal seluruh `cpk/faces_cat1_cat2/`.
 3. **Custom Graphic Data Pack (Nama Klub, Logo, Jersey):**
    - Bangun `Team.bin` + CPK logo/jersey terbuka untuk menyelaraskan nama klub dengan eFootball 2025/2026.
-4. **Isolasi Apply Live Update ke `EDIT00000000` (`v20261228`):**
-   - Pastikan server yang terhubung ke PS3 sudah memakai `LIVE00000000` `v20261228` (`425,984 B`, MD5 `57bfeae135aece3907dc5da7d9bdf367`) dan `manifest.json` terbaru (tidak ter-cache `v20261227`).
-   - Buat **User PS3 baru (kosong)** di XMB agar game memakai `EDIT00000000` bersih tanpa menyentuh save patch milik User utama, lalu uji *Extras → Apply Live Update*:
-     - **Berhasil:** 100% disebabkan isi `EDIT00000000` patch lama di User utama (kapasitas `20.999` atau konflik pemain/tim dengan patch).
-     - **Masih gagal:** bentrok ada di Data Pack / CPK patch (`/dev_hdd0/game/<TITLE_ID>_DATAPACK/USRDIR/`) atau di `LIVE00000000` kita — lanjutkan uji isolasi dengan build mini **5 klub** (`--clubs 108,109,173,101,103`, ~110 pemain baru) untuk membedakan batas `21.000` pemain vs `279` ID `>= 0x1000a0`.
+4. **Verifikasi Apply Live Update `v20261229` (Fix Oscar `41232` / `Player4.bin` Slot-4):**
+   - Pastikan server aktif sudah memakai `LIVE00000000` `v20261229` (`423,936 B`, MD5 `8c25a956df2eef7b4a75a99817bbbc5a`) dan `manifest.json` terbaru.
+   - Uji *Extras → Apply Live Update* di **User PS3 baru (kosong)** terlebih dahulu, lalu di **User utama (`BLUS31612EDIT00000000`)**.
+   - Hanya jika di **User baru** `v20261229` masih gagal `0x00e600c0`, uji filter/remap terhadap `279` pemain eFootball ber-ID `>= 0x1000a0` (atau build mini 5 klub `--clubs 108,109,173,101,103`).
 5. **Opsional:**
    - Custom `EBOOT.BIN` (anti-IndiHome `FDDN540`) & lanjutan riset Team Play 11v11 (`XWSF143`).
