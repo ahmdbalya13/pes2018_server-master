@@ -485,21 +485,22 @@ def main() -> int:
                     break
         if app_raw is None:
             raise ValueError(f"PlayerAppearance.bin not found in {dt36_path}")
-        # Clone Messi (7511) official 72-byte real_face=ON record as template
-        tmpl_72 = None
-        for off in range(0, len(app_raw) - 71, 72):
+        # Clone Messi (7511) official 60-byte PlayerAppearance.bin record as template
+        # (dt36_ps3.cpk verified: 797,400 B / 60 B = 13,290 records)
+        tmpl_60 = None
+        for off in range(0, len(app_raw) - 59, 60):
             if struct.unpack(">I", app_raw[off : off + 4])[0] == 7511:
-                tmpl_72 = app_raw[off : off + 72]
+                tmpl_60 = app_raw[off : off + 60]
                 break
-        if tmpl_72 is None:
-            tmpl_72 = app_raw[:72]
+        if tmpl_60 is None:
+            tmpl_60 = app_raw[:60]
         app_out = bytearray()
         for rf_pid in real_face_ids:
-            rec72 = bytearray(tmpl_72)
-            struct.pack_into(">I", rec72, 0, rf_pid)
-            app_out.extend(rec72)
+            rec60 = bytearray(tmpl_60)
+            struct.pack_into(">I", rec60, 0, rf_pid)
+            app_out.extend(rec60)
         appearance_wesys = wesys_compress(bytes(app_out))
-        print(f"      PlayerAppearance.bin : {len(real_face_ids)} real_face entries ({len(app_out):,} B)")
+        print(f"      PlayerAppearance.bin : {len(real_face_ids)} entries ({len(app_out):,} B @ 60B/rec)")
 
     version_wu_bytes = args.version.encode("ascii") + b"\x00"
     if len(version_wu_bytes) < 16:
