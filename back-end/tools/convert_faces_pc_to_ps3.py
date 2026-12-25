@@ -20,7 +20,9 @@ Usage:
   python tools/convert_faces_pc_to_ps3.py --all --out ../cpk/FACES_2026_PS3.cpk
 """
 import argparse
+import base64
 import os
+import re
 import struct
 import sys
 import time
@@ -28,7 +30,46 @@ import zlib
 from typing import Dict, List, Set, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from build_live_update import build_cpk, wesys_compress
+from build_live_update import build_cpk
+
+
+def wesys_compress_ps3_asset(data: bytes) -> bytes:
+    """Compress with official PES 2018 PS3 asset WESYS header (\\x02\\x10\\x01WESYS, matches dt36_ps3.cpk)."""
+    comp = zlib.compress(data, 6)
+    return b"\x02\x10\x01WESYS" + struct.pack(">II", len(comp), len(data)) + comp
+
+
+def convert_face_xml_pc_to_ps3(raw: bytes) -> bytes:
+    """
+    Convert the Base64-encoded binary `FACE` block inside <dif>...</dif> of face.xml
+    from Little-Endian PC to Big-Endian PS3 (verified 1:1 against dt36_ps3.cpk/7511/face.xml).
+    """
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
+
+    def _swap_dif(m: re.Match) -> str:
+        b64_str = m.group(1)
+        clean = re.sub(r"\s+", "", b64_str)
+        try:
+            blob = bytearray(base64.b64decode(clean))
+        except Exception:
+            return m.group(0)
+        if len(blob) >= 8 and blob[:4] == b"FACE":
+            # Check version word at offset 4: LE has 05 00 00 00, BE has 00 00 00 05
+            ver_le = struct.unpack("<I", blob[4:8])[0]
+            ver_be = struct.unpack(">I", blob[4:8])[0]
+            if 0 < ver_le < 0x1000 and ver_be >= 0x1000:
+                swap32_range(blob, 4, len(blob))
+                b64_new = base64.b64encode(bytes(blob)).decode("ascii")
+                # Wrap at 76 chars like official Konami XML
+                wrapped = "\n".join(b64_new[i : i + 76] for i in range(0, len(b64_new), 76))
+                return f"<dif>\n{wrapped}\n</dif>"
+        return m.group(0)
+
+    out = re.sub(r"<dif>(.*?)</dif>", _swap_dif, text, flags=re.S)
+    return out.encode("utf-8")
 
 
 def unzlib_any_wesys(raw: bytes) -> bytes:
@@ -118,7 +159,8 @@ def convert_model_pc_to_ps3(raw: bytes) -> bytes:
     struct.pack_into(">I", buf, 0x08, 0x10)
     struct.pack_into(">I", buf, 0x0C, 0x13)  # version 0x13 BE
     buf[0x10:0x14] = b"\x30\x00\x00\x00"     # PS3 platform flag (verified from dt36_ps3.cpk)
-    struct.pack_into(">I", buf, 0x14, struct.unpack("<I", raw[0x14:0x18])[0])
+    unk14 = struct.unpack("<I", raw[0x14:0x18])[0]
+    struct.pack_into(">I", buf, 0x14, 2 if unk14 == 0 else unk14)  # official PS3 dt36 uses 0x00000002
     swap32_range(buf, 0x18, 36 + 4 * n_sec)
 
     # 2. String-table sections: Sec[2] (object names), Sec[5] (bones), Sec[6] (materials)
@@ -192,12 +234,15 @@ def convert_face_folder_to_inner_cpk(face_dir: str, pid: int) -> Tuple[str, byte
         if low.endswith(".model"):
             ps3_model = convert_model_pc_to_ps3(plain)
             out_name = fn.replace("_win32.model", "_ps3.model").replace("_WIN32.model", "_ps3.model")
-            inner_entries.append((f"{rel_prefix}/{out_name}", wesys_compress(ps3_model)))
-        elif low.endswith((".dds", ".mtl", ".xml")):
-            inner_entries.append((f"{rel_prefix}/{fn}", wesys_compress(plain)))
+            inner_entries.append((f"{rel_prefix}/{out_name}", wesys_compress_ps3_asset(ps3_model)))
+        elif low.endswith(".xml"):
+            ps3_xml = convert_face_xml_pc_to_ps3(plain)
+            inner_entries.append((f"{rel_prefix}/{fn}", wesys_compress_ps3_asset(ps3_xml)))
+        elif low.endswith((".dds", ".mtl")):
+            inner_entries.append((f"{rel_prefix}/{fn}", wesys_compress_ps3_asset(plain)))
         else:
             inner_entries.append((f"{rel_prefix}/{fn}", raw))
-    inner_cpk = build_cpk(inner_entries, align=2048)
+    inner_cpk = build_cpk(inner_entries, align=2048, toc_first=True, sorted_toc=True)
     return (f"common/character0/model/character/face/real/{pid}.cpk", inner_cpk)
 
 
@@ -246,8 +291,8 @@ def main() -> int:
     if errors:
         print(f"      Warnings ({len(errors)}): {errors[:10]}")
 
-    print(f"[2/2] Packing CriWare CPK v7 -> {out_cpk}...")
-    cpk_bytes = build_cpk(all_entries)
+    print(f"[2/2] Packing CriWare CPK v7 (TocOffset=2048, Sorted=1) -> {out_cpk}...")
+    cpk_bytes = build_cpk(all_entries, align=2048, toc_first=True, sorted_toc=True)
     os.makedirs(os.path.dirname(out_cpk), exist_ok=True)
     with open(out_cpk, "wb") as f:
         f.write(cpk_bytes)

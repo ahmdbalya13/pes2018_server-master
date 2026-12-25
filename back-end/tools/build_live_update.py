@@ -200,17 +200,145 @@ def read_cpk_files(cpk_path: str) -> Dict[str, bytes]:
         return files
 
 
-def build_cpk(files: List[Tuple[str, bytes]], align: int = 2048) -> bytes:
+def build_cpk(
+    files: List[Tuple[str, bytes]],
+    align: int = 2048,
+    toc_first: bool = False,
+    sorted_toc: bool = False,
+) -> bytes:
     """
-    Pack (relative_path, raw_bytes) pairs into a standard CriWare CPK v7 archive
-    matching dt10_ps3.dat layout (CPK header @ 0x0, Content @ 0x800, TOC after content).
+    Pack (relative_path, raw_bytes) pairs into a standard CriWare CPK v7 archive.
+    - Default (toc_first=False, sorted_toc=False): Content @ 0x800, TOC after content (LIVE00000000).
+    - Official PS3 DataPack mode (toc_first=True, sorted_toc=True): TOC @ 0x800, Content after TOC,
+      Sorted=1, Revision=2 (matches dt36_ps3.cpk & nested <ID>.cpk exactly).
     """
     def pad_to(n: int, a: int) -> int:
         return ((n + a - 1) // a) * a
 
-    # Sort entries case-insensitively by full path AND set Sorted=0 so CriWare
-    # never misses a file due to case-sensitive vs case-insensitive binary search.
-    sorted_files = sorted(files, key=lambda x: x[0].lower())
+    if sorted_toc:
+        def _split_key(item):
+            p = item[0].replace('\\', '/').lstrip('/')
+            return p.rsplit('/', 1) if '/' in p else ('', p)
+        sorted_files = sorted(files, key=_split_key)
+    else:
+        sorted_files = sorted(files, key=lambda x: x[0].lower())
+
+    if toc_first:
+        toc_offset = align  # 0x800
+        toc_cols = [
+            ('DirName', 10),
+            ('FileName', 10),
+            ('FileSize', 4),
+            ('ExtractSize', 4),
+            ('FileOffset', 6),
+            ('ID', 4),
+            ('UserString', 10),
+        ]
+        dummy_rows = []
+        for idx, (rel_path, raw) in enumerate(sorted_files):
+            rel_path = rel_path.replace('\\', '/').lstrip('/')
+            dir_name, file_name = rel_path.rsplit('/', 1) if '/' in rel_path else ('', rel_path)
+            dummy_rows.append({
+                'DirName': dir_name,
+                'FileName': file_name,
+                'FileSize': len(raw),
+                'ExtractSize': len(raw),
+                'FileOffset': 0,
+                'ID': idx,
+                'UserString': '<NULL>',
+            })
+        dummy_utf = build_utf('CpkTocInfo', toc_cols, dummy_rows)
+        toc_padded_len = pad_to(16 + len(dummy_utf), align)
+        content_offset = toc_offset + toc_padded_len
+        content_rel_start = content_offset - toc_offset
+
+        content_buf = bytearray()
+        toc_rows = []
+        total_data_size = 0
+        for idx, (rel_path, raw) in enumerate(sorted_files):
+            rel_path = rel_path.replace('\\', '/').lstrip('/')
+            dir_name, file_name = rel_path.rsplit('/', 1) if '/' in rel_path else ('', rel_path)
+            rel_off = content_rel_start + len(content_buf)
+            content_buf.extend(raw)
+            total_data_size += len(raw)
+            padded_len = pad_to(len(content_buf), align)
+            if padded_len > len(content_buf):
+                content_buf.extend(b'\x00' * (padded_len - len(content_buf)))
+            toc_rows.append({
+                'DirName': dir_name,
+                'FileName': file_name,
+                'FileSize': len(raw),
+                'ExtractSize': len(raw),
+                'FileOffset': rel_off,
+                'ID': idx,
+                'UserString': '<NULL>',
+            })
+
+        content_size = len(content_buf)
+        toc_utf = build_utf('CpkTocInfo', toc_cols, toc_rows)
+        toc_chunk = b'TOC ' + struct.pack('<III', 0xFF, len(toc_utf), 0) + toc_utf
+        toc_chunk += b'\x00' * (toc_padded_len - len(toc_chunk))
+
+        hdr_utf = build_utf(
+            'CpkHeader',
+            [
+                ('UpdateDateTime', 6),
+                ('ContentOffset', 6),
+                ('ContentSize', 6),
+                ('TocOffset', 6),
+                ('TocSize', 6),
+                ('EnabledPackedSize', 6),
+                ('EnabledDataSize', 6),
+                ('Files', 4),
+                ('Groups', 2),
+                ('Attrs', 2),
+                ('Version', 2),
+                ('Revision', 2),
+                ('Align', 2),
+                ('Sorted', 2),
+                ('EnableFileName', 2),
+                ('CpkMode', 4),
+                ('Tvers', 10),
+                ('Comment', 10),
+                ('Codec', 4),
+                ('DpkItoc', 4),
+                ('EnableTocCrc', 4),
+                ('EnableFileCrc', 4),
+                ('CrcMode', 4),
+            ],
+            [{
+                'UpdateDateTime': 1,
+                'ContentOffset': content_offset,
+                'ContentSize': content_size,
+                'TocOffset': toc_offset,
+                'TocSize': 16 + len(toc_utf),
+                'EnabledPackedSize': total_data_size,
+                'EnabledDataSize': total_data_size,
+                'Files': len(sorted_files),
+                'Groups': 0,
+                'Attrs': 0,
+                'Version': 7,
+                'Revision': 2,
+                'Align': align,
+                'Sorted': 1 if sorted_toc else 0,
+                'EnableFileName': 1,
+                'CpkMode': 1,
+                'Tvers': 'CPKMC2.42.00, DLL3.12.00',
+                'Comment': '',
+                'Codec': 0,
+                'DpkItoc': 0,
+                'EnableTocCrc': 0,
+                'EnableFileCrc': 0,
+                'CrcMode': 0,
+            }],
+        )
+        cpk_chunk = b'CPK ' + struct.pack('<III', 0xFF, len(hdr_utf), 0) + hdr_utf
+        if len(cpk_chunk) > toc_offset:
+            raise ValueError('CPK header exceeds align size')
+        cpk_chunk += b'\x00' * (toc_offset - len(cpk_chunk))
+        cpk_chunk = cpk_chunk[:-6] + b'(c)CRI'
+        return cpk_chunk + toc_chunk + bytes(content_buf)
+
     content_offset = align  # 0x800
     base_offset = content_offset
 
