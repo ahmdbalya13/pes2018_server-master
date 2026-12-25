@@ -91,8 +91,12 @@ def convert_model_pc_to_ps3(raw: bytes) -> bytes:
     if len(raw) < 0x50 or raw[:8] != b"MODEL\x00\x00\x00":
         raise ValueError(f"Not a valid MODEL file (magic={raw[:8]!r})")
 
-    # Already Big-Endian PS3?
+    # Already Big-Endian (PS3 0x30 or X360 0x20)? Ensure platform byte is PS3 (0x30)
     if struct.unpack(">I", raw[8:12])[0] == 0x10:
+        if raw[0x10:0x14] != b"\x30\x00\x00\x00":
+            b = bytearray(raw)
+            b[0x10:0x14] = b"\x30\x00\x00\x00"
+            return bytes(b)
         return raw
 
     if struct.unpack("<I", raw[8:12])[0] != 0x10:
@@ -113,7 +117,7 @@ def convert_model_pc_to_ps3(raw: bytes) -> bytes:
     # 1. Header (+0x08..+0x18 + section offset table)
     struct.pack_into(">I", buf, 0x08, 0x10)
     struct.pack_into(">I", buf, 0x0C, 0x13)  # version 0x13 BE
-    buf[0x10:0x14] = b"\x20\x00\x00\x00"     # PS3 platform flag
+    buf[0x10:0x14] = b"\x30\x00\x00\x00"     # PS3 platform flag (verified from dt36_ps3.cpk)
     struct.pack_into(">I", buf, 0x14, struct.unpack("<I", raw[0x14:0x18])[0])
     swap32_range(buf, 0x18, 36 + 4 * n_sec)
 
@@ -170,10 +174,14 @@ def convert_model_pc_to_ps3(raw: bytes) -> bytes:
     return bytes(buf)
 
 
-def convert_face_folder(face_dir: str, pid: int) -> List[Tuple[str, bytes]]:
-    """Convert all files in one face folder and return (cpk_rel_path, bytes) pairs."""
+def convert_face_folder_to_inner_cpk(face_dir: str, pid: int) -> Tuple[str, bytes]:
+    """
+    Convert all files in one face folder and pack them into a nested mini-CPK
+    matching official Konami dt36_ps3.cpk layout:
+      common/character0/model/character/face/real/<pid>.cpk
+    """
     rel_prefix = f"common/character0/model/character/face/real/{pid}"
-    out: List[Tuple[str, bytes]] = []
+    inner_entries: List[Tuple[str, bytes]] = []
     for fn in sorted(os.listdir(face_dir)):
         low = fn.lower()
         if low.endswith(".url") or low == "log.txt":
@@ -184,16 +192,13 @@ def convert_face_folder(face_dir: str, pid: int) -> List[Tuple[str, bytes]]:
         if low.endswith(".model"):
             ps3_model = convert_model_pc_to_ps3(plain)
             out_name = fn.replace("_win32.model", "_ps3.model").replace("_WIN32.model", "_ps3.model")
-            out_bytes = wesys_compress(ps3_model)
-            out.append((f"{rel_prefix}/{out_name}", out_bytes))
-        elif low.endswith(".dds") or low.endswith(".mtl"):
-            out.append((f"{rel_prefix}/{fn}", wesys_compress(plain)))
-        elif low.endswith(".xml"):
-            # Keep face.xml plain UTF-8 XML
-            out.append((f"{rel_prefix}/{fn}", plain))
+            inner_entries.append((f"{rel_prefix}/{out_name}", wesys_compress(ps3_model)))
+        elif low.endswith((".dds", ".mtl", ".xml")):
+            inner_entries.append((f"{rel_prefix}/{fn}", wesys_compress(plain)))
         else:
-            out.append((f"{rel_prefix}/{fn}", raw))
-    return out
+            inner_entries.append((f"{rel_prefix}/{fn}", raw))
+    inner_cpk = build_cpk(inner_entries, align=2048)
+    return (f"common/character0/model/character/face/real/{pid}.cpk", inner_cpk)
 
 
 def main() -> int:
@@ -230,8 +235,8 @@ def main() -> int:
             errors.append((pid, "folder not found"))
             continue
         try:
-            entries = convert_face_folder(fdir, pid)
-            all_entries.extend(entries)
+            entry = convert_face_folder_to_inner_cpk(fdir, pid)
+            all_entries.append(entry)
             ok_faces += 1
         except Exception as ex:
             errors.append((pid, str(ex)))

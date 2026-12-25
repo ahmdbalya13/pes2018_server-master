@@ -31,6 +31,7 @@ from build_live_update import (
     build_cpk,
     load_player_names,
     load_team_names,
+    parse_utf,
     read_cpk_files,
     wesys_compress,
     wesys_decompress,
@@ -239,6 +240,16 @@ def main() -> int:
     parser.add_argument("--clubs", default="108,109,173,101,103", help="Comma-separated club team_ids to update")
     parser.add_argument("--all-clubs", action="store_true", help="Update ALL matching clubs (240 clubs)")
     parser.add_argument("--update-existing", action="store_true", help="Also update 22 stats of existing PES 2018 players in target clubs")
+    parser.add_argument(
+        "--dt36",
+        default=os.path.join(os.path.dirname(__file__), "..", "..", "decrypted file", "dt36_ps3.cpk"),
+        help="Optional dt36_ps3.cpk to extract official 72B PlayerAppearance.bin real_face template",
+    )
+    parser.add_argument(
+        "--real-face-ids",
+        default="",
+        help="Comma-separated new player IDs that have 3D faces installed on PS3 (enables real_face in PlayerAppearance.bin)",
+    )
     parser.add_argument("--version", default="20261225", help="Numeric Live Update version")
     parser.add_argument("--boost", type=int, default=0, help="Stat calibration boost from eFootball Lvl 1 (default 0 = 1:1)")
     parser.add_argument("--filename", default="LIVE00000000")
@@ -449,6 +460,47 @@ def main() -> int:
 
     pa_wesys = wesys_compress(pa_out_plain)
     player_wesys = wesys_compress(delta_player_plain) if delta_player_plain else b"\x00"
+
+    # Build optional PlayerAppearance.bin delta for new players that have 3D faces installed on PS3
+    real_face_ids = sorted({int(x.strip()) for x in args.real_face_ids.split(",") if x.strip()})
+    appearance_wesys = b"\x00"
+    if real_face_ids:
+        dt36_path = os.path.abspath(args.dt36)
+        if not os.path.exists(dt36_path):
+            raise FileNotFoundError(f"--real-face-ids requires dt36_ps3.cpk at {dt36_path}")
+        # Read ONLY PlayerAppearance.bin from 1.6GB dt36_ps3.cpk without loading the full CPK
+        app_raw = None
+        with open(dt36_path, "rb") as df:
+            dhdr = df.read(16)
+            _, dhr = parse_utf(df.read(struct.unpack("<I", dhdr[8:12])[0]))
+            dh = dhr[0]
+            dbase = min(dh["TocOffset"], dh["ContentOffset"])
+            df.seek(dh["TocOffset"])
+            dth = df.read(16)
+            _, dentries = parse_utf(df.read(struct.unpack("<I", dth[8:12])[0]))
+            for de in dentries:
+                if (de.get("FileName") or "") == "PlayerAppearance.bin":
+                    df.seek(dbase + int(de["FileOffset"]))
+                    app_raw = wesys_decompress(df.read(int(de["FileSize"])))
+                    break
+        if app_raw is None:
+            raise ValueError(f"PlayerAppearance.bin not found in {dt36_path}")
+        # Clone Messi (7511) official 72-byte real_face=ON record as template
+        tmpl_72 = None
+        for off in range(0, len(app_raw) - 71, 72):
+            if struct.unpack(">I", app_raw[off : off + 4])[0] == 7511:
+                tmpl_72 = app_raw[off : off + 72]
+                break
+        if tmpl_72 is None:
+            tmpl_72 = app_raw[:72]
+        app_out = bytearray()
+        for rf_pid in real_face_ids:
+            rec72 = bytearray(tmpl_72)
+            struct.pack_into(">I", rec72, 0, rf_pid)
+            app_out.extend(rec72)
+        appearance_wesys = wesys_compress(bytes(app_out))
+        print(f"      PlayerAppearance.bin : {len(real_face_ids)} real_face entries ({len(app_out):,} B)")
+
     version_wu_bytes = args.version.encode("ascii") + b"\x00"
     if len(version_wu_bytes) < 16:
         version_wu_bytes = version_wu_bytes.ljust(16, b"\x00")
@@ -460,7 +512,7 @@ def main() -> int:
         ("TacticsFormation.bin", empty_table),
         ("PlayerAssignment.bin", pa_wesys),
         ("Player.bin", player_wesys),
-        ("PlayerAppearance.bin", empty_table),
+        ("PlayerAppearance.bin", appearance_wesys),
         ("PlayerAppearanceSpike.bin", empty_table),
         ("PlayerDeleteList.bin", empty_table),
         ("CoachAssignment.bin", empty_table),
