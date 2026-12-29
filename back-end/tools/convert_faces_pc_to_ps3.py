@@ -241,6 +241,27 @@ def convert_model_pc_to_ps3(raw: bytes) -> bytes:
             hsz, cnt, stride = struct.unpack("<III", raw[s_start : s_start + 12])
             table_end = s_start + hsz + cnt * stride
             swap32_range(buf, s_start, min(table_end, s_end))
+        elif sidx == 0:
+            # Sec[0] contains bone matrices (type=7, float32) AND per-mesh bone palettes (type=1, uint16!).
+            # Swapping uint16 bone palettes as 32-bit swaps adjacent bones (bone[2k] <-> bone[2k+1]) -> lip/neck trails!
+            swap32_range(buf, s_start, s_end)
+            hsz0, cnt0, str0 = struct.unpack("<III", raw[s_start : s_start + 12])
+            for si in range(cnt0):
+                sub_off = struct.unpack("<I", raw[s_start + hsz0 + si * str0 : s_start + hsz0 + si * str0 + 4])[0]
+                p = s_start + sub_off
+                if p + 16 > s_end:
+                    continue
+                shsz, scnt, sstr, _ = struct.unpack("<4I", raw[p : p + 16])
+                for sj in range(scnt):
+                    ep = p + shsz + sj * sstr
+                    if ep + 12 > s_end:
+                        break
+                    rel_off, dtype, dcnt = struct.unpack("<3I", raw[ep : ep + 12])
+                    if dtype == 1 and dcnt > 0:
+                        pal_a = p + rel_off
+                        pal_b = min(pal_a + dcnt * 2, s_end)
+                        buf[pal_a:pal_b] = raw[pal_a:pal_b]
+                        swap16_range(buf, pal_a, pal_b)
         else:
             swap32_range(buf, s_start, s_end)
 
