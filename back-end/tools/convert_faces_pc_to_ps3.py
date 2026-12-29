@@ -132,12 +132,9 @@ def convert_model_pc_to_ps3(raw: bytes) -> bytes:
     if len(raw) < 0x50 or raw[:8] != b"MODEL\x00\x00\x00":
         raise ValueError(f"Not a valid MODEL file (magic={raw[:8]!r})")
 
-    # Already Big-Endian (PS3 0x30 or X360 0x20)? Ensure platform byte is PS3 (0x30)
+    # Already Big-Endian? Ensure platform is non-EdgeGeom BE (0x20000000, unk14=0)
+    # unless it's already a native PS3 EdgeGeom model (0x30000000 with unk14=2).
     if struct.unpack(">I", raw[8:12])[0] == 0x10:
-        if raw[0x10:0x14] != b"\x30\x00\x00\x00":
-            b = bytearray(raw)
-            b[0x10:0x14] = b"\x30\x00\x00\x00"
-            return bytes(b)
         return raw
 
     if struct.unpack("<I", raw[8:12])[0] != 0x10:
@@ -156,11 +153,13 @@ def convert_model_pc_to_ps3(raw: bytes) -> bytes:
         return ao, nxt
 
     # 1. Header (+0x08..+0x18 + section offset table)
+    # CRITICAL: Standard vertex/index buffers (Sec[1] word[1]/word[2]) MUST use
+    # platform=0x20000000 & unk14=0x00000000 (matching Pes2017MultiConverter).
+    # Setting 0x30000000 + unk14=2 tells PS3 RSX to read Sony EdgeGeom at word[3] (=0) -> hard freeze!
     struct.pack_into(">I", buf, 0x08, 0x10)
     struct.pack_into(">I", buf, 0x0C, 0x13)  # version 0x13 BE
-    buf[0x10:0x14] = b"\x30\x00\x00\x00"     # PS3 platform flag (verified from dt36_ps3.cpk)
-    unk14 = struct.unpack("<I", raw[0x14:0x18])[0]
-    struct.pack_into(">I", buf, 0x14, 2 if unk14 == 0 else unk14)  # official PS3 dt36 uses 0x00000002
+    buf[0x10:0x14] = b"\x20\x00\x00\x00"     # Standard BE vertex/index buffer (non-EdgeGeom)
+    struct.pack_into(">I", buf, 0x14, 0)
     swap32_range(buf, 0x18, 36 + 4 * n_sec)
 
     # 2. String-table sections: Sec[2] (object names), Sec[5] (bones), Sec[6] (materials)
