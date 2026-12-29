@@ -1,6 +1,6 @@
 {
   "enabled": true,
-  "version": "4.00",
+  "version": "5.00",
   "files": [
     {
       "filename": "dt80_100E_ps3.cpk",
@@ -11,11 +11,11 @@
       "required_program_version": 0
     },
     {
-      "filename": "dt80_400E_ps3.cpk",
-      "size": 21551104,
-      "md5": "871a87467060e33d18a2a7630726fc84",
-      "sha256": "b0f4c01f5e07a66d25cf32a5d0b3dabb766d136713ebd124557e2d648171c1d2",
-      "dlc_version": "400",
+      "filename": "dt80_500E_ps3.cpk",
+      "size": 21553152,
+      "md5": "91cd72b9bd716931db42974cd5bcb197",
+      "sha256": "551c5f010bbcc11e35009cf8290a541c9eba4de60559cb811c4c30e7da9b04ac",
+      "dlc_version": "500",
       "required_program_version": 0
     }
   ]
