@@ -72,25 +72,92 @@ def convert_face_xml_pc_to_ps3(raw: bytes) -> bytes:
     return out.encode("utf-8")
 
 
+def decompress_crilayla(raw: bytes) -> bytes:
+    """Decompress CriWare CRILAYLA LZSS compressed payload (standard CPK compression)."""
+    if len(raw) < 16 or raw[:8] != b"CRILAYLA":
+        return raw
+    uncomp_size, header_offset = struct.unpack("<II", raw[8:16])
+    # First 0x100 uncompressed bytes are stored at raw[16 + header_offset : 16 + header_offset + 0x100]
+    raw_head = raw[16 + header_offset : 16 + header_offset + 0x100]
+    out = bytearray(0x100 + uncomp_size)
+    out[: len(raw_head)] = raw_head
+
+    # Bit reader reading backwards from raw[16 + header_offset - 1] down to raw[16]
+    src_end = 16 + header_offset
+    pos = src_end - 1
+    bit_pool = 0
+    bits_left = 0
+
+    def get_bits(n: int) -> int:
+        nonlocal pos, bit_pool, bits_left
+        res = 0
+        while n > 0:
+            if bits_left == 0:
+                bit_pool = raw[pos]
+                pos -= 1
+                bits_left = 8
+            take = min(n, bits_left)
+            res = (res << take) | ((bit_pool >> (bits_left - take)) & ((1 << take) - 1))
+            bits_left -= take
+            n -= take
+        return res
+
+    vle_lens = (2, 3, 5, 8)
+    out_pos = uncomp_size
+    while out_pos > 0:
+        if get_bits(1) == 1:
+            back_off = get_bits(13) + 3
+            match_len = 3
+            for vl in vle_lens:
+                v = get_bits(vl)
+                match_len += v
+                if v != (1 << vl) - 1:
+                    break
+            else:
+                while True:
+                    v = get_bits(8)
+                    match_len += v
+                    if v != 255:
+                        break
+            for _ in range(match_len):
+                out_pos -= 1
+                out[0x100 + out_pos] = out[0x100 + out_pos + back_off]
+                if out_pos == 0:
+                    break
+        else:
+            out_pos -= 1
+            out[0x100 + out_pos] = get_bits(8)
+    return bytes(out)
+
+
 def unzlib_any_wesys(raw: bytes) -> bytes:
-    """Decompress either LE or BE WESYS wrapper if present, else return raw."""
-    if len(raw) >= 16 and raw[3:8] == b"WESYS":
-        c_le, u_le = struct.unpack("<II", raw[8:16])
-        c_be, u_be = struct.unpack(">II", raw[8:16])
-        if 0 < c_le <= len(raw) - 16:
-            try:
-                out = zlib.decompress(raw[16 : 16 + c_le])
-                if u_le == 0 or len(out) == u_le:
-                    return out
-            except zlib.error:
-                pass
-        if 0 < c_be <= len(raw) - 16:
-            try:
-                out = zlib.decompress(raw[16 : 16 + c_be])
-                if u_be == 0 or len(out) == u_be:
-                    return out
-            except zlib.error:
-                pass
+    """Iteratively decompress CRILAYLA and/or LE/BE WESYS wrappers if present."""
+    for _ in range(4):
+        if len(raw) >= 16 and raw[:8] == b"CRILAYLA":
+            raw = decompress_crilayla(raw)
+            continue
+        if len(raw) >= 16 and raw[3:8] == b"WESYS":
+            c_le, u_le = struct.unpack("<II", raw[8:16])
+            c_be, u_be = struct.unpack(">II", raw[8:16])
+            decompressed = None
+            if 0 < c_le <= len(raw) - 16:
+                try:
+                    out = zlib.decompress(raw[16 : 16 + c_le])
+                    if u_le == 0 or len(out) == u_le:
+                        decompressed = out
+                except zlib.error:
+                    pass
+            if decompressed is None and 0 < c_be <= len(raw) - 16:
+                try:
+                    out = zlib.decompress(raw[16 : 16 + c_be])
+                    if u_be == 0 or len(out) == u_be:
+                        decompressed = out
+                except zlib.error:
+                    pass
+            if decompressed is not None:
+                raw = decompressed
+                continue
+        break
     return raw
 
 
