@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "version": "1.00",
+  "files": [
+    {
+      "filename": "dt80_100E_ps3.cpk",
+      "size": 2246656,
+      "md5": "56085fc4467932080ba85d2a832f8f3c",
+      "sha256": "a8418491d004d368a0814538c59a0ea6e0447876f1ea913442922b520f4921b9",
+      "dlc_version": "100",
+      "required_program_version": 0
+    }
+  ]
+}

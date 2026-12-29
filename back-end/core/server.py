@@ -586,6 +586,51 @@ def make_handler(state: PES2018ServerState):
                         return
                     self._send_text('LiveData file not found', status=404)
                     return
+                if '/datapack/' in low_path:
+                    fname = os.path.basename(path)
+                    dp_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'datapack'))
+                    fpath = os.path.join(dp_dir, fname)
+                    if fname and os.path.isfile(fpath):
+                        fsize = os.path.getsize(fpath)
+                        range_hdr = self.headers.get('Range', '')
+                        start, end = 0, fsize - 1
+                        status = 200
+                        if range_hdr.startswith('bytes='):
+                            try:
+                                rspec = range_hdr[6:].split(',')[0].strip()
+                                r_start, r_end = rspec.split('-', 1)
+                                if r_start:
+                                    start = int(r_start)
+                                if r_end:
+                                    end = min(int(r_end), fsize - 1)
+                                if 0 <= start <= end < fsize:
+                                    status = 206
+                            except ValueError:
+                                start, end, status = 0, fsize - 1, 200
+                        length = (end - start) + 1
+                        logger.info(
+                            "[DATAPACK] Serving %s (%dB, status=%d, range=%d-%d) to %s",
+                            fname, length, status, start, end, client_ip,
+                        )
+                        self.send_response(status)
+                        self.send_header('Content-Type', 'application/octet-stream')
+                        self.send_header('Accept-Ranges', 'bytes')
+                        self.send_header('Content-Length', str(length))
+                        if status == 206:
+                            self.send_header('Content-Range', f'bytes {start}-{end}/{fsize}')
+                        self.end_headers()
+                        with open(fpath, 'rb') as f:
+                            f.seek(start)
+                            remaining = length
+                            while remaining > 0:
+                                chunk = f.read(min(65536, remaining))
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                                remaining -= len(chunk)
+                        return
+                    self._send_text('DataPack file not found', status=404)
+                    return
                 if low_path.endswith('.php') or low_path.endswith('.json'):
                     self._send_json({'result': 'NOERR', 'url_num': 0, 'ulist': []}, status=200)
                 elif '/eula/' in low_path:

@@ -478,6 +478,42 @@ class PES2018NCLDispatcher:
         except Exception:
             return None
 
+    def _load_datapack_manifest(self) -> Optional[Dict[str, Any]]:
+        if os.environ.get('PES_DISABLE_DATAPACK', '').strip().lower() in ('1', 'true', 'yes'):
+            return None
+        base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'datapack'))
+        manifest_path = os.path.join(base_dir, 'manifest.json')
+        if not os.path.isfile(manifest_path):
+            return None
+        try:
+            with open(manifest_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if not data.get('enabled'):
+                return None
+            raw_files = data.get('files') or []
+            files = []
+            for entry in raw_files:
+                fname = os.path.basename(str(entry.get('filename') or ''))
+                fpath = os.path.join(base_dir, fname)
+                if not fname or not os.path.isfile(fpath):
+                    continue
+                files.append({
+                    'filename': fname,
+                    'size': int(entry.get('size') or os.path.getsize(fpath)),
+                    'md5': str(entry.get('md5') or ''),
+                    'sha256': str(entry.get('sha256') or ''),
+                    'dlc_version': str(entry.get('dlc_version') or '100'),
+                    'required_program_version': int(entry.get('required_program_version') or 0),
+                })
+            if not files:
+                return None
+            return {
+                'version': str(data.get('version') or '1.00'),
+                'files': files,
+            }
+        except Exception:
+            return None
+
     def _build_roomlist_item(self, rm: Dict[str, Any]) -> Dict[str, Any]:
         gamers = [
             {
@@ -775,13 +811,15 @@ class PES2018NCLDispatcher:
             # 'version' is checked against "1.00" (@ va=0x00b7d948).
             ld_manifest = self._load_livedata_manifest()
             ld_ver = ld_manifest['version'] if ld_manifest else str(rpc.get('livedata_version') or '0')
+            dp_manifest = self._load_datapack_manifest()
+            dp_ver = dp_manifest['version'] if dp_manifest else str(rpc.get('dlc_version') or '0.00')
             return {
                 'msgid': 'CMD_GET_SVRVERSION',
                 'rqid': rqid,
                 'result': 'NOERR',
                 'version': '1.00',
                 'patch_version': str(rpc.get('patch_version') or '1.05.02'),
-                'dlc_version': str(rpc.get('dlc_version') or '0.00'),
+                'dlc_version': dp_ver,
                 'livedata_version': ld_ver,
                 'eula_version': '0.00',
                 'eula_myclub_version': '0.00',
@@ -791,24 +829,47 @@ class PES2018NCLDispatcher:
             # Verified @ va=0x0161ca00 (JsonCpp over FLOW HTTP): dlcfile_list_count + dlcfile_list
             # Each item: name, size (int), url, hash (32-hex MD5 or 64-hex SHA256), dlc_version (numeric str), required_program_version (int)
             file_type = str(rpc.get('file_type') or 'LIVEDATA').upper()
-            ld_manifest = self._load_livedata_manifest() if file_type == 'LIVEDATA' else None
-            if ld_manifest:
-                base = self._http_base(client_ip)
-                item = {
-                    'name': ld_manifest['filename'],
-                    'size': int(ld_manifest['size']),
-                    'url': f"{base}/VT088-U1/livedata/{ld_manifest['filename']}",
-                    'hash': ld_manifest['md5'] or ld_manifest['sha256'],
-                    'dlc_version': ld_manifest['version'],
-                    'required_program_version': 0,
-                }
-                return {
-                    'msgid': 'CMD_GET_DLC_FILELIST',
-                    'rqid': rqid,
-                    'result': 'NOERR',
-                    'dlcfile_list_count': 1,
-                    'dlcfile_list': [item],
-                }
+            if file_type == 'LIVEDATA':
+                ld_manifest = self._load_livedata_manifest()
+                if ld_manifest:
+                    base = self._http_base(client_ip)
+                    item = {
+                        'name': ld_manifest['filename'],
+                        'size': int(ld_manifest['size']),
+                        'url': f"{base}/VT088-U1/livedata/{ld_manifest['filename']}",
+                        'hash': ld_manifest['md5'] or ld_manifest['sha256'],
+                        'dlc_version': ld_manifest['version'],
+                        'required_program_version': 0,
+                    }
+                    return {
+                        'msgid': 'CMD_GET_DLC_FILELIST',
+                        'rqid': rqid,
+                        'result': 'NOERR',
+                        'dlcfile_list_count': 1,
+                        'dlcfile_list': [item],
+                    }
+            elif file_type == 'CPK':
+                dp_manifest = self._load_datapack_manifest()
+                if dp_manifest:
+                    base = self._http_base(client_ip)
+                    items = [
+                        {
+                            'name': entry['filename'],
+                            'size': int(entry['size']),
+                            'url': f"{base}/VT088-U1/datapack/{entry['filename']}",
+                            'hash': entry['md5'] or entry['sha256'],
+                            'dlc_version': entry['dlc_version'],
+                            'required_program_version': int(entry['required_program_version']),
+                        }
+                        for entry in dp_manifest['files']
+                    ]
+                    return {
+                        'msgid': 'CMD_GET_DLC_FILELIST',
+                        'rqid': rqid,
+                        'result': 'NOERR',
+                        'dlcfile_list_count': len(items),
+                        'dlcfile_list': items,
+                    }
             return {
                 'msgid': 'CMD_GET_DLC_FILELIST',
                 'rqid': rqid,
