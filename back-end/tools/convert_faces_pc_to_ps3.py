@@ -185,9 +185,9 @@ ATTR_TYPE_SPEC: Dict[int, Tuple[int, int]] = {
     0x05: (12, 4),  # 3 x float32 (Position / Normal / Tangent)
     0x06: (16, 4),  # 4 x float32 (4-bone weights / Color)
     0x07: (4, 2),   # 2 x float16/int16
-    0x08: (4, 4),   # 4 x uint8 (Bone indices: PS3 BE reads [b3,b2,b1,b0] -> MUST swap32!)
-    0x09: (4, 4),   # 4 x uint8 (Vertex Color RGBA -> ARGB -> swap32!)
-    0x0A: (4, 4),   # 4 x uint8 (Color RGBA -> swap32!)
+    0x08: (4, 1),   # 4 x uint8 (Bone indices: PS3 RSX UB256 reads [b0,b1,b2,b3] -> NO SWAP!)
+    0x09: (4, 1),   # 4 x uint8 (Vertex Color RGBA -> NO SWAP)
+    0x0A: (4, 1),   # 4 x uint8 (Color RGBA -> NO SWAP)
 }
 
 
