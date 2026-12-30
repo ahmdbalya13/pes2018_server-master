@@ -7,6 +7,9 @@ are verified directly against the PowerPC64 response deserializers in PES 2018 P
 """
 
 import base64
+import json
+import logging
+import os
 import re
 import socket
 import struct
@@ -19,6 +22,9 @@ from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
 from game.subscription_store import SubscriptionStore
+
+
+logger = logging.getLogger('PES2018_NCL_RPC')
 
 
 def _to_int(value: Any, default: int = 0) -> int:
@@ -230,6 +236,21 @@ class PES2018NCLDispatcher:
         except (TypeError, ValueError):
             return False
 
+    def get_teamplay_room_id_for_ip(self, client_ip: str) -> Optional[int]:
+        """Resolve a connected client's current Team Play room for UDP shadow diagnostics."""
+        with self.lock:
+            pid = self.ip_to_pid.get(client_ip)
+            player = self.pid_info.get(pid) if pid is not None else None
+            if not player or not self._is_teamplay_session(player):
+                return None
+            room_id = _to_int(player.get('room_id'), 0)
+            room = self.rooms.get(room_id)
+            if not room or not self._is_teamplay_room(room):
+                return None
+            if pid not in room.get('players', []):
+                return None
+            return room_id
+
     def _queue_push(self, client_ip: str, msg: Dict[str, Any]) -> None:
         with self.lock:
             self.pending_pushes.setdefault(client_ip, []).append(msg)
@@ -430,6 +451,68 @@ class PES2018NCLDispatcher:
             out = dict(self.pending_pushes)
             self.pending_pushes.clear()
             return out
+
+    def _load_livedata_manifest(self) -> Optional[Dict[str, Any]]:
+        if os.environ.get('PES_DISABLE_LIVEDATA', '').strip().lower() in ('1', 'true', 'yes'):
+            return None
+        base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'livedata'))
+        manifest_path = os.path.join(base_dir, 'manifest.json')
+        if not os.path.isfile(manifest_path):
+            return None
+        try:
+            with open(manifest_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if not data.get('enabled'):
+                return None
+            fname = os.path.basename(str(data.get('filename') or ''))
+            fpath = os.path.join(base_dir, fname)
+            if not fname or not os.path.isfile(fpath):
+                return None
+            return {
+                'version': str(data.get('version') or '1'),
+                'filename': fname,
+                'size': int(data.get('size') or os.path.getsize(fpath)),
+                'md5': str(data.get('md5') or ''),
+                'sha256': str(data.get('sha256') or ''),
+            }
+        except Exception:
+            return None
+
+    def _load_datapack_manifest(self) -> Optional[Dict[str, Any]]:
+        if os.environ.get('PES_DISABLE_DATAPACK', '').strip().lower() in ('1', 'true', 'yes'):
+            return None
+        base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'datapack'))
+        manifest_path = os.path.join(base_dir, 'manifest.json')
+        if not os.path.isfile(manifest_path):
+            return None
+        try:
+            with open(manifest_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if not data.get('enabled'):
+                return None
+            raw_files = data.get('files') or []
+            files = []
+            for entry in raw_files:
+                fname = os.path.basename(str(entry.get('filename') or ''))
+                fpath = os.path.join(base_dir, fname)
+                if not fname or not os.path.isfile(fpath):
+                    continue
+                files.append({
+                    'filename': fname,
+                    'size': int(entry.get('size') or os.path.getsize(fpath)),
+                    'md5': str(entry.get('md5') or ''),
+                    'sha256': str(entry.get('sha256') or ''),
+                    'dlc_version': str(entry.get('dlc_version') or '100'),
+                    'required_program_version': int(entry.get('required_program_version') or 0),
+                })
+            if not files:
+                return None
+            return {
+                'version': str(data.get('version') or '1.00'),
+                'files': files,
+            }
+        except Exception:
+            return None
 
     def _build_roomlist_item(self, rm: Dict[str, Any]) -> Dict[str, Any]:
         gamers = [
@@ -726,20 +809,67 @@ class PES2018NCLDispatcher:
         if msgid == 'CMD_GET_SVRVERSION':
             # Verified @ va=0x0159f95c & 0x00b7d5b0: ALL 6 version fields MUST be strings!
             # 'version' is checked against "1.00" (@ va=0x00b7d948).
+            ld_manifest = self._load_livedata_manifest()
+            ld_ver = ld_manifest['version'] if ld_manifest else str(rpc.get('livedata_version') or '0')
+            dp_manifest = self._load_datapack_manifest()
+            dp_ver = dp_manifest['version'] if dp_manifest else str(rpc.get('dlc_version') or '0.00')
             return {
                 'msgid': 'CMD_GET_SVRVERSION',
                 'rqid': rqid,
                 'result': 'NOERR',
                 'version': '1.00',
                 'patch_version': str(rpc.get('patch_version') or '1.05.02'),
-                'dlc_version': str(rpc.get('dlc_version') or '0.00'),
-                'livedata_version': str(rpc.get('livedata_version') or '0'),
+                'dlc_version': dp_ver,
+                'livedata_version': ld_ver,
                 'eula_version': '0.00',
                 'eula_myclub_version': '0.00',
             }
 
         if msgid == 'CMD_GET_DLC_FILELIST':
             # Verified @ va=0x0161ca00 (JsonCpp over FLOW HTTP): dlcfile_list_count + dlcfile_list
+            # Each item: name, size (int), url, hash (32-hex MD5 or 64-hex SHA256), dlc_version (numeric str), required_program_version (int)
+            file_type = str(rpc.get('file_type') or 'LIVEDATA').upper()
+            if file_type == 'LIVEDATA':
+                ld_manifest = self._load_livedata_manifest()
+                if ld_manifest:
+                    base = self._http_base(client_ip)
+                    item = {
+                        'name': ld_manifest['filename'],
+                        'size': int(ld_manifest['size']),
+                        'url': f"{base}/VT088-U1/livedata/{ld_manifest['filename']}",
+                        'hash': ld_manifest['md5'] or ld_manifest['sha256'],
+                        'dlc_version': ld_manifest['version'],
+                        'required_program_version': 0,
+                    }
+                    return {
+                        'msgid': 'CMD_GET_DLC_FILELIST',
+                        'rqid': rqid,
+                        'result': 'NOERR',
+                        'dlcfile_list_count': 1,
+                        'dlcfile_list': [item],
+                    }
+            elif file_type == 'CPK':
+                dp_manifest = self._load_datapack_manifest()
+                if dp_manifest:
+                    base = self._http_base(client_ip)
+                    items = [
+                        {
+                            'name': entry['filename'],
+                            'size': int(entry['size']),
+                            'url': f"{base}/VT088-U1/datapack/{entry['filename']}",
+                            'hash': entry['md5'] or entry['sha256'],
+                            'dlc_version': entry['dlc_version'],
+                            'required_program_version': int(entry['required_program_version']),
+                        }
+                        for entry in dp_manifest['files']
+                    ]
+                    return {
+                        'msgid': 'CMD_GET_DLC_FILELIST',
+                        'rqid': rqid,
+                        'result': 'NOERR',
+                        'dlcfile_list_count': len(items),
+                        'dlcfile_list': items,
+                    }
             return {
                 'msgid': 'CMD_GET_DLC_FILELIST',
                 'rqid': rqid,
@@ -1634,13 +1764,17 @@ class PES2018NCLDispatcher:
                         'list_key_name': 'room_id',
                         'list_data': [room_item],
                     })
-                    self.pending_pushes.setdefault(client_ip, []).append({
-                        'msgid': 'CMD_WATCH_DECIDE_GAMEENV',
-                        'rqid': 1,
-                        'client': 'NETCLIENT',
-                        'result': 'NOERR',
-                        'game_env': dict(room['gameenv']),
-                    })
+                    # In Friendly 1v1 (trafikomunitas.pcap rqid=74), push CMD_WATCH_DECIDE_GAMEENV
+                    # on join. In Team Play (11v11), pushing it immediately on room join forces
+                    # the joining PS3 straight into Select Side before the host starts the match.
+                    if not self._is_teamplay_session(player):
+                        self.pending_pushes.setdefault(client_ip, []).append({
+                            'msgid': 'CMD_WATCH_DECIDE_GAMEENV',
+                            'rqid': 1,
+                            'client': 'NETCLIENT',
+                            'result': 'NOERR',
+                            'game_env': dict(room['gameenv']),
+                        })
                     player['watching_roomlist'] = False
 
                     # Real-time cross-PS3 pushes to existing room member(s) (e.g. PS3 #1 Room Owner)
@@ -1976,6 +2110,10 @@ class PES2018NCLDispatcher:
         if msgid == 'CMD_SEND_NOTICE':
             notice_data = str(rpc.get('data') or '')
             raw_targets = rpc.get('pid_list')
+            logger.info(
+                '[CMD_SEND_NOTICE] sender_pid=%s sender_ip=%s pid_list_raw=%r data=%r',
+                player.get('pid'), client_ip, raw_targets, notice_data,
+            )
             with self.lock:
                 if isinstance(raw_targets, list) and raw_targets:
                     # Verified in teamplay_komunitas.pcap (#1043/#8771): server never echoes
@@ -1987,9 +2125,20 @@ class PES2018NCLDispatcher:
                 else:
                     sess = self._get_active_session_unlocked(player)
                     targets = [mpid for mpid in (sess['players'] if sess else []) if mpid != player['pid']]
+                logger.info('[CMD_SEND_NOTICE] sender_pid=%s targets=%r', player.get('pid'), targets)
                 for tpid in targets:
                     peer = self.pid_info.get(tpid)
                     if peer and peer.get('ip'):
+                        target_ip = peer['ip']
+                        logger.info(
+                            '[CMD_SEND_NOTICE] sender_pid=%s target_pid=%s target_ip=%s',
+                            player.get('pid'), tpid, target_ip,
+                        )
+                        if target_ip == client_ip:
+                            logger.warning(
+                                '[CMD_SEND_NOTICE] target IP matches sender IP: sender_pid=%s sender_ip=%s target_pid=%s',
+                                player.get('pid'), client_ip, tpid,
+                            )
                         self.pending_pushes.setdefault(peer['ip'], []).append({
                             'msgid': 'CMD_WATCH_NOTICE',
                             'rqid': rqid,
@@ -1997,6 +2146,11 @@ class PES2018NCLDispatcher:
                             'result': 'NOERR',
                             'data': notice_data,
                         })
+                    else:
+                        logger.warning(
+                            '[CMD_SEND_NOTICE] target not found or has no IP: sender_pid=%s sender_ip=%s target_pid=%s peer=%r',
+                            player.get('pid'), client_ip, tpid, peer,
+                        )
             return {
                 'msgid': 'CMD_SEND_NOTICE',
                 'rqid': rqid,
