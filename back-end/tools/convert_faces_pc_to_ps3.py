@@ -29,7 +29,9 @@ import math
 import os
 import re
 import struct
+import subprocess
 import sys
+import tempfile
 import time
 import zlib
 from typing import Dict, List, Optional, Tuple
@@ -132,42 +134,59 @@ def build_official_ps3_cpk(files: List[Tuple[str, bytes]], align: int = 2048) ->
     return cpk_chunk + toc_chunk + bytes(content_buf)
 
 
-def downsample_dds_mipmaps(raw: bytes, max_dim: int = 512) -> bytes:
+def downsample_dds_mipmaps(raw: bytes, max_dim: int = 512, dds_tool: str = "") -> bytes:
     """
-    Losslessly cap a DXT1/DXT3/DXT5/ATI1/ATI2 DDS texture to max_dim by dropping
-    top mipmap level(s) when present. Safe no-op for non-DDS, no-mipmap, or small textures.
+    Cap a DDS texture to max_dim:
+      1) Losslessly drop top mipmap level(s) when mips > 1 (instant, zero quality loss).
+      2) If still > max_dim (e.g. mips <= 1) or uncompressed 32-bit RGBA, invoke external
+         dds_downsampler.exe (DXT1/DXT5 + full mipmap chain) when provided.
     """
     if max_dim <= 0 or len(raw) < 128 or raw[:4] != b"DDS ":
         return raw
     h, w, _pitch, _depth, mips = struct.unpack_from("<5I", raw, 12)
+    pf_flags = struct.unpack_from("<I", raw, 80)[0]
     fourcc = raw[84:88]
-    if max(w, h) <= max_dim or mips <= 1:
-        return raw
-    if fourcc in (b"DXT1", b"ATI1"):
-        bs = 8
-    elif fourcc in (b"DXT3", b"DXT5", b"ATI2"):
-        bs = 16
-    else:
-        return raw
+    is_uncomp_rgba = ((pf_flags & 0x40) != 0 and struct.unpack_from("<I", raw, 88)[0] == 32)
 
-    cw, ch, cm = w, h, mips
-    skip = 0
-    while max(cw, ch) > max_dim and cm > 1:
-        skip += max(1, (cw + 3) // 4) * max(1, (ch + 3) // 4) * bs
-        cw = max(1, cw // 2)
-        ch = max(1, ch // 2)
-        cm -= 1
+    if max(w, h) > max_dim and mips > 1 and fourcc in (b"DXT1", b"DXT3", b"DXT5", b"ATI1", b"ATI2"):
+        bs = 8 if fourcc in (b"DXT1", b"ATI1") else 16
+        cw, ch, cm = w, h, mips
+        skip = 0
+        while max(cw, ch) > max_dim and cm > 1:
+            skip += max(1, (cw + 3) // 4) * max(1, (ch + 3) // 4) * bs
+            cw = max(1, cw // 2)
+            ch = max(1, ch // 2)
+            cm -= 1
+        new_top_size = max(1, (cw + 3) // 4) * max(1, (ch + 3) // 4) * bs
+        if skip > 0 and 128 + skip + new_top_size <= len(raw):
+            hdr = bytearray(raw[:128])
+            struct.pack_into("<I", hdr, 12, ch)
+            struct.pack_into("<I", hdr, 16, cw)
+            struct.pack_into("<I", hdr, 20, new_top_size)
+            struct.pack_into("<I", hdr, 28, cm)
+            return bytes(hdr) + raw[128 + skip :]
 
-    new_top_size = max(1, (cw + 3) // 4) * max(1, (ch + 3) // 4) * bs
-    if skip == 0 or 128 + skip + new_top_size > len(raw):
-        return raw
-
-    hdr = bytearray(raw[:128])
-    struct.pack_into("<I", hdr, 12, ch)
-    struct.pack_into("<I", hdr, 16, cw)
-    struct.pack_into("<I", hdr, 20, new_top_size)
-    struct.pack_into("<I", hdr, 28, cm)
-    return bytes(hdr) + raw[128 + skip :]
+    if dds_tool and (max(w, h) > max_dim or is_uncomp_rgba):
+        if is_uncomp_rgba or fourcc in (b"DXT1", b"DXT3", b"DXT5"):
+            pid_tag = f"{os.getpid()}_{id(raw)}"
+            in_p = os.path.join(tempfile.gettempdir(), f"dds_in_{pid_tag}.dds")
+            out_p = os.path.join(tempfile.gettempdir(), f"dds_out_{pid_tag}.dds")
+            try:
+                with open(in_p, "wb") as f:
+                    f.write(raw)
+                res = subprocess.run([dds_tool, str(max_dim), in_p, out_p], capture_output=True)
+                if res.returncode == 0 and os.path.exists(out_p):
+                    out_bytes = open(out_p, "rb").read()
+                    if len(out_bytes) >= 128 and out_bytes[:4] == b"DDS ":
+                        return out_bytes
+            finally:
+                for p in (in_p, out_p):
+                    try:
+                        if os.path.exists(p):
+                            os.remove(p)
+                    except OSError:
+                        pass
+    return raw
 
 
 def wesys_compress_ps3_asset(data: bytes) -> bytes:
@@ -268,11 +287,16 @@ def decompress_crilayla(raw: bytes) -> bytes:
 
 
 def unzlib_any_wesys(raw: bytes) -> bytes:
-    """Iteratively decompress CRILAYLA and/or LE/BE WESYS wrappers if present."""
+    """Iteratively decompress CRILAYLA (standard or zero-magic) and/or LE/BE WESYS wrappers."""
     for _ in range(4):
         if len(raw) >= 16 and raw[:8] == b"CRILAYLA":
             raw = decompress_crilayla(raw)
             continue
+        if len(raw) >= 0x110 and raw[:8] == b"\x00\x00\x00\x00\x00\x00\x00\x00":
+            uncomp_sz, hdr_off = struct.unpack("<II", raw[8:16])
+            if uncomp_sz > 0 and 16 + hdr_off + 0x100 == len(raw):
+                raw = decompress_crilayla(b"CRILAYLA" + raw[8:])
+                continue
         if len(raw) >= 16 and raw[3:8] == b"WESYS":
             c_le, u_le = struct.unpack("<II", raw[8:16])
             c_be, u_be = struct.unpack(">II", raw[8:16])
@@ -514,18 +538,18 @@ def verify_be_model(raw: bytes) -> None:
 
 
 def convert_face_folder_to_inner_cpk(
-    face_dir: str, pid: int, max_dds_dim: int = 512
+    face_dir: str, pid: int, max_dds_dim: int = 512, dds_tool: str = ""
 ) -> Tuple[str, bytes]:
     """
-    Convert all files in one face folder and pack them into a nested mini-CPK
-    matching official Konami dt36_ps3.cpk layout:
+    Convert all valid PES face files (.model, .xml, .mtl, .dds) in one face folder and pack
+    them into a nested mini-CPK matching official Konami dt36_ps3.cpk layout:
       common/character0/model/character/face/real/<pid>.cpk
     """
     rel_prefix = f"common/character0/model/character/face/real/{pid}"
     inner_entries: List[Tuple[str, bytes]] = []
     for fn in sorted(os.listdir(face_dir)):
         low = fn.lower()
-        if low.endswith(".url") or low == "log.txt":
+        if not low.endswith((".model", ".xml", ".mtl", ".dds")):
             continue
         full_path = os.path.join(face_dir, fn)
         if not os.path.isfile(full_path):
@@ -542,22 +566,27 @@ def convert_face_folder_to_inner_cpk(
             ps3_xml = convert_face_xml_pc_to_ps3(plain)
             inner_entries.append((f"{rel_prefix}/{fn}", wesys_compress_ps3_asset(ps3_xml)))
         elif low.endswith(".dds"):
-            dds_opt = downsample_dds_mipmaps(plain, max_dim=max_dds_dim)
+            if len(plain) < 128 or plain[:4] != b"DDS ":
+                # Skip corrupt / non-DDS placeholder so PS3 RSX never hangs
+                continue
+            # Specular/roughness/eye maps only need max 256px on PS3 (matches official dt36_ps3.cpk VRAM budget)
+            tex_cap = max_dds_dim
+            if max_dds_dim > 256 and ("_spe" in low or "specular" in low or low.startswith("eye_")):
+                tex_cap = 256
+            dds_opt = downsample_dds_mipmaps(plain, max_dim=tex_cap, dds_tool=dds_tool)
             inner_entries.append((f"{rel_prefix}/{fn}", wesys_compress_ps3_asset(dds_opt)))
         elif low.endswith(".mtl"):
             inner_entries.append((f"{rel_prefix}/{fn}", wesys_compress_ps3_asset(plain)))
-        else:
-            inner_entries.append((f"{rel_prefix}/{fn}", raw))
     if not inner_entries:
         raise ValueError("Empty face folder")
     inner_cpk = build_official_ps3_cpk(inner_entries, align=2048)
     return (f"common/character0/model/character/face/real/{pid}.cpk", inner_cpk)
 
 
-def _worker_convert_one(args: Tuple[str, int, int]) -> Tuple[int, Optional[Tuple[str, bytes]], Optional[str]]:
-    fdir, pid, max_dds_dim = args
+def _worker_convert_one(args: Tuple[str, int, int, str]) -> Tuple[int, Optional[Tuple[str, bytes]], Optional[str]]:
+    fdir, pid, max_dds_dim, dds_tool = args
     try:
-        entry = convert_face_folder_to_inner_cpk(fdir, pid, max_dds_dim=max_dds_dim)
+        entry = convert_face_folder_to_inner_cpk(fdir, pid, max_dds_dim=max_dds_dim, dds_tool=dds_tool)
         return (pid, entry, None)
     except Exception as ex:
         return (pid, None, str(ex))
@@ -588,7 +617,8 @@ def main() -> int:
     parser.add_argument("--ids", default="162114,132933,165696,133543,127544", help="Comma-separated player IDs")
     parser.add_argument("--all", action="store_true", help="Convert ALL folders in --src-real")
     parser.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "..", "..", "cpk", "TEST_5_FACES_PS3.cpk"))
-    parser.add_argument("--max-dds", type=int, default=512, help="Max DDS width/height via lossless mipmap drop (0=disable)")
+    parser.add_argument("--max-dds", type=int, default=512, help="Max DDS width/height (0=disable)")
+    parser.add_argument("--dds-tool", default="", help="Optional path to dds_downsampler.exe for un-mipmapped/RGBA DDS")
     parser.add_argument("--workers", type=int, default=min(os.cpu_count() or 4, 8), help="Parallel worker processes")
     parser.add_argument("--split-mb", type=int, default=0, help="Split output into multi-part Data Pack CPKs of ~N MB each (writes to --out-dir)")
     parser.add_argument("--out-dir", default=os.path.join(os.path.dirname(__file__), "..", "data", "datapack"))
@@ -606,7 +636,7 @@ def main() -> int:
     print(f"[1/2] Converting {len(pids)} faces from {src_real} (workers={args.workers}, max_dds={args.max_dds})...", flush=True)
     t0 = time.time()
     errors: List[Tuple[int, str]] = []
-    work_items = [(os.path.join(src_real, str(pid)), pid, args.max_dds) for pid in pids]
+    work_items = [(os.path.join(src_real, str(pid)), pid, args.max_dds, args.dds_tool) for pid in pids]
 
     if args.split_mb > 0:
         out_dir = os.path.abspath(args.out_dir)
