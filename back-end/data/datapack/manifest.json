@@ -1,21 +1,117 @@
 {
   "enabled": true,
-  "version": "8.00",
+  "version": "9.00",
   "files": [
     {
-      "filename": "dt80_100E_ps3.cpk",
-      "size": 2246656,
-      "md5": "56085fc4467932080ba85d2a832f8f3c",
-      "sha256": "a8418491d004d368a0814538c59a0ea6e0447876f1ea913442922b520f4921b9",
-      "dlc_version": "100",
+      "filename": "dt80_901E_ps3.cpk",
+      "size": 469962752,
+      "md5": "2f988f2bfed179c0b6ca232200350343",
+      "sha256": "b871843aaadd8d03f493e6c92de0060619fedd469ebc9cee07825bab375508b4",
+      "dlc_version": "901",
       "required_program_version": 0
     },
     {
-      "filename": "dt80_800E_ps3.cpk",
-      "size": 21553152,
-      "md5": "288a42ceb697dd54aa771aff09bad8ca",
-      "sha256": "de9e81007a3246e629a4899ca872da21b578a2290b29a239cd740d5d2df331d7",
-      "dlc_version": "800",
+      "filename": "dt80_902E_ps3.cpk",
+      "size": 468998144,
+      "md5": "7d12205f40a338828647ea915f48891f",
+      "sha256": "94a6f355afd5d95ae4f5b30dcad83efe86e42e733879e10ddfd88719c514e500",
+      "dlc_version": "902",
+      "required_program_version": 0
+    },
+    {
+      "filename": "dt80_903E_ps3.cpk",
+      "size": 470665216,
+      "md5": "4ecce3f40d8ec51f448cb1aa9c1b51d1",
+      "sha256": "9e624104eeb7e46b80a6789d253dfd1c7dd6165e0027844584e7b4e3f3717f6d",
+      "dlc_version": "903",
+      "required_program_version": 0
+    },
+    {
+      "filename": "dt80_904E_ps3.cpk",
+      "size": 470702080,
+      "md5": "e9d625374857cf49ff814ce9f59fdbb0",
+      "sha256": "602b36529c9ad434a34cc62390f9b6f108556c9ddb566efb9faae6831def3b32",
+      "dlc_version": "904",
+      "required_program_version": 0
+    },
+    {
+      "filename": "dt80_905E_ps3.cpk",
+      "size": 471197696,
+      "md5": "b6d959761e172927934b325c37ff8b4a",
+      "sha256": "52db6f2c0b4b074bedfca9fcb7c849e64f986a5f7738a3addc39720a61a022d2",
+      "dlc_version": "905",
+      "required_program_version": 0
+    },
+    {
+      "filename": "dt80_906E_ps3.cpk",
+      "size": 471617536,
+      "md5": "576f8b4c063d49f3a7c330249092704e",
+      "sha256": "bf3de9bf645672494e8ef71c211338e0512503a69e3112e29053404d59636b03",
+      "dlc_version": "906",
+      "required_program_version": 0
+    },
+    {
+      "filename": "dt80_907E_ps3.cpk",
+      "size": 467238912,
+      "md5": "47c03a48ab67699d6e27af0664896405",
+      "sha256": "932099981f226b60cdb15b3b9d5536e87741c14f679f354fe3715b34f71e144d",
+      "dlc_version": "907",
+      "required_program_version": 0
+    },
+    {
+      "filename": "dt80_908E_ps3.cpk",
+      "size": 470276096,
+      "md5": "f4744194e573084e39c1c7caa2a588fd",
+      "sha256": "c39965aacf2b202c451306514cb5e78d10947384b4ccb7d0d8acf1dbbbb342f2",
+      "dlc_version": "908",
+      "required_program_version": 0
+    },
+    {
+      "filename": "dt80_909E_ps3.cpk",
+      "size": 470321152,
+      "md5": "b0138cda4f4b0ec09f8355d3068d6f28",
+      "sha256": "25c083162cfbd552227bc4a2c874e17c9367a607ce600b6b06f75797cadfe1db",
+      "dlc_version": "909",
+      "required_program_version": 0
+    },
+    {
+      "filename": "dt80_910E_ps3.cpk",
+      "size": 469981184,
+      "md5": "e436a90a6032490ce853870b45c7baea",
+      "sha256": "ff3b9fafa04d933c98b16635b0f1a835f3fe7ef672526104269a48f79be7977b",
+      "dlc_version": "910",
+      "required_program_version": 0
+    },
+    {
+      "filename": "dt80_911E_ps3.cpk",
+      "size": 471533568,
+      "md5": "866fb8d9dd55946b3ac74391aa94ff73",
+      "sha256": "61004ce3283c2edd9eb26ce2959103bde15a17cda3bff8c012e0d42df07086a1",
+      "dlc_version": "911",
+      "required_program_version": 0
+    },
+    {
+      "filename": "dt80_912E_ps3.cpk",
+      "size": 470835200,
+      "md5": "6b27d95783c6f4bc6c4b104e4da36485",
+      "sha256": "20e989805def160aead02a33ae31ae43488122bba0cd752a3a3ec7303a16a66f",
+      "dlc_version": "912",
+      "required_program_version": 0
+    },
+    {
+      "filename": "dt80_913E_ps3.cpk",
+      "size": 471271424,
+      "md5": "0cd3b2b31aad52bcc8920cf4bc497eb7",
+      "sha256": "3a23afc44727329b9171b95c3f4e01f0345378a51627f0589e1331941169ab7a",
+      "dlc_version": "913",
+      "required_program_version": 0
+    },
+    {
+      "filename": "dt80_914E_ps3.cpk",
+      "size": 103069696,
+      "md5": "c2befebdc59e9e7f52006bc18584d116",
+      "sha256": "dc946b2f3164dd1996658f7848662f6f880c1a89a4531843ab10a23871f47352",
+      "dlc_version": "914",
       "required_program_version": 0
     }
   ]

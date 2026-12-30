@@ -15,6 +15,7 @@ back-end/data/*.db-shm
 
 # File pes
 front-end/public/resource/*.pkg
+back-end/data/datapack/*.cpk
 
 #database pes
 dt200_console_all.cpk
