@@ -17,6 +17,7 @@ CBC_IV = 0xEA
 SERVER_NODE_ID = 1
 
 RETRANSMIT_INTERVAL_SECONDS = 0.20
+CHANNEL_ACK_HEARTBEAT_SECONDS = 0.5
 TICK_INTERVAL_SECONDS = 0.05
 MAX_CHUNK_BYTES_PER_PACKET = 1000
 MAX_RELIABLE_ITEM_LEN = 255
@@ -420,6 +421,7 @@ class _ChannelState:
     tx_next_seq: int = 0
     tx_unacked: Dict[int, Tuple[bytes, float]] = field(default_factory=dict)
     ack_dirty: bool = False
+    last_s2c_chunk_at: float = 0.0
 
 
 @dataclass
@@ -789,6 +791,7 @@ class GameRelayHandler:
             if not pending_items:
                 chunks_to_pack.append(encode_channel_chunk(ch, ch_state.rx_next_seq))
                 ch_state.ack_dirty = False
+                ch_state.last_s2c_chunk_at = now
                 continue
 
             # Split reliable items into chunks staying within MAX_CHUNK_BYTES_PER_PACKET
@@ -813,6 +816,7 @@ class GameRelayHandler:
                     encode_channel_chunk(ch, ch_state.rx_next_seq, reliable_segments=segs)
                 )
             ch_state.ack_dirty = False
+            ch_state.last_s2c_chunk_at = now
 
         # Pack chunks into one or more UDP packets
         if chunks_to_pack:
@@ -853,6 +857,7 @@ class GameRelayHandler:
         ch: int,
         delivery: str,
         payload: bytes,
+        now: float,
         outgoing: List[OutgoingItem],
     ) -> None:
         if target.send_fn is None:
@@ -862,6 +867,7 @@ class GameRelayHandler:
         unrel1 = [payload] if delivery == 'unrel1' else None
         chunk = encode_channel_chunk(ch, ch_state.rx_next_seq, unrel0=unrel0, unrel1=unrel1)
         ch_state.ack_dirty = False
+        ch_state.last_s2c_chunk_at = now
         pong_seq = target.pending_pongs.popleft() if target.pending_pongs else None
         body = encode_transport_body(target.tx_pkt_seq, chunk, pong_seq=pong_seq)
         target.tx_pkt_seq = (target.tx_pkt_seq + 1) & 0xFFFFFFFF
@@ -874,6 +880,7 @@ class GameRelayHandler:
         ch: int,
         delivery: str,
         payload: bytes,
+        now: float,
         outgoing: List[OutgoingItem],
         flush_targets: Set[Tuple[str, int]],
     ) -> None:
@@ -882,9 +889,9 @@ class GameRelayHandler:
             flush_targets.add(target.addr)
         elif delivery == 'reliable':
             # Oversized reliable payload (>255B item limit): emit via unrel0
-            self._emit_unreliable_unlocked(target, ch, 'unrel0', payload, outgoing)
+            self._emit_unreliable_unlocked(target, ch, 'unrel0', payload, now, outgoing)
         else:
-            self._emit_unreliable_unlocked(target, ch, delivery, payload, outgoing)
+            self._emit_unreliable_unlocked(target, ch, delivery, payload, now, outgoing)
         self.relayed_packets += 1
 
     def _handle_control_or_data_unlocked(
@@ -903,6 +910,9 @@ class GameRelayHandler:
             if item == b'\x80' and not sess.link_syn_received:
                 sess.link_syn_received = True
                 self._enqueue_reliable_unlocked(sess, CONTROL_LINKUP_CHANNEL, b'\x90')
+            elif item == b'\x08':
+                # LinkUp keepalive ping (bit 4) -> reply keepalive pong (bit 5) per 0x017e7860..0x017e787c
+                self._enqueue_reliable_unlocked(sess, CONTROL_LINKUP_CHANNEL, b'\x04')
             elif item != b'\x10':
                 self._log_diag_unlocked(
                     sess, logging.INFO,
@@ -923,7 +933,8 @@ class GameRelayHandler:
             cmd, target_ch = item[0], item[1]
             if cmd == 0x80:  # OPEN
                 sess.opened_channels.add(target_ch)
-                sess.channels.setdefault(target_ch, _ChannelState())
+                ch_state = sess.channels.setdefault(target_ch, _ChannelState())
+                ch_state.last_s2c_chunk_at = 0.0
                 self._enqueue_reliable_unlocked(
                     sess, CONTROL_NEGOTIATOR_CHANNEL, bytes([0x90, target_ch])
                 )
@@ -955,7 +966,7 @@ class GameRelayHandler:
                 if buffered:
                     for payload in buffered:
                         self._forward_to_target_unlocked(
-                            sess, target_ch, 'reliable', payload, outgoing, flush_targets
+                            sess, target_ch, 'reliable', payload, now, outgoing, flush_targets
                         )
                     logging.info(
                         '[GameRelay:3479] Flushed %d buffered reliable item(s) on ch=0x%02x to %s:%s (node=%s)',
@@ -964,6 +975,9 @@ class GameRelayHandler:
             elif cmd == 0x40:  # CLOSE (ACK-only, no reply message per PCAP #1769..#1826)
                 sess.opened_channels.discard(target_ch)
                 sess.pending_before_open.pop(target_ch, None)
+                closed_state = sess.channels.get(target_ch)
+                if closed_state is not None:
+                    closed_state.last_s2c_chunk_at = 0.0
                 logging.info(
                     '[GameRelay:3479] CLOSE ch=0x%02x from %s:%s (node=%s, room=%s)',
                     target_ch, sess.addr[0], sess.addr[1], sess.node_id, sess.room_id,
@@ -1038,7 +1052,7 @@ class GameRelayHandler:
                     matched = True
                     if ch in target.opened_channels:
                         self._forward_to_target_unlocked(
-                            target, ch, delivery, out_payload, outgoing, flush_targets
+                            target, ch, delivery, out_payload, now, outgoing, flush_targets
                         )
                         logging.info(
                             '[GameRelay:3479] Relay ch=0x%02x %s %s(node=%s)->%s(node=%s) room=%s len=%s',
@@ -1075,7 +1089,7 @@ class GameRelayHandler:
                     matched += 1
                     if ch in target.opened_channels:
                         self._forward_to_target_unlocked(
-                            target, ch, delivery, out_payload, outgoing, flush_targets
+                            target, ch, delivery, out_payload, now, outgoing, flush_targets
                         )
                         if ch in (0x0A, 0x0C, 0x0F):
                             logging.info(
@@ -1107,7 +1121,7 @@ class GameRelayHandler:
                 if target is not sess and target.room_id == sess.room_id:
                     if ch in target.opened_channels:
                         self._forward_to_target_unlocked(
-                            target, ch, delivery, item, outgoing, flush_targets
+                            target, ch, delivery, item, now, outgoing, flush_targets
                         )
                         logging.debug(
                             '[GameRelay:3479] Relay ch=0x%02x %s %s(node=%s)->%s(node=%s) room=%s len=%s',
@@ -1320,6 +1334,18 @@ class GameRelayHandler:
                 ]
                 for seq in acked_seqs:
                     ch_state.tx_unacked.pop(seq, None)
+
+                # Prime/refresh S->C chunk header on opened non-LinkUp/Negotiator channels
+                # so ProtocolChannel sets has_received_peer_ack (+0x220 = 1) per 0x017d5d24..0x017d5d3c.
+                if (
+                    ch in sess.opened_channels
+                    and ch not in (CONTROL_LINKUP_CHANNEL, CONTROL_NEGOTIATOR_CHANNEL)
+                    and (
+                        ch_state.last_s2c_chunk_at == 0.0
+                        or (now - ch_state.last_s2c_chunk_at) >= CHANNEL_ACK_HEARTBEAT_SECONDS
+                    )
+                ):
+                    ch_state.ack_dirty = True
 
                 # Buffer and drain reliable items in order
                 reliable_items = chunk['reliable']

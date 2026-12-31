@@ -624,3 +624,47 @@ Verifikasi `force_decompile` pada `0x012ee6d0`, `0x00cce52c`, `0x017e875c`, `0x0
 - **Sudah diperiksa & dikerjakan:** analisis log live `2026-12-31` (`09:23..09:30`), lokalisasi `GNCX370` (`0x00bde588` / `0x00bdccd8`), verifikasi ulang codec `/EBOOT.ELF` (`0x017b03d8`, `0x017b0760`, `0x017fb790`, `0x017f968c`, `0x017fb254`), perbandingan `komunitas_3479.pcap`, penambahan instrumentasi diagnostik rate-limited di `gamerelay_server.py`, serta perbaikan push `UPDATE` di `CMD_LEAVE_ROOM`.
 - **Belum diperiksa:** output log `[GameRelay:3479]` dari uji live 10–15 detik di Ubuntu lokal setelah patch Sesi 9.
 - **Langkah berikutnya:** pull/restart server Ubuntu lokal, lakukan **1 kali join Team Play selama 10–15 detik** (tidak perlu menunggu 60 detik penuh), lalu periksa baris `[GameRelay:3479]` di `back-end/logs/pes_server.log` untuk melihat isi tepat paket `44..47B`/`26B` dan alasan `Ch 0x0f`/`0x0e` tidak diteruskan.
+
+---
+
+## Sesi 10 — Akar Masalah `GNCX370` Ditemukan: Gerbang `ProtocolChannel+0x220` & KeepAlive `0x08 -> 0x04` (`2026-12-31`)
+
+### Fakta (log live Ubuntu `2026-12-31 10:42..10:55` pasca-patch Sesi 9)
+
+- **Tidak ada error transport/routing:** nol `Decode FAIL`, `Transport parse FAIL`, `Chunk trailing`, `Dup reliable`, `C->S ch=0x05`, `Sink`, `Drop`, `Unmatched`, maupun `Unknown ch`.
+- **Paket `44..47B` tiap `5.0s` teridentifikasi:** `LinkUp ch=0x00 reliable from 192.168.1.71/68 (len=1, hex=08)`.
+- **Nol paket `Ch 0x0e` / `Ch 0x0f` dari kedua PS3:** baik host (`.71`) maupun joiner (`.68`) sudah membuka `Ch 0x05/0x0e/0x0f` dan menerima `01c382`/`01c283`, namun tidak satu pun mengirim data `Ch 0x0e`/`0x0f`.
+- **Reproduksi tepat `60.1s` → `CLOSE 0x0e/0x0f/0x05` → `GNCX370` (3 percobaan):**
+  - Try 1 (`node=3`): `OPEN 0x0e/0x0f` `10:43:25,768` → `CLOSE` `10:44:25,895` (`+60.127s`) → `Room update None` `10:44:46,778`.
+  - Try 2 (`node=4`): `OPEN 0x0e/0x0f` `10:52:08,420` → `CLOSE` `10:53:08,543` (`+60.123s`) → `Room update None` `10:53:29,072`.
+  - Try 3 (`node=5`): `OPEN 0x0e/0x0f` `10:54:04,973` → `CLOSE` `10:55:05,097` (`+60.124s`) → `Room update None` `10:55:25,673`.
+
+### Fakta (disassembly langsung `decrypted file/EBOOT.ELF`)
+
+- **Gerbang kirim `ProtocolChannel+0x220` (`has_received_peer_ack`):**
+  - Saat kanal baru dibuka, `0x017d4d90` menginisialisasi `*(sender+0x160)` (alias `*(channel+0x220)`) ke **`0`**.
+  - Baik jalur `Send` (`0x017e1184` → `0x017e12bc`) maupun `Drain` periodik (`0x017e0e90` → `0x017e0eec`, dipanggil dari `0x017e4d14`) memeriksa `0x017c9988` → `0x017d1b88` (`lbz r5, 0x220(ch)`).
+  - Selama `*(ch+0x220) == 0`, **tidak ada byte yang pernah diteruskan ke `0x017c7cc4` (kawat UDP)** — pesan `Type 0x10` di `Ch 0x0f` tertahan di buffer perangkat lunak hingga timeout `60,000 ms` (`0xEA60` di `0x00bdcd38` → `GNCX370` di `0x00bde588`).
+- **Satu-satunya pembuka gerbang (`0x017d5ca4` / `OnAck`):**
+  - Dipanggil oleh `0x017d8000` → `0x017d190c` → `0x017d67d4`.
+  - Pada `0x017d5d24..0x017d5d3c` terdapat kasus khusus: bahkan ketika `received_ack_seq == 0`, **header chunk `S->C` pertama** untuk kanal tersebut (mis. `e0e000000000` untuk `Ch 0x0e`, `f0f000000000` untuk `Ch 0x0f`) langsung menyetel `*(ch+0x220) = 1`, membuka `Send` dan `Drain`.
+  - Catatan timing di `0x017d7f74..0x017d7fec`: jika header `S->C` datang *sebelum* klien memproses `90 ch` dan mendaftarkan kanal ke `*(r28+0x10c)`, chunk tersebut diabaikan (error 4). Mengirimnya tepat setelah klien mengirim chunk `C->S` pertamanya pada kanal itu menjamin kanal sudah terdaftar.
+- **LinkUp KeepAlive `0x08` → `0x04`:**
+  - `Ch 0x00` `0x08` (bit 4) adalah KeepAlive Ping periodik `5.0s`; `0x017e7860..0x017e787c` + `0x017ce748` mengharapkan balasan reliable `0x04` (bit 5, KeepAlive Pong).
+- **Korelasi `teamplay_komunitas.pcap` & `komunitas_3479.pcap`:** server resmi tidak pernah mengirim `S->C` untuk `Ch 0x0e`/`0x0f` saat pemain masih sendirian (karena klien juga tidak mengirim `C->S` data `Ch 0x0e`/`0x0f`), dan terus mengirim `Ch 0x00` `90` tiap ~60ms sehingga klien tidak pernah memicu `0x08`.
+
+### Perbaikan yang diterapkan
+
+1. **`back-end/network/gamerelay_server.py`:**
+   - Menambahkan `CHANNEL_ACK_HEARTBEAT_SECONDS = 0.5` dan field `_ChannelState.last_s2c_chunk_at`.
+   - Mengirim/menyegarkan header chunk `S->C` ACK-only pada kanal yang sudah `OPEN` (selain `Ch 0x00`/`0x01`) saat menerima chunk `C->S` pertama atau jika idle `>= 0.5s`, guna membuka gerbang `*(ProtocolChannel+0x220) = 1`.
+   - Memperbarui `last_s2c_chunk_at = now` di `_flush_session_unlocked` (ACK-only maupun reliable) dan `_emit_unreliable_unlocked`, serta meresetnya ke `0.0` saat `OPEN` dan `CLOSE`.
+   - Membalas `Ch 0x00` `b'\x08'` (KeepAlive Ping) dengan reliable `b'\x04'` (KeepAlive Pong).
+2. **`back-end/tests/verify_pes2018.py`:**
+   - Menambahkan `test_29_gamerelay_channel_ack_priming_and_keepalive_pong`.
+
+### Ledger sesi: sudah diperiksa / belum diperiksa / langkah berikutnya
+
+- **Sudah diperiksa & dikerjakan:** analisis log live `2026-12-31 10:42..10:55`, pelacakan penuh pipeline kirim `Ch 0x0f` di `/EBOOT.ELF` (`0x00bdccd8` → `0x00c9f094` → `0x00c9e220` → `0x00ca5d70` → `0x017ad4ac` → `0x017e1184` → `0x017c9988` → `0x017d1b88`), konfirmasi `OnAck` (`0x017d5d24..0x017d5d3c`), konfirmasi `Ch 0x00` `0x08 -> 0x04` (`0x017e7860..0x017e787c`), serta implementasi patch + unit test.
+- **Belum diperiksa:** uji live 2 PS3 di server Ubuntu lokal setelah patch Sesi 10.
+- **Langkah berikutnya:** push/pull/restart server Ubuntu lokal, ulangi join Team Play 2 PS3, dan cek apakah `Relay ch=0x0f` / `Relay ch=0x0e` kini muncul di `back-end/logs/pes_server.log`.

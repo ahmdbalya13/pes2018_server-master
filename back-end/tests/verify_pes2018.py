@@ -2356,6 +2356,79 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(room_data['gamer'][0]['pid'], p1_pid)
             self.assertEqual(room_data['gamer'][0]['is_room_owner'], 'YES')
 
+    def test_29_gamerelay_channel_ack_priming_and_keepalive_pong(self):
+        from network.gamerelay_server import parse_channel_chunks_ex
+
+        room_by_ip = {'10.3.0.1': 900}
+        gr = GameRelayHandler(teamplay_room_lookup=room_by_ip.get, enable_tick_thread=False)
+        try:
+            sent = {}
+            send_cb = lambda b, a: sent.setdefault(a, []).append(b)
+            addr = ('10.3.0.1', 42001)
+            gr.handle_packet(b'\x01\x02\x03\x04\x05\x06\x07', addr, send_cb)
+            key = decode_key_exchange_259b(sent.pop(addr)[0])
+
+            def send_c2s(pseq, chunk_bytes):
+                gr.handle_packet(
+                    encode_state4_packet(encode_transport_body(pseq, chunk_bytes), key),
+                    addr,
+                    send_cb,
+                )
+
+            def drain_s2c_chunks():
+                out = []
+                for pkt in sent.pop(addr, []):
+                    dec = decode_state4_packet(pkt, key)
+                    self.assertIsNotNone(dec)
+                    tp = parse_transport_body(dec[1])
+                    self.assertIsNotNone(tp)
+                    chunks, consumed = parse_channel_chunks_ex(tp[3])
+                    self.assertEqual(consumed, len(tp[3]))
+                    out.extend(chunks)
+                return out
+
+            # LinkUp SYN -> 0x90, then OPEN 0x05, 0x0e, 0x0f
+            send_c2s(0, encode_channel_chunk(0x00, 0, reliable_segments=[(0, [b'\x80'])]))
+            drain_s2c_chunks()
+            send_c2s(1, encode_channel_chunk(0x01, 0, reliable_segments=[(0, [b'\x80\x05'])]))
+            send_c2s(2, encode_channel_chunk(0x01, 1, reliable_segments=[(1, [b'\x80\x0e', b'\x80\x0f'])]))
+            drain_s2c_chunks()
+
+            # 1. First empty C->S chunks on opened 0x0e and 0x0f must emit S->C ACK-only priming headers
+            # (unlocking ProtocolChannel+0x220 = 1 per 0x017d5d24..0x017d5d3c)
+            send_c2s(3, encode_channel_chunk(0x0E, 0) + encode_channel_chunk(0x0F, 0))
+            priming = drain_s2c_chunks()
+            primed_chs = {c['ch']: c for c in priming}
+            self.assertIn(0x0E, primed_chs)
+            self.assertIn(0x0F, primed_chs)
+            self.assertEqual(primed_chs[0x0E]['ack_seq'], 0)
+            self.assertEqual(primed_chs[0x0E]['reliable'], [])
+            self.assertEqual(primed_chs[0x0F]['ack_seq'], 0)
+            self.assertEqual(primed_chs[0x0F]['reliable'], [])
+            # Verify raw wire bytes match e0e000000000 / f0f000000000
+            self.assertEqual(encode_channel_chunk(0x0E, 0).hex(), 'e0e000000000')
+            self.assertEqual(encode_channel_chunk(0x0F, 0).hex(), 'f0f000000000')
+
+            # 2. Immediate second empty C->S chunk (< 0.5s) must NOT spam ACK-only packets
+            send_c2s(4, encode_channel_chunk(0x0E, 0) + encode_channel_chunk(0x0F, 0))
+            self.assertEqual(drain_s2c_chunks(), [])
+
+            # 3. After >= 0.5s idle, ACK-only heartbeat refreshes once
+            sess = gr._sessions[addr]
+            sess.channels[0x0E].last_s2c_chunk_at -= 0.6
+            sess.channels[0x0F].last_s2c_chunk_at -= 0.6
+            send_c2s(5, encode_channel_chunk(0x0E, 0) + encode_channel_chunk(0x0F, 0))
+            refreshed = {c['ch'] for c in drain_s2c_chunks()}
+            self.assertEqual(refreshed, {0x0E, 0x0F})
+
+            # 4. Ch 0x00 KeepAlive Ping (0x08) must receive reliable KeepAlive Pong (0x04)
+            send_c2s(6, encode_channel_chunk(0x00, 1, reliable_segments=[(1, [b'\x08'])]))
+            ka_chunks = drain_s2c_chunks()
+            ch0_rel = [item for c in ka_chunks if c['ch'] == 0x00 for _, item in c['reliable']]
+            self.assertIn(b'\x04', ch0_rel)
+        finally:
+            gr.stop()
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
