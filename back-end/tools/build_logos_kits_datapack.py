@@ -1,0 +1,311 @@
+"""
+Build Server-Side Data Pack CPK for Real Club Names (Team.bin), Logos (dt15), Kits (dt34), and Balls.
+
+Combines:
+  1. Licensed Team.bin built from dt10_ps3.dat (renaming unlicensed clubs using Konami's internal
+     real names + clean overrides, updating 3-letter scoreboard codes, and setting bit 0x40
+     license flag for every team that has *_realUni.bin in dt34_ps3.cpk).
+  2. Real Club & Competition Logos from USRDIR_dt15_ps3.cpk (flag/ + emblemLc/), automatically
+     aliasing emblem_XXXX_f[_l].png -> emblem_XXXX_r[_l].png so licensed teams always load them.
+  3. Match Balls from USRDIR_dt15_ps3.cpk (common/render/model/ball/).
+  4. Real Kits/Uniforms from USRDIR_dt34_ps3.cpk (uniform/team/ + uniform/texture/), optionally
+     capping >1024px DDS kit textures to official PS3 1024x1024 for PS3 RAM safety.
+  5. Embeds common/etc/version/version_dp.bin and updates back-end/data/datapack/manifest.json.
+"""
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+import hashlib
+import json
+import os
+import struct
+import sys
+import time
+from typing import Dict, List, Set, Tuple
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from build_live_update import read_cpk_files
+from convert_faces_pc_to_ps3 import (
+    build_official_ps3_cpk,
+    downsample_dds_mipmaps,
+    unzlib_any_wesys,
+    wesys_compress_ps3_asset,
+)
+
+# Clean display name & 3-letter scoreboard overrides for major unlicensed clubs
+CLUB_NAME_OVERRIDES: Dict[int, Tuple[str, str]] = {
+    100: ("MANCHESTER UNITED", "MUN"),
+    102: ("CHELSEA FC", "CHE"),
+    104: ("LEEDS UNITED", "LEE"),
+    105: ("WEST HAM UNITED", "WHU"),
+    106: ("NEWCASTLE UNITED", "NEW"),
+    107: ("ASTON VILLA", "AVL"),
+    109: ("REAL MADRID", "RMA"),
+    111: ("DEPORTIVO LA CORUÑA", "DEP"),
+    120: ("JUVENTUS FC", "JUV"),
+    123: ("PARMA CALCIO", "PAR"),
+    173: ("MANCHESTER CITY", "MCI"),
+    177: ("EVERTON FC", "EVE"),
+    179: ("TOTTENHAM HOTSPUR", "TOT"),
+    187: ("BRESCIA CALCIO", "BRE"),
+    194: ("REAL BETIS", "BET"),
+    195: ("CELTA VIGO", "CEL"),
+    196: ("REAL SOCIEDAD", "RSO"),
+    201: ("BIRMINGHAM CITY", "BIR"),
+    202: ("BOLTON WANDERERS", "BOL"),
+    204: ("LEICESTER CITY", "LEI"),
+    205: ("MIDDLESBROUGH", "MID"),
+    207: ("SOUTHAMPTON FC", "SOU"),
+    208: ("WOLVERHAMPTON", "WOL"),
+    235: ("EMPOLI FC", "EMP"),
+    238: ("PALERMO FC", "PAL"),
+    258: ("ATHLETIC CLUB", "ATH"),
+    259: ("RCD ESPANYOL", "ESP"),
+    260: ("MÁLAGA CF", "MAL"),
+    263: ("CA OSASUNA", "OSA"),
+    265: ("SEVILLA FC", "SEV"),
+    266: ("REAL VALLADOLID", "VLL"),
+    267: ("VILLARREAL CF", "VIL"),
+    268: ("REAL ZARAGOZA", "ZAR"),
+    317: ("ASCOLI CALCIO", "ASC"),
+    319: ("FC BARI", "BAR"),
+    328: ("PESCARA CALCIO", "PES"),
+    331: ("TERNANA CALCIO", "TER"),
+    357: ("UD ALMERÍA", "ALM"),
+    359: ("CÓRDOBA CF", "COR"),
+    362: ("GETAFE CF", "GET"),
+    363: ("SPORTING GIJÓN", "SPG"),
+    364: ("UD LAS PALMAS", "LPA"),
+    366: ("LEVANTE UD", "LEV"),
+    368: ("CD NUMANCIA", "NUM"),
+    370: ("RAYO VALLECANO", "RAY"),
+    377: ("BRIGHTON & HOVE ALBION", "BHA"),
+    378: ("BURNLEY FC", "BUR"),
+    379: ("CARDIFF CITY", "CAR"),
+    382: ("CRYSTAL PALACE", "CRY"),
+    383: ("DERBY COUNTY", "DER"),
+    386: ("IPSWICH TOWN", "IPS"),
+    387: ("MILLWALL FC", "MIL"),
+    388: ("NORWICH CITY", "NOR"),
+    389: ("NOTTINGHAM FOREST", "NFO"),
+    391: ("READING FC", "REA"),
+    394: ("SHEFFIELD WEDNESDAY", "SHW"),
+    395: ("STOKE CITY", "STK"),
+    396: ("SUNDERLAND AFC", "SUN"),
+    398: ("WATFORD FC", "WAT"),
+    399: ("WEST BROMWICH ALBION", "WBA"),
+    1327: ("QUEENS PARK RANGERS", "QPR"),
+    1589: ("HULL CITY", "HUL"),
+    1909: ("SWANSEA CITY", "SWA"),
+    2610: ("HUDDERSFIELD TOWN", "HUD"),
+    4071: ("AFC BOURNEMOUTH", "BOU"),
+    4180: ("BRENTFORD FC", "BRE"),
+    4192: ("PRESTON NORTH END", "PNE"),
+    4194: ("SHEFFIELD UNITED", "SHU"),
+    4220: ("BRISTOL CITY", "BRC"),
+    4272: ("CD LEGANÉS", "LEG"),
+    4288: ("GIRONA FC", "GIR"),
+    4145: ("DEPORTIVO ALAVÉS", "ALA"),
+    4146: ("SD EIBAR", "EIB"),
+    4147: ("CD TENERIFE", "TEN"),
+    4260: ("REAL OVIEDO", "OVI"),
+    4308: ("CÁDIZ CF", "CAD"),
+    4314: ("SD HUESCA", "HUE"),
+}
+
+SKIP_INTERNAL_PREFIXES = ("FAKE", "MASTERLEAGUE", "PES_UNITED", "WE_UNITED", "CLASSIC", "WORLD", "EUROPE")
+
+
+def build_licensed_team_bin(dt10_path: str, real_uni_tids: Set[int]) -> Tuple[bytes, int, int]:
+    """
+    Patch Team.bin from dt10_ps3.dat:
+      - Rename unlicensed real clubs (off 234) and 3-letter code (off 1248).
+      - Set license flag (byte 23 |= 0x40) for every team with *_realUni.bin in dt34_ps3.cpk.
+    """
+    dt10_files = read_cpk_files(dt10_path)
+    raw = bytearray(unzlib_any_wesys(dt10_files["common/etc/pesdb/Team.bin"]))
+    n = len(raw) // 1400
+    renamed = 0
+    licensed = 0
+
+    for i in range(n):
+        base = i * 1400
+        tid = struct.unpack(">I", raw[base + 8 : base + 12])[0]
+        is_lic = (raw[base + 23] & 0x40) != 0
+
+        if not is_lic and tid >= 100:
+            new_name = ""
+            new_abbr = ""
+            if tid in CLUB_NAME_OVERRIDES:
+                new_name, new_abbr = CLUB_NAME_OVERRIDES[tid]
+            else:
+                int_nm = " ".join(
+                    p.decode("utf-8", "ignore")
+                    for p in raw[base + 654 : base + 748].split(b"\x00")
+                    if p
+                ).strip()
+                int_clean = int_nm.replace("_", " ").strip()
+                if int_clean and not any(int_clean.upper().startswith(px) for px in SKIP_INTERNAL_PREFIXES):
+                    # Skip national teams (already have real names) and generic fake placeholders
+                    cur_nm = raw[base + 234 : base + 304].split(b"\x00")[0].decode("utf-8", "ignore").strip()
+                    if cur_nm.upper() != int_clean.upper():
+                        new_name = int_clean
+                        new_abbr = raw[base + 748 : base + 754].split(b"\x00")[0].decode("utf-8", "ignore").strip()[:3]
+
+            if new_name:
+                enc = new_name.encode("utf-8")[:69]
+                raw[base + 234 : base + 304] = enc + b"\x00" * (70 - len(enc))
+                renamed += 1
+            if new_abbr:
+                aenc = new_abbr.encode("ascii", "ignore")[:3]
+                raw[base + 1248 : base + 1252] = aenc + b"\x00" * (4 - len(aenc))
+
+        if not is_lic and tid in real_uni_tids:
+            raw[base + 23] |= 0x40
+            licensed += 1
+
+    return wesys_compress_ps3_asset(bytes(raw)), renamed, licensed
+
+
+def _worker_opt_dds(args: Tuple[str, bytes, int, str]) -> Tuple[str, bytes, bool]:
+    path, raw, max_dim, dds_tool = args
+    plain = unzlib_any_wesys(raw)
+    if len(plain) >= 128 and plain[:4] == b"DDS ":
+        h, w = struct.unpack_from("<2I", plain, 12)
+        if max(w, h) > max_dim:
+            opt = downsample_dds_mipmaps(plain, max_dim=max_dim, dds_tool=dds_tool)
+            if len(opt) < len(plain):
+                return (path, wesys_compress_ps3_asset(opt), True)
+    return (path, raw, False)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build Server-Side Data Pack CPK for Logos, Team Names, Kits & Balls")
+    parser.add_argument("--dt10", default=r"pes2018_server-master\decrypted file\dt10_ps3.dat")
+    parser.add_argument("--dt15", default=r"pes2018_server-master\cpk\OPTION FILE PES 2018 - BLUS31612 - v1.00 - TA\USRDIR_dt15_ps3.cpk")
+    parser.add_argument("--dt34", default=r"pes2018_server-master\cpk\OPTION FILE PES 2018 - BLUS31612 - v1.00 - TA\USRDIR_dt34_ps3.cpk")
+    parser.add_argument("--out-dir", default=r"pes2018_server-master\back-end\data\datapack")
+    parser.add_argument("--manifest", default=r"pes2018_server-master\back-end\data\datapack\manifest.json")
+    parser.add_argument("--dlc-num", type=int, default=1011)
+    parser.add_argument("--dp-version", default="11.00")
+    parser.add_argument("--max-kit-dds", type=int, default=1024, help="Max kit DDS dimension (1024=official PS3 HD, 0=keep original)")
+    parser.add_argument("--dds-tool", default="")
+    parser.add_argument("--workers", type=int, default=min(os.cpu_count() or 4, 8))
+    args = parser.parse_args()
+
+    t0 = time.time()
+    print("[1/4] Reading dt15_ps3.cpk (logos & balls) and dt34_ps3.cpk (kits)...", flush=True)
+    f15 = read_cpk_files(args.dt15)
+    f34 = read_cpk_files(args.dt34)
+
+    # Identify all team IDs that have *_realUni.bin in dt34_ps3.cpk
+    real_uni_tids: Set[int] = set()
+    for path in f34:
+        if "/uniform/team/" in path and path.endswith("_realUni.bin"):
+            parts = path.split("/")
+            if len(parts) >= 2 and parts[-2].isdigit():
+                real_uni_tids.add(int(parts[-2]))
+    print(f"      Found {len(real_uni_tids)} teams with *_realUni.bin in dt34_ps3.cpk", flush=True)
+
+    print("[2/4] Building licensed Team.bin from dt10_ps3.dat...", flush=True)
+    team_bin_comp, renamed, licensed = build_licensed_team_bin(args.dt10, real_uni_tids)
+    print(f"      Team.bin ready: {renamed} clubs renamed, {licensed} teams licensed (bit 0x40)", flush=True)
+
+    entries: Dict[str, bytes] = {}
+    entries["common/etc/pesdb/Team.bin"] = team_bin_comp
+
+    # Add logos (flag/ + emblemLc/) and balls from dt15
+    logo_count = 0
+    alias_count = 0
+    ball_count = 0
+    for path, raw in f15.items():
+        if path.startswith("common/render/symbol/flag/") or path.startswith("common/render/symbol/emblemLc/"):
+            entries[path] = raw
+            logo_count += 1
+        elif path.startswith("common/render/model/ball/"):
+            entries[path] = raw
+            ball_count += 1
+
+    # Alias emblem_XXXX_f.png -> emblem_XXXX_r.png (and _f_l.png -> _r_l.png) so licensed teams load real crests
+    for path in list(entries.keys()):
+        if path.startswith("common/render/symbol/flag/emblem_"):
+            if path.endswith("_f.png"):
+                r_path = path[:-6] + "_r.png"
+                if r_path not in entries:
+                    entries[r_path] = entries[path]
+                    alias_count += 1
+            elif path.endswith("_f_l.png"):
+                r_path = path[:-8] + "_r_l.png"
+                if r_path not in entries:
+                    entries[r_path] = entries[path]
+                    alias_count += 1
+    print(f"      Added {logo_count} logos (+{alias_count} _r aliases) and {ball_count} ball files from dt15", flush=True)
+
+    # Add uniforms from dt34 (optionally capping >1024px DDS kit textures to 1024x1024)
+    kit_bins = 0
+    dds_work: List[Tuple[str, bytes, int, str]] = []
+    for path, raw in f34.items():
+        if not path.startswith("common/character0/model/character/uniform/"):
+            continue
+        if path.lower().endswith(".dds") and args.max_kit_dds > 0:
+            dds_work.append((path, raw, args.max_kit_dds, args.dds_tool))
+        else:
+            entries[path] = raw
+            kit_bins += 1
+
+    print(f"[3/4] Processing {len(dds_work)} kit DDS textures (max_dim={args.max_kit_dds}, workers={args.workers})...", flush=True)
+    resized_cnt = 0
+    if dds_work:
+        with ProcessPoolExecutor(max_workers=args.workers) as pool:
+            for idx, (path, data, was_resized) in enumerate(pool.map(_worker_opt_dds, dds_work, chunksize=16), 1):
+                entries[path] = data
+                if was_resized:
+                    resized_cnt += 1
+                if idx % 1000 == 0 or idx == len(dds_work):
+                    print(f"      Kit DDS progress: {idx}/{len(dds_work)} (resized={resized_cnt}) | {time.time()-t0:.1f}s", flush=True)
+
+    # Embed version_dp.bin
+    ver_dp = (args.dp_version.encode("ascii") + b"\x00" * 16)[:16]
+    entries["common/etc/version/version_dp.bin"] = ver_dp
+
+    fname = f"dt80_{args.dlc_num}E_ps3.cpk"
+    out_path = os.path.join(os.path.abspath(args.out_dir), fname)
+    print(f"[4/4] Packing {len(entries)} entries -> {out_path}...", flush=True)
+    cpk_bytes = build_official_ps3_cpk(list(entries.items()), align=2048)
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "wb") as f:
+        f.write(cpk_bytes)
+
+    md5_hex = hashlib.md5(cpk_bytes).hexdigest()
+    sha256_hex = hashlib.sha256(cpk_bytes).hexdigest()
+    print(f"      Built {fname}: {len(cpk_bytes):,} B ({len(cpk_bytes)/1024/1024:.2f} MB) | MD5={md5_hex}", flush=True)
+
+    # Update manifest.json (preserve existing parts, replace/append this dlc_num)
+    manifest_path = os.path.abspath(args.manifest)
+    if os.path.exists(manifest_path):
+        with open(manifest_path, "r", encoding="utf-8") as mf:
+            manifest = json.load(mf)
+    else:
+        manifest = {"enabled": True, "version": args.dp_version, "files": []}
+
+    new_entry = {
+        "filename": fname,
+        "size": len(cpk_bytes),
+        "md5": md5_hex,
+        "sha256": sha256_hex,
+        "dlc_version": str(args.dlc_num),
+        "required_program_version": 0,
+    }
+    files_list = [x for x in manifest.get("files", []) if x.get("filename") != fname]
+    files_list.append(new_entry)
+    manifest["enabled"] = True
+    manifest["version"] = args.dp_version
+    manifest["files"] = files_list
+    with open(manifest_path, "w", encoding="utf-8") as mf:
+        json.dump(manifest, mf, indent=2)
+
+    print(f"DONE in {time.time()-t0:.1f}s! Updated {manifest_path} -> version={args.dp_version} ({len(files_list)} parts total)", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
