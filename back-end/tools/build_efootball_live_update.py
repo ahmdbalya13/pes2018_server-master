@@ -275,7 +275,8 @@ def main() -> int:
         default=os.path.join(os.path.dirname(__file__), "..", "data", "livedata"),
     )
     parser.add_argument("--clubs", default="108,109,173,101,103", help="Comma-separated club team_ids to update")
-    parser.add_argument("--all-clubs", action="store_true", help="Update ALL matching club teams (excluding National Teams)")
+    parser.add_argument("--all-clubs", action="store_true", help="Update ALL matching club teams")
+    parser.add_argument("--include-national", action="store_true", help="Also update ALL matching National Teams (capped at 23 players/team)")
     parser.add_argument("--update-existing", action="store_true", help="Also update 22 stats of existing PES 2018 players in target clubs")
     parser.add_argument(
         "--dt36",
@@ -376,7 +377,7 @@ def main() -> int:
             ef_base_recs[u64] = rec
     print(f"      eFootball: {len(ef_base_recs)} base player binary recs, {len(ef_players_csv)} CSV players.")
 
-    # 3. Determine target clubs (never overwrite National Teams or fake/editable clubs in --all-clubs)
+    # 3. Determine target clubs & optional National Teams
     common_clubs = sorted(
         t for t in (set(ef_teams_csv) & set(p18_teams))
         if t not in p18_national_tids and t not in p18_fake_tids and t in ef_squads
@@ -388,15 +389,31 @@ def main() -> int:
     target_set = set(target_clubs)
     nt_overlap = sorted(target_set & p18_national_tids)
     if nt_overlap:
-        raise ValueError(f"Target clubs contain National Team IDs (refusing to overwrite): {nt_overlap}")
-    print(f"[3/5] Converting {len(target_clubs)} clubs (boost=+{args.boost}):")
+        raise ValueError(f"Target clubs contain National Team IDs (use --include-national instead): {nt_overlap}")
+
+    target_nts: List[int] = []
+    if args.include_national:
+        target_nts = sorted(
+            t for t in (set(ef_teams_csv) & p18_national_tids)
+            if t in ef_squads and len([a for a in ef_squads[t] if int(a["entry_id"]) in ef_players_csv]) >= 16
+        )
+    target_nt_set = set(target_nts)
+    all_target_teams = target_clubs + target_nts
+    all_target_set = target_set | target_nt_set
+    print(f"[3/5] Converting {len(target_clubs)} clubs + {len(target_nts)} national teams (boost=+{args.boost}):")
 
     # 4. Build updated PlayerAssignment.bin + delta Player.bin (new players only)
-    # First: keep all PES 2018 assignments EXCEPT clubs in target_set, and remove players who moved into target_set from old clubs
+    # Keep club and national-team player sets strictly separate (a player can belong to 1 club + 1 national team)
     new_club_pids: Set[int] = set()
     for tid in target_clubs:
         for a in ef_squads.get(tid, []):
-            new_club_pids.add(int(a["entry_id"]))  # entry_id == actual player_id in this CSV
+            new_club_pids.add(int(a["entry_id"]))
+
+    new_nt_pids: Set[int] = set()
+    for tid in target_nts:
+        sq_nt = sorted(ef_squads.get(tid, []), key=lambda r: int(r.get("order_index", 99)))[:23]
+        for a in sq_nt:
+            new_nt_pids.add(int(a["entry_id"]))
 
     kept_pa: List[Tuple[int, int, int, int]] = []
     max_eid = 0
@@ -404,8 +421,10 @@ def main() -> int:
         eid, pid, tid, flags = struct.unpack(">IIII", p18_pa_plain[off : off + 16])
         if eid > max_eid:
             max_eid = eid
-        # Keep ALL national teams untouched (81 teams from Team.bin bit 7 @ +0x17, incl. 1010..1184 & 1550)
         if tid in p18_national_tids:
+            # Drop old squad of updated national teams, or remove players reassigned to another updated NT
+            if tid in target_nt_set or pid in new_nt_pids:
+                continue
             kept_pa.append((eid, pid, tid, flags))
             continue
         # Drop old squad of target clubs
@@ -419,18 +438,34 @@ def main() -> int:
     new_player_recs: Dict[int, bytes] = {}
     summary_clubs = []
     sample_new_players = []
+    assigned_nt_pids: Set[int] = set()
 
-    for tid in target_clubs:
+    for tid in all_target_teams:
+        is_nt = tid in p18_national_tids
         squad = ef_squads.get(tid, [])
-        # PES 2018 max squad size per club is 32 (sometimes up to 40, cap at 32 sorted by order_index to stay ultra-safe!)
-        squad_sorted = sorted(squad, key=lambda r: int(r.get("order_index", 99)))[:32]
+        # PES 2018 hard limits: 23 players max per National Team (0x016785a0), 32 players max per club
+        max_cap = 23 if is_nt else 32
+        squad_sorted = sorted(squad, key=lambda r: int(r.get("order_index", 99)))
+        valid_squad = []
+        seen_in_team: Set[int] = set()
+        for a in squad_sorted:
+            pid = int(a["entry_id"])
+            if pid not in ef_players_csv or pid in seen_in_team:
+                continue
+            if is_nt and pid in assigned_nt_pids:
+                continue
+            seen_in_team.add(pid)
+            if is_nt:
+                assigned_nt_pids.add(pid)
+            valid_squad.append(a)
+            if len(valid_squad) >= max_cap:
+                break
+        squad_sorted = valid_squad
         used_shirts: Set[int] = set()
         reused_cnt = 0
         added_cnt = 0
         for order_idx, a in enumerate(squad_sorted):
             pid = int(a["entry_id"])
-            if pid not in ef_players_csv:
-                continue
             shirt = int(a.get("shirt_number", 0) or 0)
             if shirt < 1 or shirt > 99 or shirt in used_shirts:
                 shirt = 1
@@ -551,13 +586,13 @@ def main() -> int:
             raise ValueError(f"Club squad limit check failed: team {tid} has {sz} players (> 32 max)")
         if len({p for p, _ in members}) != sz:
             raise ValueError(f"FUN_01685c40 check failed: duplicate player within team {tid}")
-        if tid in target_set:
+        if tid in all_target_set:
             order_vals = [(f >> 18) & 0x3F for _, f in members]
             role_bits = [(f >> 16) & 0x3 for _, f in members]
             if sorted(order_vals) != list(range(sz)):
-                raise ValueError(f"order_idx check failed for club {tid}: got {sorted(order_vals)}")
+                raise ValueError(f"order_idx check failed for team {tid}: got {sorted(order_vals)}")
             if any(rb != 0 for rb in role_bits):
-                raise ValueError(f"role flag bits (17..16) non-zero for club {tid}: {role_bits}")
+                raise ValueError(f"role flag bits (17..16) non-zero for team {tid}: {role_bits}")
 
     high_id_count = sum(1 for p in new_player_recs if p >= 0x1000a0)
     new_only_count = len(slot0_valid_pids) - len(p18_existing_pids)
