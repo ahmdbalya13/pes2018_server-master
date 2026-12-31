@@ -110,6 +110,13 @@ CLUB_NAME_OVERRIDES: Dict[int, Tuple[str, str]] = {
     4260: ("REAL OVIEDO", "OVI"),
     4308: ("CÁDIZ CF", "CAD"),
     4314: ("SD HUESCA", "HUE"),
+    # Custom mapped slots: 4 Saudi Pro League giants + Persib Bandung + Timnas Indonesia
+    1921: ("AL NASSR FC", "NAS"),
+    4910: ("AL HILAL SFC", "HIL"),
+    1923: ("AL ITTIHAD CLUB", "ITT"),
+    2540: ("AL AHLI SAUDI FC", "AHL"),
+    2729: ("PERSIB BANDUNG", "PSB"),
+    1013: ("INDONESIA", "IDN"),
 }
 
 SKIP_INTERNAL_PREFIXES = ("FAKE", "MASTERLEAGUE", "PES_UNITED", "WE_UNITED", "CLASSIC", "WORLD", "EUROPE")
@@ -132,7 +139,7 @@ def build_licensed_team_bin(dt10_path: str, real_uni_tids: Set[int]) -> Tuple[by
         tid = struct.unpack(">I", raw[base + 8 : base + 12])[0]
         is_lic = (raw[base + 23] & 0x40) != 0
 
-        if not is_lic and tid >= 100:
+        if tid in CLUB_NAME_OVERRIDES or (not is_lic and tid >= 100):
             new_name = ""
             new_abbr = ""
             if tid in CLUB_NAME_OVERRIDES:

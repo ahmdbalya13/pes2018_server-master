@@ -277,6 +277,11 @@ def main() -> int:
     parser.add_argument("--clubs", default="108,109,173,101,103", help="Comma-separated club team_ids to update")
     parser.add_argument("--all-clubs", action="store_true", help="Update ALL matching club teams")
     parser.add_argument("--include-national", action="store_true", help="Also update ALL matching National Teams (capped at 23 players/team)")
+    parser.add_argument(
+        "--team-map",
+        default="",
+        help="Optional comma-separated p18_tid=ef_tid overrides (e.g. 1921=18961,4910=17873,1013=5750)",
+    )
     parser.add_argument("--update-existing", action="store_true", help="Also update 22 stats of existing PES 2018 players in target clubs")
     parser.add_argument(
         "--dt36",
@@ -373,9 +378,22 @@ def main() -> int:
     for off in range(0, len(ef_bin_data), 400):
         rec = ef_bin_data[off : off + 400]
         u64 = struct.unpack("<Q", rec[8:16])[0]
-        if 0 < u64 < 0x1000000:
+        if 0 < u64 < 0x4000000:
             ef_base_recs[u64] = rec
     print(f"      eFootball: {len(ef_base_recs)} base player binary recs, {len(ef_players_csv)} CSV players.")
+
+    # Optional explicit p18_tid -> ef_tid remapping (e.g. Saudi clubs, Persib, Timnas Indonesia)
+    team_map: Dict[int, int] = {}
+    if args.team_map.strip():
+        for pair in args.team_map.split(","):
+            pair = pair.strip()
+            if not pair:
+                continue
+            p18_s, ef_s = pair.split("=", 1)
+            team_map[int(p18_s.strip())] = int(ef_s.strip())
+
+    def get_ef_tid(p18_tid: int) -> int:
+        return team_map.get(p18_tid, p18_tid)
 
     # 3. Determine target clubs & optional National Teams
     common_clubs = sorted(
@@ -386,6 +404,13 @@ def main() -> int:
         target_clubs = common_clubs
     else:
         target_clubs = [int(x.strip()) for x in args.clubs.split(",") if x.strip()]
+    for p18_t, ef_t in sorted(team_map.items()):
+        if p18_t not in p18_national_tids and p18_t not in target_clubs:
+            if p18_t not in p18_teams:
+                raise ValueError(f"--team-map target p18_tid={p18_t} not found in PES 2018 Team.bin")
+            if ef_t not in ef_squads:
+                raise ValueError(f"--team-map source ef_tid={ef_t} not found in eFootball player_assignments.csv")
+            target_clubs.append(p18_t)
     target_set = set(target_clubs)
     nt_overlap = sorted(target_set & p18_national_tids)
     if nt_overlap:
@@ -394,26 +419,35 @@ def main() -> int:
     target_nts: List[int] = []
     if args.include_national:
         target_nts = sorted(
-            t for t in (set(ef_teams_csv) & p18_national_tids)
-            if t in ef_squads and len([a for a in ef_squads[t] if int(a["entry_id"]) in ef_players_csv]) >= 16
+            t for t in p18_national_tids
+            if get_ef_tid(t) in ef_squads
+            and len([a for a in ef_squads[get_ef_tid(t)] if int(a["entry_id"]) in ef_players_csv]) >= 16
         )
+    else:
+        for p18_t, ef_t in sorted(team_map.items()):
+            if p18_t in p18_national_tids and ef_t in ef_squads:
+                target_nts.append(p18_t)
     target_nt_set = set(target_nts)
     all_target_teams = target_clubs + target_nts
     all_target_set = target_set | target_nt_set
-    print(f"[3/5] Converting {len(target_clubs)} clubs + {len(target_nts)} national teams (boost=+{args.boost}):")
+    print(f"[3/5] Converting {len(target_clubs)} clubs + {len(target_nts)} national teams (mapped={len(team_map)}, boost=+{args.boost}):")
+
+    def norm_pid(raw_pid: int) -> int:
+        # Strip Konami AFC CL slot bit (0x01000000) so players keep their real base PES ID, 3D face & commentary!
+        return (raw_pid & 0xFFFFFF) if (raw_pid >= 0x1000000 and raw_pid < 0x4000000) else raw_pid
 
     # 4. Build updated PlayerAssignment.bin + delta Player.bin (new players only)
     # Keep club and national-team player sets strictly separate (a player can belong to 1 club + 1 national team)
     new_club_pids: Set[int] = set()
     for tid in target_clubs:
-        for a in ef_squads.get(tid, []):
-            new_club_pids.add(int(a["entry_id"]))
+        for a in ef_squads.get(get_ef_tid(tid), []):
+            new_club_pids.add(norm_pid(int(a["entry_id"])))
 
     new_nt_pids: Set[int] = set()
     for tid in target_nts:
-        sq_nt = sorted(ef_squads.get(tid, []), key=lambda r: int(r.get("order_index", 99)))[:23]
+        sq_nt = sorted(ef_squads.get(get_ef_tid(tid), []), key=lambda r: int(r.get("order_index", 99)))[:23]
         for a in sq_nt:
-            new_nt_pids.add(int(a["entry_id"]))
+            new_nt_pids.add(norm_pid(int(a["entry_id"])))
 
     kept_pa: List[Tuple[int, int, int, int]] = []
     max_eid = 0
@@ -439,33 +473,39 @@ def main() -> int:
     summary_clubs = []
     sample_new_players = []
     assigned_nt_pids: Set[int] = set()
+    assigned_club_pids: Set[int] = set()
 
     for tid in all_target_teams:
         is_nt = tid in p18_national_tids
-        squad = ef_squads.get(tid, [])
+        ef_tid = get_ef_tid(tid)
+        squad = ef_squads.get(ef_tid, [])
         # PES 2018 hard limits: 23 players max per National Team (0x016785a0), 32 players max per club
         max_cap = 23 if is_nt else 32
         squad_sorted = sorted(squad, key=lambda r: int(r.get("order_index", 99)))
         valid_squad = []
         seen_in_team: Set[int] = set()
         for a in squad_sorted:
-            pid = int(a["entry_id"])
-            if pid not in ef_players_csv or pid in seen_in_team:
+            orig_pid = int(a["entry_id"])
+            pid = norm_pid(orig_pid)
+            if orig_pid not in ef_players_csv or pid in seen_in_team:
                 continue
             if is_nt and pid in assigned_nt_pids:
+                continue
+            if not is_nt and pid in assigned_club_pids:
                 continue
             seen_in_team.add(pid)
             if is_nt:
                 assigned_nt_pids.add(pid)
-            valid_squad.append(a)
+            else:
+                assigned_club_pids.add(pid)
+            valid_squad.append((orig_pid, pid, a))
             if len(valid_squad) >= max_cap:
                 break
         squad_sorted = valid_squad
         used_shirts: Set[int] = set()
         reused_cnt = 0
         added_cnt = 0
-        for order_idx, a in enumerate(squad_sorted):
-            pid = int(a["entry_id"])
+        for order_idx, (orig_pid, pid, a) in enumerate(squad_sorted):
             shirt = int(a.get("shirt_number", 0) or 0)
             if shirt < 1 or shirt > 99 or shirt in used_shirts:
                 shirt = 1
@@ -478,15 +518,16 @@ def main() -> int:
             flags = ((shirt & 0xFF) << 24) | ((order_idx & 0x3F) << 18)
             kept_pa.append((max_eid, pid, tid, flags))
 
+            ef_rec_raw = ef_base_recs.get(orig_pid) or ef_base_recs.get(pid)
+            pcsv = ef_players_csv[orig_pid]
             if pid in p18_existing_pids:
                 reused_cnt += 1
-                if args.update_existing and pid in ef_base_recs and pid not in new_player_recs:
-                    pcsv = ef_players_csv[pid]
+                if args.update_existing and ef_rec_raw is not None and pid not in new_player_recs:
                     pos_str = pcsv.get("position", "CMF")
                     pos_code = POS_MAP.get(pos_str, read_bits_be(p18_existing_recs[pid], 297, 4))
                     h_cm = int(pcsv.get("height_cm", 180) or 180)
                     w_kg = int(pcsv.get("weight_kg", 75) or 75)
-                    ef_stats = decode_ef_stats(ef_base_recs[pid], boost=args.boost)
+                    ef_stats = decode_ef_stats(ef_rec_raw, boost=args.boost)
                     p18_stats = map_ef_to_p18_stats(ef_stats, is_gk=(pos_code == 0))
                     # Preserve original PES 2018 record (face, commentary, nationality, skills, names)
                     # and overwrite only height, weight, registered position, and 22 abilities
@@ -505,13 +546,12 @@ def main() -> int:
                         # into slot 0, preserving real face/commentary/nationality/skills/names!
                         cbuf = bytearray(p18_other_slot_recs[pid])
                         struct.pack_into(">I", cbuf, 8, pid)
-                        if pid in ef_base_recs:
-                            pcsv = ef_players_csv[pid]
+                        if ef_rec_raw is not None:
                             pos_str = pcsv.get("position", "CMF")
                             pos_code = POS_MAP.get(pos_str, read_bits_be(cbuf, 297, 4))
                             h_cm = int(pcsv.get("height_cm", 180) or 180)
                             w_kg = int(pcsv.get("weight_kg", 75) or 75)
-                            ef_stats = decode_ef_stats(ef_base_recs[pid], boost=args.boost)
+                            ef_stats = decode_ef_stats(ef_rec_raw, boost=args.boost)
                             p18_stats = map_ef_to_p18_stats(ef_stats, is_gk=(pos_code == 0))
                             write_bits_be(cbuf, 115, 7, max(48, min(115, h_cm - 100)))
                             write_bits_be(cbuf, 128, 7, max(15, min(95, w_kg - 30)))
@@ -520,15 +560,14 @@ def main() -> int:
                                 write_bits_be(cbuf, bit_off, 6, max(40, min(99, p18_stats[sk])) - 40)
                         new_player_recs[pid] = bytes(cbuf)
                     else:
-                        pcsv = ef_players_csv[pid]
                         pos_str = pcsv.get("position", "CMF")
                         pos_code = POS_MAP.get(pos_str, 5)
                         h_cm = int(pcsv.get("height_cm", 180) or 180)
                         w_kg = int(pcsv.get("weight_kg", 75) or 75)
                         name = pcsv.get("name", f"Player {pid}")
                         shirt_nm = pcsv.get("shirt_name", name)
-                        if pid in ef_base_recs:
-                            ef_stats = decode_ef_stats(ef_base_recs[pid], boost=args.boost)
+                        if ef_rec_raw is not None:
+                            ef_stats = decode_ef_stats(ef_rec_raw, boost=args.boost)
                         else:
                             ef_stats = {k: 75 for k in EF_STAT_BITS}
                         p18_stats = map_ef_to_p18_stats(ef_stats, is_gk=(pos_code == 0))
@@ -545,12 +584,13 @@ def main() -> int:
                             )
         summary_clubs.append({
             "team_id": tid,
-            "name": ef_teams_csv.get(tid, str(tid)),
+            "ef_team_id": ef_tid,
+            "name": ef_teams_csv.get(ef_tid, str(tid)),
             "squad_size": len(squad_sorted),
             "existing_p18": reused_cnt,
             "new_players": added_cnt,
         })
-        print(f"      - [{tid}] {ef_teams_csv.get(tid, tid):24s}: {len(squad_sorted):2d} players ({reused_cnt} PES18, {added_cnt} NEW)")
+        print(f"      - [{tid}] {ef_teams_csv.get(ef_tid, tid):24s}: {len(squad_sorted):2d} players ({reused_cnt} PES18, {added_cnt} NEW)")
 
     print("\n      Sample converted NEW players (with real eFootball stats):")
     for s in sample_new_players:

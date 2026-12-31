@@ -189,17 +189,19 @@ def build_miniface_player0_cpk(
     for o in range(0, len(plu), 192):
         active_pids.add(struct.unpack(">I", plu[o + 8 : o + 12])[0])
 
-    # 2. Match exact <pid>_.png from MiniProfile eFootball/Player
+    # 2. Match exact <pid>_.png (or AFC CL <0x1000000|pid>_.png fallback) from MiniProfile eFootball/Player
     mini_out_dir = os.path.join(work_dir, "mini_dds")
     os.makedirs(mini_out_dir, exist_ok=True)
+    png_map: Dict[int, str] = {}
+    for fn in os.listdir(png_dir):
+        m = re.match(r"^(\d+)_\.png$", fn)
+        if m:
+            png_map[int(m.group(1))] = fn
     tsv_lines = []
     matched_pids: List[int] = []
-    for fn in sorted(os.listdir(png_dir)):
-        m = re.match(r"^(\d+)_\.png$", fn)
-        if not m:
-            continue
-        pid = int(m.group(1))
-        if pid in active_pids:
+    for pid in sorted(active_pids):
+        fn = png_map.get(pid) or png_map.get(0x1000000 | pid)
+        if fn:
             src_png = os.path.join(png_dir, fn)
             dst_dds = os.path.join(mini_out_dir, f"player_{pid}.dds")
             tsv_lines.append(f"{src_png}\t{dst_dds}")

@@ -61,16 +61,16 @@
     {
       "filename": "dt80_1208E_ps3.cpk",
       "size": 98582528,
-      "md5": "260781bcc34910d8407f2874c58b0f1c",
-      "sha256": "f10274ff645b31f9528f970551a1c65281dde33ec42498ce8ce0bee9c35d90de",
+      "md5": "4006438ab3f1b3d9eddffec0c466da79",
+      "sha256": "c355eedba57d094f73cb78122bbdca7e440809ae04dc1cd3fe4fc1d9108b8058",
       "dlc_version": "1208",
       "required_program_version": 0
     },
     {
       "filename": "dt80_1209E_ps3.cpk",
-      "size": 180666368,
-      "md5": "6c34210c01851ed2f55cb86060d963c0",
-      "sha256": "260ea43bfe5a808a14b6252577eee43dde5f65c9ae39ac6ab4f986677b173942",
+      "size": 185221120,
+      "md5": "8a0d7420fd9c0d44c8b8c722c26d41af",
+      "sha256": "2cd8b3941dbe193de485ae496e04a968659eafcb79e90a4b0869a26a6e3f6195",
       "dlc_version": "1209",
       "required_program_version": 0
     }
