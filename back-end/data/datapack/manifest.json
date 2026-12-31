@@ -1,6 +1,6 @@
 {
   "enabled": true,
-  "version": "12.00",
+  "version": "12.01",
   "files": [
     {
       "filename": "dt80_1201E_ps3.cpk",
@@ -72,6 +72,14 @@
       "md5": "8a0d7420fd9c0d44c8b8c722c26d41af",
       "sha256": "2cd8b3941dbe193de485ae496e04a968659eafcb79e90a4b0869a26a6e3f6195",
       "dlc_version": "1209",
+      "required_program_version": 0
+    },
+    {
+      "filename": "dt80_1210E_ps3.cpk",
+      "size": 185257984,
+      "md5": "5cd402d96264235edd68d48394817209",
+      "sha256": "977bfe4989392c1c15aba5e948737f6fb133aeeac6bab67a43dd333b619fc2c5",
+      "dlc_version": "1210",
       "required_program_version": 0
     }
   ]
