@@ -8,10 +8,22 @@ back-end/logs/*.jsonl
 back-end/logs/*.pid
 *.pcap
 
-# Runtime SQLite databases
+# Runtime SQLite databases & data pelanggan (profil PSN, billing/langganan, admin, backup)
 back-end/data/*.db
 back-end/data/*.db-wal
 back-end/data/*.db-shm
+back-end/data/*.db-journal
+back-end/data/*.sqlite*
+back-end/data/*.sql
+back-end/data/*.bak
+back-end/data/profiles_backup.json
+front-end/database/*.sqlite*
+front-end/database/*.db
+front-end/database/*.db-wal
+front-end/database/*.db-shm
+front-end/database/*.db-journal
+front-end/database/*.sql
+front-end/database/*.bak
 
 # File pes
 front-end/public/resource/*.pkg
