@@ -668,3 +668,47 @@ Verifikasi `force_decompile` pada `0x012ee6d0`, `0x00cce52c`, `0x017e875c`, `0x0
 - **Sudah diperiksa & dikerjakan:** analisis log live `2026-12-31 10:42..10:55`, pelacakan penuh pipeline kirim `Ch 0x0f` di `/EBOOT.ELF` (`0x00bdccd8` → `0x00c9f094` → `0x00c9e220` → `0x00ca5d70` → `0x017ad4ac` → `0x017e1184` → `0x017c9988` → `0x017d1b88`), konfirmasi `OnAck` (`0x017d5d24..0x017d5d3c`), konfirmasi `Ch 0x00` `0x08 -> 0x04` (`0x017e7860..0x017e787c`), serta implementasi patch + unit test.
 - **Belum diperiksa:** uji live 2 PS3 di server Ubuntu lokal setelah patch Sesi 10.
 - **Langkah berikutnya:** push/pull/restart server Ubuntu lokal, ulangi join Team Play 2 PS3, dan cek apakah `Relay ch=0x0f` / `Relay ch=0x0e` kini muncul di `back-end/logs/pes_server.log`.
+
+## Sesi 11 — Fix Deadlock Loading Match 180s ("Tim A vs Tim B") via Ch 0x09 Self-Echo
+
+### Milestone uji live pasca Sesi 10 (`2026-12-31 11:43:45..11:48:06`)
+
+- **Fakta (log Ubuntu lokal):**
+  - `GNCX370` **sudah teratasi** setelah patch ACK-priming + KeepAlive Pong Sesi 10: kedua PS3 (`.71` host `node=6`, `.68` joiner `node=7`) masuk room `101`, memilih tim & posisi, membuka seluruh kanal match (`0x07, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f`), dan bertukar `Ch 0x0a` (`MatchOnlineDataSync`) dua arah (`11:43:45.173..11:44:11.980`).
+  - **Gejala baru:** saat masuk pertandingan, kedua PS3 mentok di popup "Tim A vs Tim B" selama **180,3 detik**, lalu `11:47:12.291` (`.68`) dan `11:47:12.311` (`.71`) mengirim `CLOSE` untuk 9 kanal (`0x0e, 0x0f, 0x0d, 0x0c, 0x0b, 0x0a, 0x09, 0x07, 0x05`) hampir bersamaan (selisih 20 ms).
+  - Pada `pes_server.log`, tidak muncul `Relay ch=0x0c`, sedangkan `Ch 0x09` sebelumnya hanya dicatat di level `DEBUG`.
+
+### Temuan `/EBOOT.ELF` (akar masalah deadlock 180s)
+
+- **Timeout 180.000 ms (`0x2bf20`):**
+  - `0x018fb058..0x018fb068`: ketika `VT+0x68` pada `*(r31+0x164)` bernilai non-zero, batas waktu diset ke `r26 = 0x2bf20` (`180,000 ms`). Pada `0x018fb174..0x018fb1b4` juga terdapat batas serupa untuk fase loading match.
+- **Self-slot wajib menerima echo `Ch 0x09` dari server (Fakta):**
+  - `0x018feec8` (`MatchOnlineCommandController::SetupSlots`) mendaftarkan seluruh slot pemain aktif (`0..23`) ke `MatchOnlineCommandListener`: peer remote diset `state=1` (`0x01902f9c`), sedangkan **slot diri sendiri** (`slot.node_id == self_node_id`) diset `state=2` (`0x01902fc4`).
+  - `0x0190357c` (`MatchOnlineCommandListener::CanAdvanceFrame`, dipanggil tiap frame oleh `0x018fec54` di `0x018feca4`) melakukan loop atas 24 slot dan mengembalikan `0` (menahan progres frame match) untuk **semua** slot dengan `state != 0` — **termasuk diri sendiri (`state == 2`)** — selama `frame_num >= slot->recv_count && slot->flag_18 == 0`.
+  - `0x01903120` (`Listener_PushCmd`) hanya memiliki **satu pemanggil di seluruh binary**: `0x01903d94` di dalam `MatchOnlineCommandListener::Recv` (`0x01903970`), yang membaca dari `Ch 0x09` (`0x01914170` → `0x00d1477c` → `0x00d0d2f4` → `0x00d0c5ec`). Pada `0x01903a84..0x01903aa0`, `Recv` secara eksplisit memproses `src_node_id == self_node_id` (menambah counter byte diterima sendiri di `*(r30+0x18)` dan lanjut jatuh ke `0x01903d94`).
+  - Flag loopback lokal `Ch 0x09` di `*(r30+0x80)` (dicek di `0x00d0c4d8` dalam `Ch9_SendImpl` `0x00d0bf80`) diinisialisasi ke `0` pada `0x00d0dbcc` dan tidak ada instruksi penulisan lain ke `+0x80` di rentang `0x00d0b000..0x00d0e000`.
+  - Di mode GameRelay (`session_type == 0`), klien mengirim `[(self_node_id << 3) | (extra >> 5), ...body]` ke `server_node_id=1` (`0x00d0c3ec`), lalu saat menerima `Ch 0x09` (`0x00d0c9f8..0x00d0ca54`) memverifikasi `src_node_id == server_node_id`, kemudian `0x00d14128` mengekstrak `real_src_node_id = byte[0] >> 3`.
+  - **Bug pada server sebelumnya:** `gamerelay_server.py` memfilter `target is not sess` pada `BROADCAST_RAW_CHANNELS` (`Ch 0x09`), sehingga kedua PS3 tidak pernah menerima echo perintah `Ch 0x09` miliknya sendiri dan `CanAdvanceFrame` (`0x0190357c`) macet hingga timeout 180s.
+- **Kontras dengan kanal lain (Fakta):**
+  - `Ch 0x0a` (`0x0190a770..0x0190a77c`) dan `Ch 0x0c` (`0x01900d20..0x01900d34`) secara eksplisit melewatkan `src_node_id == self_node_id`, sehingga `BROADCAST_2B_CHANNELS` (`0x07, 0x08, 0x0a, 0x0c, 0x0f`) **tetap wajib** mempertahankan `target is not sess`.
+- **Dugaan (belum diubah, dipantau di uji live berikutnya):**
+  - `Ch 0x0d` memiliki jalur recv/RTT probe (`0x00d13bbc` / `0x00cf6840`), tetapi untuk sesi ini masih dibiarkan di `SINK_ONLY_CHANNELS` sampai hasil uji live setelah fix `Ch 0x09` self-echo diketahui.
+
+### Perbaikan yang diterapkan
+
+1. **`back-end/network/gamerelay_server.py`:**
+   - Menambahkan `CH09_DIAG_LOG_LIMIT_PER_SESSION = 8` dan field `_ClientSession.ch09_diag_logs = 0`.
+   - Pada `BROADCAST_RAW_CHANNELS` (`Ch 0x09`), menghapus pengecualian `target is not sess` menjadi `if target.room_id == sess.room_id:` agar payload `Ch 0x09` di-echo verbatim ke seluruh anggota room termasuk pengirim (`reliable`, `unrel0`, `unrel1`).
+   - Menambahkan log `INFO` terbatas hingga 8 relay pertama per sesi pengirim (berisi `len` dan prefix `hex`) agar trafik `Ch 0x09` terlihat tanpa membanjiri log pada 60Hz; relay berikutnya tetap di level `DEBUG`.
+   - `UNICAST_2B_CHANNELS`, `BROADCAST_2B_CHANNELS`, `SINK_ONLY_CHANNELS`, serta jalur Friendly Match / Quick Match tidak diubah.
+2. **`back-end/tests/verify_pes2018.py`:**
+   - Memperbarui `test_26_gamerelay_dynamic_protocol_and_match_channels` untuk memastikan `Ch 0x07, 0x08, 0x0a, 0x0c, 0x0f` tidak di-echo ke pengirim, sedangkan `Ch 0x09` (`reliable` + `ack_seq == 1`, `unrel0`, `unrel1`) di-echo verbatim ke pengirim dan seluruh peer satu room.
+   - Menambahkan `test_30_gamerelay_ch09_self_echo_and_diag_cap` untuk menguji isolasi lintas-room dan batas log `INFO` `CH09_DIAG_LOG_LIMIT_PER_SESSION`.
+3. **Hasil uji otomatis:**
+   - `python -m tests.verify_pes2018` → `Ran 35 tests in 3.630s — OK`.
+
+### Ledger sesi: sudah diperiksa / belum diperiksa / langkah berikutnya
+
+- **Sudah diperiksa & dikerjakan:** analisis log live `2026-12-31 11:43..11:48`, pembuktian mekanisme timeout `180,000 ms` (`0x018fb058..0x018fb068`), `SetupSlots` (`0x018feec8` → `0x01902fc4`), `CanAdvanceFrame` (`0x0190357c`), loopback flag `+0x80` (`0x00d0dbcc` / `0x00d0c4d8`), `Ch 0x09` recv (`0x01903970` / `0x01903a84` / `0x01903d94`), kontras `Ch 0x0a` (`0x0190a770`) & `Ch 0x0c` (`0x01900d20`), patch `gamerelay_server.py`, update `verify_pes2018.py`, dan lolos `35/35` unit test.
+- **Belum diperiksa:** uji live 2 PS3 di server Ubuntu lokal setelah patch Sesi 11, serta kebutuhan balasan RTT pada `Ch 0x0d` jika masih ada hambatan di fase gameplay/loading berikutnya.
+- **Langkah berikutnya:** push/pull/restart server Ubuntu lokal, ulangi match Team Play 2 PS3, dan cek apakah log `Relay ch=0x09` kini muncul dengan arah self-echo (`node=X->node=X`) dan match melewati popup "Tim A vs Tim B" menuju kickoff.

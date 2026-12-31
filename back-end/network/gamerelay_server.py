@@ -22,6 +22,7 @@ TICK_INTERVAL_SECONDS = 0.05
 MAX_CHUNK_BYTES_PER_PACKET = 1000
 MAX_RELIABLE_ITEM_LEN = 255
 DIAG_LOG_LIMIT_PER_SESSION = 60
+CH09_DIAG_LOG_LIMIT_PER_SESSION = 8
 
 # Verified channel routing rules from /EBOOT.ELF (Sesi 5 & Sesi 6)
 CONTROL_LINKUP_CHANNEL = 0x00
@@ -443,6 +444,7 @@ class _ClientSession:
     last_topology_payload: Optional[bytes] = None
     pending_before_open: Dict[int, Deque[bytes]] = field(default_factory=dict)
     diag_logs: int = 0
+    ch09_diag_logs: int = 0
     send_fn: Optional[SendFn] = None
 
 
@@ -1114,20 +1116,30 @@ class GameRelayHandler:
             return
 
         # Ch 0x09: Match 60Hz commands (mode=0, client embeds 1B header -> forward verbatim!)
+        # MUST echo back to sender as well as peers (proven at 0x00d0dbcc, 0x01902fc4,
+        # 0x0190357c, 0x01903a84, 0x01903d94: self slot uses state=2 and local loopback=0).
         if ch in BROADCAST_RAW_CHANNELS:
             if len(item) < 2:
                 return
             for target in self._sessions.values():
-                if target is not sess and target.room_id == sess.room_id:
+                if target.room_id == sess.room_id:
                     if ch in target.opened_channels:
                         self._forward_to_target_unlocked(
                             target, ch, delivery, item, now, outgoing, flush_targets
                         )
-                        logging.debug(
-                            '[GameRelay:3479] Relay ch=0x%02x %s %s(node=%s)->%s(node=%s) room=%s len=%s',
-                            ch, delivery, sess.addr[0], sess.node_id,
-                            target.addr[0], target.node_id, sess.room_id, len(item),
-                        )
+                        if sess.ch09_diag_logs < CH09_DIAG_LOG_LIMIT_PER_SESSION:
+                            sess.ch09_diag_logs += 1
+                            logging.info(
+                                '[GameRelay:3479] Relay ch=0x%02x %s %s(node=%s)->%s(node=%s) room=%s len=%s hex=%s',
+                                ch, delivery, sess.addr[0], sess.node_id,
+                                target.addr[0], target.node_id, sess.room_id, len(item), item[:16].hex(),
+                            )
+                        else:
+                            logging.debug(
+                                '[GameRelay:3479] Relay ch=0x%02x %s %s(node=%s)->%s(node=%s) room=%s len=%s',
+                                ch, delivery, sess.addr[0], sess.node_id,
+                                target.addr[0], target.node_id, sess.room_id, len(item),
+                            )
                     elif delivery == 'reliable':
                         target.pending_before_open.setdefault(ch, deque(maxlen=64)).append(item)
                         logging.info(
