@@ -712,3 +712,50 @@ Verifikasi `force_decompile` pada `0x012ee6d0`, `0x00cce52c`, `0x017e875c`, `0x0
 - **Sudah diperiksa & dikerjakan:** analisis log live `2026-12-31 11:43..11:48`, pembuktian mekanisme timeout `180,000 ms` (`0x018fb058..0x018fb068`), `SetupSlots` (`0x018feec8` → `0x01902fc4`), `CanAdvanceFrame` (`0x0190357c`), loopback flag `+0x80` (`0x00d0dbcc` / `0x00d0c4d8`), `Ch 0x09` recv (`0x01903970` / `0x01903a84` / `0x01903d94`), kontras `Ch 0x0a` (`0x0190a770`) & `Ch 0x0c` (`0x01900d20`), patch `gamerelay_server.py`, update `verify_pes2018.py`, dan lolos `35/35` unit test.
 - **Belum diperiksa:** uji live 2 PS3 di server Ubuntu lokal setelah patch Sesi 11, serta kebutuhan balasan RTT pada `Ch 0x0d` jika masih ada hambatan di fase gameplay/loading berikutnya.
 - **Langkah berikutnya:** push/pull/restart server Ubuntu lokal, ulangi match Team Play 2 PS3, dan cek apakah log `Relay ch=0x09` kini muncul dengan arah self-echo (`node=X->node=X`) dan match melewati popup "Tim A vs Tim B" menuju kickoff.
+
+## Sesi 12 — Fix Framing `Ch 0x09` (Prepend Header 1B Server + Terima Paket 1-Byte `0xFB`/`0xDF`)
+
+### Bukti uji live pasca Sesi 11 (`2026-12-31 15:41:50..15:42:15`)
+
+- **Fakta (log Ubuntu lokal):**
+  - Kedua PS3 (`.68` `node=2`, `.71` `node=3`) menyelesaikan seluruh barrier `Ch 0x0a` `MatchOnlineDataSync`:
+    - `15:41:50.442..15:41:51.011`: `len=18..14..11` (match plan).
+    - `15:42:01.599..15:42:02.315`: `len=12` (node list).
+    - `15:42:02.418..15:42:02.588`: `len=10` (sync).
+    - `15:42:15.663..15:42:15.905`: `len=10` (sync pasca-loading stadion).
+  - Meskipun log `INFO` `Ch 0x09` sudah diaktifkan pada Sesi 11, **nol** baris `Relay ch=0x09` muncul di `pes_server.log`.
+
+### Temuan `/EBOOT.ELF` (koreksi asumsi Sesi 6 untuk `Ch 0x09`)
+
+- **Fakta — C→S `Ch 0x09` tanpa header 1B saat 1 pemain per PS3 (`extra_flag == 0`):**
+  - `0x018ffb50..0x018ffbe4` (`MatchOnlineCommandController::Init` State 3 → `0x00d14984` → `Ch9_SetPeerMap` `0x00d0d890`) menghitung jumlah slot pemain aktif yang berbagi `node_id` (`r6`), lalu menyetel `extra_flag = r6 - 1` (`0x018ffb78` / `0x018ffbc0`).
+  - Pada Team Play 11v11 standar (**1 pemain per PS3**), `r6 = 1` → `extra_flag = 0`, sehingga `Ch9_SetPeerMap` (`0x00d0d918`) menulis `*(Ch9Mgr + 0x3c) = 0`.
+  - Di `Ch9_Send` (`0x00d0c59c..0x00d0c5d8`), ketika `*(Ch9Mgr + 0x3c) == 0`, instruksi `0x00d0c5c8..0x00d0c5cc` mengosongkan `extra_ptr = NULL, extra_len = 0` sebelum memanggil `Ch9_SendImpl` (`0x00d0bf80`).
+  - Di `Ch9_SendImpl` (`0x00d0c090..0x00d0c3ec`), `r30 == 0` langsung melompat ke `0x00d0c320`, **melewati** serializer header 1B (`0x00d13f70` / `0x00d14408`). Akibatnya, klien mengirim byte perintah mentah **tanpa** header 1B `(self_node_id << 3)` — termasuk perintah startup 1-byte `0xFB` (`0x01904b28` `Sender_Send251`, `len=1`) dan `0xDF` (`0x01904cac` `Sender_Send223`, `len=1`).
+- **Fakta — S→C `Ch 0x09` selalu wajib berheader 1B:**
+  - Di `Ch9_Recv` (`0x00d0c5ec`) pada mode GameRelay (`session_type == 0`), `0x00d0cb20` menyetel `r28 = 1`, dan `0x00d0ccbc` **tanpa syarat** memanggil `0x00d141a4` → `0x00d140ac` (`0x00d14114..0x00d14160`), yang mewajibkan `len >= 2` dan mengekstrak `byte[0] = (src_node_id << 3) | (extra_byte >> 5)` + `body = raw[1:]`.
+  - `*out_src_node_id = byte[0] >> 3` (`0x00d0d00c`), `*out_extra_byte = (byte[0] & 7) << 5`, dan `*out_extra_len = 1` (`0x00d0d1f0..0x00d0d200`, wajib non-zero di `0x019141a8`). Saat `extra_byte == 0`, `MatchOnlineCommandListener::Recv` (`0x01903cf0`) meneruskan perintah ke slot 0 milik `src_node_id`.
+- **Dua bug di `gamerelay_server.py` sebelum Sesi 12:**
+  1. Filter `if len(item) < 2: return` membuang seluruh perintah startup 1-byte (`b'\xfb'`, `b'\xdf'`) sebelum sempat dicatat atau di-forward.
+  2. Server meneruskan `item` mentah tanpa menambahkan prefix 1B `bytes([(sess.node_id & 0x1F) << 3])`, sehingga `0x00d140ac` pada klien akan salah membaca byte perintah pertama sebagai `(src_node_id << 3)`.
+- **Dugaan (belum diuji di live):**
+  - Jika nanti ada konsol guest dengan >1 pemain lokal (`extra_flag > 0`), format C→S pada PS3 tersebut perlu dicek lagi karena `Ch9_SendImpl` akan memanggil `0x00d13f70`/`0x00d14408` dan menyertakan byte header 1B sendiri. Untuk 1 pemain per PS3 (`extra_flag == 0`), aturan prepend 1B di server sudah tepat menurut kode.
+
+### Perbaikan yang diterapkan
+
+1. **`back-end/network/gamerelay_server.py`:**
+   - Pada `BROADCAST_RAW_CHANNELS` (`Ch 0x09`), mengganti `if len(item) < 2: return` menjadi `if not item: return` agar perintah 1-byte `0xFB`/`0xDF` diterima.
+   - Menambahkan prefix header 1B server: `out_item = bytes([(sess.node_id & 0x1F) << 3]) + item`, lalu meneruskan `out_item` (bukan `item`) baik untuk pengiriman langsung maupun buffer `pending_before_open`.
+   - Mempertahankan self-echo (`if target.room_id == sess.room_id:`) dan batas log `INFO` `CH09_DIAG_LOG_LIMIT_PER_SESSION = 8` (mencatat `len(out_item)` dan `out_item[:16].hex()`).
+   - `UNICAST_2B_CHANNELS`, `BROADCAST_2B_CHANNELS`, `SINK_ONLY_CHANNELS`, dan jalur Friendly Match / Quick Match tidak diubah.
+2. **`back-end/tests/verify_pes2018.py`:**
+   - Memperbarui `test_26_gamerelay_dynamic_protocol_and_match_channels` untuk mengirim `b'CMD60HZ'` tanpa header 1B dan memverifikasi ketiga peer (termasuk pengirim `a1`) menerima `bytes([(n1 & 0x1F) << 3]) + b'CMD60HZ'` pada `reliable` (`ack_seq == 1`), `unrel0`, dan `unrel1`.
+   - Memperbarui `test_30_gamerelay_ch09_self_echo_and_diag_cap` untuk mengirim perintah 1-byte `b'\xfb'` dan memverifikasi pengirim serta peer satu room menerima 2 byte `bytes([(n1 & 0x1F) << 3]) + b'\xfb'`, peer beda room tidak menerima apa pun, dan log `INFO` tetap dibatasi `CH09_DIAG_LOG_LIMIT_PER_SESSION`.
+3. **Hasil uji otomatis:**
+   - `python -m tests.verify_pes2018` → `Ran 35 tests in 3.622s — OK`.
+
+### Ledger sesi: sudah diperiksa / belum diperiksa / langkah berikutnya
+
+- **Sudah diperiksa & dikerjakan:** analisis log live `2026-12-31 15:41:50..15:42:15`, pembuktian `extra_flag = r6 - 1` (`0x018ffb50..0x018ffbe4`), `Ch9_SetPeerMap` (`0x00d0d918`), `Ch9_Send` (`0x00d0c59c..0x00d0c5d8`), `Ch9_SendImpl` (`0x00d0c090`), `Sender_Send251` (`0x01904b28`), `Sender_Send223` (`0x01904cac`), `Ch9_Recv` (`0x00d0cb20`, `0x00d0ccbc`, `0x00d140ac`, `0x019141a8`, `0x01903cf0`), patch `gamerelay_server.py`, update `verify_pes2018.py`, dan lolos `35/35` unit test.
+- **Belum diperiksa:** uji live 2 PS3 pasca Sesi 12 (apakah kickoff kini tembus dan apakah `Ch 0x0b`/`Ch 0x0d` perlu penanganan lanjutan), serta kasus >1 pemain lokal per PS3 (`extra_flag > 0`).
+- **Langkah berikutnya:** push/pull/restart server Ubuntu lokal, ulangi match Team Play 2 PS3, dan periksa log `ch=0x09` (seharusnya muncul 2 byte `hex=10fb`/`18fb` dengan self-echo `node=X->node=X`), `ch=0x0b`, dan `ch=0x0d`.

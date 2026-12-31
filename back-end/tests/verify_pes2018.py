@@ -2057,26 +2057,28 @@ class TestPES2018Server(unittest.TestCase):
                     got = [m for c in recv_chunks(peer_addr, peer_key) if c['ch'] == ch for _, m in c['reliable']]
                     self.assertEqual(got, [expected_from_n1 + pay])
 
-            # Ch 0x09 Match 60Hz commands: forward VERBATIM (NO 2B header) to ALL room peers INCLUDING sender
-            cmd_item = bytes([(n1 << 3) | 0x05]) + b'CMD60HZ'
-            send_chunk(a1, k1, 30, encode_channel_chunk(0x09, 0, reliable_segments=[(0, [cmd_item])]))
+            # Ch 0x09 Match 60Hz commands: prepend 1B (src_node_id << 3) header (NO 2B header)
+            # and forward to ALL room peers INCLUDING sender
+            cmd_body = b'CMD60HZ'
+            expected_ch9 = bytes([(n1 & 0x1F) << 3]) + cmd_body
+            send_chunk(a1, k1, 30, encode_channel_chunk(0x09, 0, reliable_segments=[(0, [cmd_body])]))
             a1_ch9_rel = [c for c in recv_chunks(a1, k1) if c['ch'] == 0x09]
             self.assertTrue(a1_ch9_rel)
             self.assertEqual(a1_ch9_rel[0]['ack_seq'], 1)
-            self.assertEqual([m for c in a1_ch9_rel for _, m in c['reliable']], [cmd_item])
+            self.assertEqual([m for c in a1_ch9_rel for _, m in c['reliable']], [expected_ch9])
             for peer_addr, peer_key in ((a2, k2), (a3, k3)):
                 got = [m for c in recv_chunks(peer_addr, peer_key) if c['ch'] == 0x09 for _, m in c['reliable']]
-                self.assertEqual(got, [cmd_item])
+                self.assertEqual(got, [expected_ch9])
 
-            send_chunk(a1, k1, 31, encode_channel_chunk(0x09, 0, unrel0=[cmd_item]))
+            send_chunk(a1, k1, 31, encode_channel_chunk(0x09, 0, unrel0=[cmd_body]))
             for peer_addr, peer_key in ((a1, k1), (a2, k2), (a3, k3)):
                 got = [m for c in recv_chunks(peer_addr, peer_key) if c['ch'] == 0x09 for m in c['unrel0']]
-                self.assertEqual(got, [cmd_item])
+                self.assertEqual(got, [expected_ch9])
 
-            send_chunk(a1, k1, 32, encode_channel_chunk(0x09, 0, unrel1=[cmd_item]))
+            send_chunk(a1, k1, 32, encode_channel_chunk(0x09, 0, unrel1=[cmd_body]))
             for peer_addr, peer_key in ((a1, k1), (a2, k2), (a3, k3)):
                 got = [m for c in recv_chunks(peer_addr, peer_key) if c['ch'] == 0x09 for m in c['unrel1']]
-                self.assertEqual(got, [cmd_item])
+                self.assertEqual(got, [expected_ch9])
 
             # Ch 0x0b & Ch 0x0d Sink-only: ACK returned to sender, ZERO packets forwarded to peers
             for ch in (0x0B, 0x0D):
@@ -2479,32 +2481,36 @@ class TestPES2018Server(unittest.TestCase):
                 drain_s2c(addr, key)
 
             n1 = gr._sessions[a1].node_id
-            payload = bytes([(n1 << 3) | 0x01]) + b'\xfb'
+            # 1-byte raw command 0xFB (Sender_Send251 at 0x01904b28) without 1B header
+            raw_fb = b'\xfb'
+            expected = bytes([(n1 & 0x1F) << 3]) + raw_fb
+            self.assertEqual(len(expected), 2)
 
-            # 1. reliable, unrel0, and unrel1 echo back to BOTH sender and same-room peer, never other room
-            send_c2s(a1, k1, 1, encode_channel_chunk(0x09, 0, reliable_segments=[(0, [payload])]))
+            # 1. reliable, unrel0, and unrel1 echo back with 1B (src_node_id << 3) header
+            # to BOTH sender and same-room peer, never other room
+            send_c2s(a1, k1, 1, encode_channel_chunk(0x09, 0, reliable_segments=[(0, [raw_fb])]))
             for addr, key in ((a1, k1), (a2, k2)):
                 got = [m for c in drain_s2c(addr, key) if c['ch'] == 0x09 for _, m in c['reliable']]
-                self.assertEqual(got, [payload])
+                self.assertEqual(got, [expected])
             self.assertEqual(drain_s2c(a3, k3), [])
 
-            send_c2s(a1, k1, 2, encode_channel_chunk(0x09, 0, unrel0=[payload]))
+            send_c2s(a1, k1, 2, encode_channel_chunk(0x09, 0, unrel0=[raw_fb]))
             for addr, key in ((a1, k1), (a2, k2)):
                 got = [m for c in drain_s2c(addr, key) if c['ch'] == 0x09 for m in c['unrel0']]
-                self.assertEqual(got, [payload])
+                self.assertEqual(got, [expected])
             self.assertEqual(drain_s2c(a3, k3), [])
 
-            send_c2s(a1, k1, 3, encode_channel_chunk(0x09, 0, unrel1=[payload]))
+            send_c2s(a1, k1, 3, encode_channel_chunk(0x09, 0, unrel1=[raw_fb]))
             for addr, key in ((a1, k1), (a2, k2)):
                 got = [m for c in drain_s2c(addr, key) if c['ch'] == 0x09 for m in c['unrel1']]
-                self.assertEqual(got, [payload])
+                self.assertEqual(got, [expected])
             self.assertEqual(drain_s2c(a3, k3), [])
 
             # 2. INFO logging for Ch 0x09 is capped at CH09_DIAG_LOG_LIMIT_PER_SESSION
             gr._sessions[a1].ch09_diag_logs = 0
             with self.assertLogs(level='INFO') as cm:
                 for i in range(CH09_DIAG_LOG_LIMIT_PER_SESSION + 4):
-                    send_c2s(a1, k1, 10 + i, encode_channel_chunk(0x09, 0, unrel0=[payload]))
+                    send_c2s(a1, k1, 10 + i, encode_channel_chunk(0x09, 0, unrel0=[raw_fb]))
                     drain_s2c(a1, k1)
                     drain_s2c(a2, k2)
             ch9_info_lines = [ln for ln in cm.output if 'Relay ch=0x09' in ln]

@@ -1115,37 +1115,44 @@ class GameRelayHandler:
                 )
             return
 
-        # Ch 0x09: Match 60Hz commands (mode=0, client embeds 1B header -> forward verbatim!)
-        # MUST echo back to sender as well as peers (proven at 0x00d0dbcc, 0x01902fc4,
-        # 0x0190357c, 0x01903a84, 0x01903d94: self slot uses state=2 and local loopback=0).
+        # Ch 0x09: Match 60Hz commands (mode=0)
+        # MUST echo back to sender as well as peers (0x00d0dbcc, 0x01902fc4, 0x0190357c,
+        # 0x01903a84, 0x01903d94: self slot uses state=2 and local loopback=0).
+        # For 1-player-per-PS3 (extra_flag=0 at 0x018ffb78 -> *(Ch9Mgr+0x3c)=0 at 0x00d0d918),
+        # C->S sends raw command bytes with NO 1B header (0x00d0c5bc..0x00d0c5d0, 0x00d0c090),
+        # including 1-byte commands 0xFB (0x01904b28) and 0xDF (0x01904cac).
+        # S->C Ch9_Recv (0x00d0cb20, 0x00d0ccbc -> 0x00d14114..0x00d14160) ALWAYS requires
+        # a 1-byte header: (src_node_id << 3) | (extra_byte >> 5), routing extra_byte=0
+        # to slot 0 of src_node_id (0x01903cf0).
         if ch in BROADCAST_RAW_CHANNELS:
-            if len(item) < 2:
+            if not item:
                 return
+            out_item = bytes([(sess.node_id & 0x1F) << 3]) + item
             for target in self._sessions.values():
                 if target.room_id == sess.room_id:
                     if ch in target.opened_channels:
                         self._forward_to_target_unlocked(
-                            target, ch, delivery, item, now, outgoing, flush_targets
+                            target, ch, delivery, out_item, now, outgoing, flush_targets
                         )
                         if sess.ch09_diag_logs < CH09_DIAG_LOG_LIMIT_PER_SESSION:
                             sess.ch09_diag_logs += 1
                             logging.info(
                                 '[GameRelay:3479] Relay ch=0x%02x %s %s(node=%s)->%s(node=%s) room=%s len=%s hex=%s',
                                 ch, delivery, sess.addr[0], sess.node_id,
-                                target.addr[0], target.node_id, sess.room_id, len(item), item[:16].hex(),
+                                target.addr[0], target.node_id, sess.room_id, len(out_item), out_item[:16].hex(),
                             )
                         else:
                             logging.debug(
                                 '[GameRelay:3479] Relay ch=0x%02x %s %s(node=%s)->%s(node=%s) room=%s len=%s',
                                 ch, delivery, sess.addr[0], sess.node_id,
-                                target.addr[0], target.node_id, sess.room_id, len(item),
+                                target.addr[0], target.node_id, sess.room_id, len(out_item),
                             )
                     elif delivery == 'reliable':
-                        target.pending_before_open.setdefault(ch, deque(maxlen=64)).append(item)
+                        target.pending_before_open.setdefault(ch, deque(maxlen=64)).append(out_item)
                         logging.info(
                             '[GameRelay:3479] Buffered reliable ch=0x%02x %s(node=%s)->%s(node=%s) room=%s len=%s (awaiting OPEN)',
                             ch, sess.addr[0], sess.node_id,
-                            target.addr[0], target.node_id, sess.room_id, len(item),
+                            target.addr[0], target.node_id, sess.room_id, len(out_item),
                         )
             return
 
