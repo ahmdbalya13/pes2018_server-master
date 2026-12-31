@@ -1994,7 +1994,9 @@ class PES2018NCLDispatcher:
                                     'owner_pid': int(rm['owner_pid']),
                                     'state': str(rm['status']),
                                 })
-                        self._push_roomlist_watch_unlocked('UPDATE', upd_item, exclude_ips=(client_ip,))
+                        player['room_id'] = 0
+                        player['watching_roomlist'] = bool(player.get('roomlist_watch_rqid'))
+                        self._push_roomlist_watch_unlocked('UPDATE', upd_item)
                 else:
                     self._cleanup_quickmatch_unlocked(player['pid'], unpair_opponent=True)
                 player['room_id'] = 0

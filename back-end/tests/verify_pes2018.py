@@ -2250,6 +2250,112 @@ class TestPES2018Server(unittest.TestCase):
                 for m in ghost_pushes
             ))
 
+    def test_28_gamerelay_diagnostics_and_leave_room_update(self):
+        import tempfile
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import PES2018ServerState
+        from network.gamerelay_server import parse_channel_chunks_ex
+
+        # 1. parse_channel_chunks_ex reports exact consumed byte count
+        valid_chunk = encode_channel_chunk(0x0F, 3, reliable_segments=[(0, [b'AB', b'CD'])])
+        chunks, consumed = parse_channel_chunks_ex(valid_chunk)
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(consumed, len(valid_chunk))
+
+        trailing_buf = valid_chunk + b'\x12\x34\x56\x78\x9a\xbc'  # mismatching channel nibbles (1 != 3)
+        chunks_bad, consumed_bad = parse_channel_chunks_ex(trailing_buf)
+        self.assertEqual(len(chunks_bad), 1)
+        self.assertEqual(consumed_bad, len(valid_chunk))
+        self.assertLess(consumed_bad, len(trailing_buf))
+
+        # 2. GameRelayHandler rate-limited diagnostic logging for previously silent paths
+        room_by_ip = {'10.2.0.1': 800}
+        gr = GameRelayHandler(teamplay_room_lookup=room_by_ip.get, enable_tick_thread=False)
+        try:
+            sent = {}
+            send_cb = lambda b, a: sent.setdefault(a, []).append(b)
+            a1 = ('10.2.0.1', 41001)
+            gr.handle_packet(b'\x01\x02\x03\x04\x05\x06\x07', a1, send_cb)
+            k1 = decode_key_exchange_259b(sent.pop(a1)[0])
+
+            def send_chunk(pseq, chunk_bytes):
+                gr.handle_packet(encode_state4_packet(encode_transport_body(pseq, chunk_bytes), k1), a1, send_cb)
+
+            with self.assertLogs(level='INFO') as cm:
+                # Corrupt State 4 packet -> Decode FAIL
+                gr.handle_packet(b'\xde\xad\xbe\xef\x00\x01', a1, send_cb)
+
+                # Unexpected Ch 0x00 payload -> LinkUp ch=0x00
+                send_chunk(0, encode_channel_chunk(0x00, 0, reliable_segments=[(0, [b'\x80'])]))
+                send_chunk(1, encode_channel_chunk(0x00, 0, reliable_segments=[(1, [b'\x55\x66'])]))
+
+                # Duplicate reliable seq on Ch 0x00 (seq=0 < rx_next=2) -> Dup reliable
+                send_chunk(2, encode_channel_chunk(0x00, 0, reliable_segments=[(0, [b'\x80'])]))
+
+                # Ch 0x0e without dst bit (0x0000) -> Unicast ch=0x0e no-dst
+                send_chunk(3, encode_channel_chunk(0x0E, 0, reliable_segments=[(0, [b'\x00\x00HI'])]))
+
+                # Ch 0x0e with unmatched dst_node_id=9 -> Unmatched unicast ch=0x0e
+                bad_dst = struct.pack('!H', 0x8000 | (9 << 9))
+                send_chunk(4, encode_channel_chunk(0x0E, 0, reliable_segments=[(1, [bad_dst + b'HI'])]))
+
+                # Ch 0x0f broadcast when alone in room -> Unmatched bcast ch=0x0f
+                send_chunk(5, encode_channel_chunk(0x0F, 0, reliable_segments=[(0, [b'ALONE'])]))
+
+            joined = '\n'.join(cm.output)
+            self.assertIn('Decode FAIL', joined)
+            self.assertIn('LinkUp ch=0x00', joined)
+            self.assertIn('Dup reliable', joined)
+            self.assertIn('no-dst', joined)
+            self.assertIn('Unmatched unicast ch=0x0e', joined)
+            self.assertIn('Unmatched bcast ch=0x0f', joined)
+        finally:
+            gr.stop()
+
+        # 3. CMD_LEAVE_ROOM on a 2-player Team Play room pushes UPDATE to leaving joiner and keeps host owner
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            state = PES2018ServerState(
+                db_path=os.path.join(tmpdir, 'pes_tp28.db'),
+                log_dir=tmpdir,
+                local_ip='192.168.1.10',
+            )
+            disp = PES2018NCLDispatcher(
+                lan_ip='192.168.1.10', gate_port=12000, http_port=80,
+                lobbies=state.lobbies, matches=state.matches,
+                profiles=state.profiles, subscriptions=state.subscriptions,
+            )
+            p1_ip = '192.168.1.71'
+            p2_ip = '192.168.1.68'
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'host71', 'npid': {'opt': b'h71id\x00'}}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'join68', 'npid': {'opt': b'j68id\x00'}}, client_ip=p2_ip)
+            p1_pid = disp.ip_to_pid[p1_ip]
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 3, 'online_mode': 'MULTI'}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 4, 'online_mode': 'MULTI'}, client_ip=p2_ip)
+            disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMLIST', 'rqid': 109}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMLIST', 'rqid': 104}, client_ip=p2_ip)
+
+            rid = disp.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 112, 'name': 'Room TP28',
+                'match_type': 'MULTI', 'max_players': 22,
+            }, client_ip=p1_ip)['room_id']
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 107, 'room_id': rid}, client_ip=p2_ip)
+            disp.pop_pending_pushes(p1_ip)
+            disp.pop_pending_pushes(p2_ip)
+
+            disp.handle_rpc({'msgid': 'CMD_LEAVE_ROOM', 'rqid': 120, 'error_code': 'GNCX370'}, client_ip=p2_ip)
+            self.assertEqual(disp.rooms[rid]['owner_pid'], p1_pid)
+            p2_pushes = disp.pop_pending_pushes(p2_ip)
+            upd_pushes = [
+                m for m in p2_pushes
+                if m.get('msgid') == 'CMD_REQWATCHL_ROOMLIST' and m.get('list_type') == 'UPDATE'
+            ]
+            self.assertTrue(upd_pushes, 'Expected UPDATE roomlist push for leaving joiner')
+            room_data = upd_pushes[-1]['list_data'][0]
+            self.assertEqual(room_data['room_id'], rid)
+            self.assertEqual(room_data['room_user_count'], 1)
+            self.assertEqual(room_data['gamer'][0]['pid'], p1_pid)
+            self.assertEqual(room_data['gamer'][0]['is_room_owner'], 'YES')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

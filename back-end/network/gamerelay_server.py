@@ -20,6 +20,7 @@ RETRANSMIT_INTERVAL_SECONDS = 0.20
 TICK_INTERVAL_SECONDS = 0.05
 MAX_CHUNK_BYTES_PER_PACKET = 1000
 MAX_RELIABLE_ITEM_LEN = 255
+DIAG_LOG_LIMIT_PER_SESSION = 60
 
 # Verified channel routing rules from /EBOOT.ELF (Sesi 5 & Sesi 6)
 CONTROL_LINKUP_CHANNEL = 0x00
@@ -230,9 +231,10 @@ def encode_transport_body(
     return hdr + chunks_bytes
 
 
-def parse_channel_chunks(buf: bytes) -> List[Dict[str, Any]]:
+def parse_channel_chunks_ex(buf: bytes) -> Tuple[List[Dict[str, Any]], int]:
     """
     Parse concatenated ProtocolChannel chunks (0x017f968c, 0x017facc4, 0x017f8648, 0x017f910c).
+    Returns (chunks, consumed_bytes) so callers can detect trailing or malformed bytes.
     Each entry dict contains: ch, ack_seq, reliable [(seq, bytes)], unrel0 [bytes], unrel1 [bytes].
     """
     chunks: List[Dict[str, Any]] = []
@@ -272,10 +274,13 @@ def parse_channel_chunks(buf: bytes) -> List[Dict[str, Any]]:
                 while soff < seg_len:
                     ilen = seg[soff]
                     if ilen == 0 or soff + 1 + ilen > seg_len:
+                        bad = True
                         break
                     reliable_items.append((cur_seq, seg[soff + 1 : soff + 1 + ilen]))
                     cur_seq = (cur_seq + 1) & 0xFFFFFFFF
                     soff += 1 + ilen
+                if bad:
+                    break
             if bad:
                 break
 
@@ -331,7 +336,15 @@ def parse_channel_chunks(buf: bytes) -> List[Dict[str, Any]]:
             'unrel0': unrel0,
             'unrel1': unrel1,
         })
-    return chunks
+    return chunks, pos
+
+
+def parse_channel_chunks(buf: bytes) -> List[Dict[str, Any]]:
+    """
+    Parse concatenated ProtocolChannel chunks (0x017f968c, 0x017facc4, 0x017f8648, 0x017f910c).
+    Each entry dict contains: ch, ack_seq, reliable [(seq, bytes)], unrel0 [bytes], unrel1 [bytes].
+    """
+    return parse_channel_chunks_ex(buf)[0]
 
 
 def encode_channel_chunk(
@@ -427,6 +440,7 @@ class _ClientSession:
     link_syn_received: bool = False
     last_topology_payload: Optional[bytes] = None
     pending_before_open: Dict[int, Deque[bytes]] = field(default_factory=dict)
+    diag_logs: int = 0
     send_fn: Optional[SendFn] = None
 
 
@@ -638,6 +652,17 @@ class GameRelayHandler:
                 addr for addr, info in self._peers.items()
                 if (now - info['last_seen']) <= self.PEER_TTL_SECONDS and addr != exclude
             ]
+
+    def _log_diag_unlocked(
+        self,
+        sess: _ClientSession,
+        level: int,
+        msg: str,
+        *args: Any,
+    ) -> None:
+        if sess.diag_logs < DIAG_LOG_LIMIT_PER_SESSION:
+            sess.diag_logs += 1
+            logging.log(level, msg, *args)
 
     def _enqueue_reliable_unlocked(self, sess: _ClientSession, ch: int, item: bytes) -> None:
         ch_state = sess.channels.setdefault(ch, _ChannelState())
@@ -878,11 +903,22 @@ class GameRelayHandler:
             if item == b'\x80' and not sess.link_syn_received:
                 sess.link_syn_received = True
                 self._enqueue_reliable_unlocked(sess, CONTROL_LINKUP_CHANNEL, b'\x90')
+            elif item != b'\x10':
+                self._log_diag_unlocked(
+                    sess, logging.INFO,
+                    '[GameRelay:3479] LinkUp ch=0x00 %s from %s:%s (node=%s, len=%d, hex=%s)',
+                    delivery, sess.addr[0], sess.addr[1], sess.node_id, len(item), item[:32].hex(),
+                )
             return
 
         # Ch 0x01: NTL Negotiator
         if ch == CONTROL_NEGOTIATOR_CHANNEL:
             if len(item) < 2:
+                self._log_diag_unlocked(
+                    sess, logging.INFO,
+                    '[GameRelay:3479] Negotiator unknown ch=0x01 from %s:%s (node=%s, hex=%s)',
+                    sess.addr[0], sess.addr[1], sess.node_id, item[:32].hex(),
+                )
                 return
             cmd, target_ch = item[0], item[1]
             if cmd == 0x80:  # OPEN
@@ -936,41 +972,70 @@ class GameRelayHandler:
                     sess.last_topology_payload = None
                     if sess.room_id is not None:
                         rooms_to_sync.add(sess.room_id)
+            else:
+                self._log_diag_unlocked(
+                    sess, logging.INFO,
+                    '[GameRelay:3479] Negotiator unknown ch=0x01 from %s:%s (node=%s, hex=%s)',
+                    sess.addr[0], sess.addr[1], sess.node_id, item[:32].hex(),
+                )
             return
 
         # Ch 0x05: Server-authoritative topology channel
         if ch == CONTROL_TOPOLOGY_CHANNEL:
+            self._log_diag_unlocked(
+                sess, logging.INFO,
+                '[GameRelay:3479] C->S ch=0x05 %s from %s:%s (node=%s, len=%d, hex=%s)',
+                delivery, sess.addr[0], sess.addr[1], sess.node_id, len(item), item[:32].hex(),
+            )
             return
 
         # Ch 0x06, 0x0b, 0x0d: Server-Direct sink-only channels (NEVER forward)
         if ch in SINK_ONLY_CHANNELS:
-            logging.debug(
-                '[GameRelay:3479] Sink ch=0x%02x from %s:%s node=%s len=%s',
-                ch, sess.addr[0], sess.addr[1], sess.node_id, len(item),
+            self._log_diag_unlocked(
+                sess, logging.INFO,
+                '[GameRelay:3479] Sink ch=0x%02x %s from %s:%s (node=%s, len=%d, hex=%s)',
+                ch, delivery, sess.addr[0], sess.addr[1], sess.node_id, len(item), item[:32].hex(),
             )
             return
 
         # Data forwarding requires a valid Team Play room_id
         if sess.room_id is None:
+            self._log_diag_unlocked(
+                sess, logging.INFO,
+                '[GameRelay:3479] Drop ch=0x%02x %s from %s:%s (node=%s, room=None, len=%d, hex=%s)',
+                ch, delivery, sess.addr[0], sess.addr[1], sess.node_id, len(item), item[:32].hex(),
+            )
             return
 
         # Ch 0x0e: Peer-relayed unicast (mode=1)
         if ch in UNICAST_2B_CHANNELS:
             if len(item) < 2:
+                self._log_diag_unlocked(
+                    sess, logging.INFO,
+                    '[GameRelay:3479] Short unicast ch=0x%02x %s from %s:%s (node=%s, len=%d, hex=%s)',
+                    ch, delivery, sess.addr[0], sess.addr[1], sess.node_id, len(item), item[:32].hex(),
+                )
                 return
             hdr = (item[0] << 8) | item[1]
             if (hdr & 0x8000) == 0:
+                self._log_diag_unlocked(
+                    sess, logging.INFO,
+                    '[GameRelay:3479] Unicast ch=0x%02x no-dst hdr=0x%04x %s from %s:%s (node=%s, len=%d, hex=%s)',
+                    ch, hdr, delivery, sess.addr[0], sess.addr[1], sess.node_id, len(item), item[:32].hex(),
+                )
                 return
             dst_node_id = (hdr >> 9) & 0x1F
             body = item[2:]
             out_hdr = 0x4000 | ((sess.node_id & 0x1F) << 4)
             out_payload = bytes([(out_hdr >> 8) & 0xFF, out_hdr & 0xFF]) + body
+            matched = False
             for target in self._sessions.values():
                 if (
                     target is not sess
                     and target.room_id == sess.room_id
                     and target.node_id == dst_node_id
                 ):
+                    matched = True
                     if ch in target.opened_channels:
                         self._forward_to_target_unlocked(
                             target, ch, delivery, out_payload, outgoing, flush_targets
@@ -988,14 +1053,26 @@ class GameRelayHandler:
                             target.addr[0], target.node_id, sess.room_id, len(out_payload),
                         )
                     break
+            if not matched:
+                room_nodes = sorted(
+                    s.node_id for s in self._sessions.values() if s.room_id == sess.room_id
+                )
+                self._log_diag_unlocked(
+                    sess, logging.INFO,
+                    '[GameRelay:3479] Unmatched unicast ch=0x%02x %s from %s:%s (node=%s->dst=%s, room=%s, nodes=%s, len=%d, hex=%s)',
+                    ch, delivery, sess.addr[0], sess.addr[1], sess.node_id, dst_node_id,
+                    sess.room_id, room_nodes, len(item), item[:32].hex(),
+                )
             return
 
         # Ch 0x07, 0x08, 0x0a, 0x0c, 0x0f: Broadcast with 2B src header (mode=2/3)
         if ch in BROADCAST_2B_CHANNELS:
             out_hdr = 0x4000 | ((sess.node_id & 0x1F) << 4)
             out_payload = bytes([(out_hdr >> 8) & 0xFF, out_hdr & 0xFF]) + item
+            matched = 0
             for target in self._sessions.values():
                 if target is not sess and target.room_id == sess.room_id:
+                    matched += 1
                     if ch in target.opened_channels:
                         self._forward_to_target_unlocked(
                             target, ch, delivery, out_payload, outgoing, flush_targets
@@ -1013,6 +1090,13 @@ class GameRelayHandler:
                             ch, sess.addr[0], sess.node_id,
                             target.addr[0], target.node_id, sess.room_id, len(out_payload),
                         )
+            if matched == 0:
+                self._log_diag_unlocked(
+                    sess, logging.INFO,
+                    '[GameRelay:3479] Unmatched bcast ch=0x%02x %s from %s:%s (node=%s, room=%s, len=%d, hex=%s)',
+                    ch, delivery, sess.addr[0], sess.addr[1], sess.node_id,
+                    sess.room_id, len(item), item[:32].hex(),
+                )
             return
 
         # Ch 0x09: Match 60Hz commands (mode=0, client embeds 1B header -> forward verbatim!)
@@ -1038,6 +1122,12 @@ class GameRelayHandler:
                             target.addr[0], target.node_id, sess.room_id, len(item),
                         )
             return
+
+        self._log_diag_unlocked(
+            sess, logging.WARNING,
+            '[GameRelay:3479] Unknown ch=0x%02x %s from %s:%s (node=%s, len=%d, hex=%s)',
+            ch, delivery, sess.addr[0], sess.addr[1], sess.node_id, len(item), item[:32].hex(),
+        )
 
     def _send_outgoing(self, outgoing: List[OutgoingItem]) -> None:
         for send_fn, dst, payload, note in outgoing:
@@ -1190,22 +1280,34 @@ class GameRelayHandler:
 
             decoded = decode_state4_packet(data, sess.session_key)
             if decoded is None:
-                logging.debug(
-                    f'[GameRelay:3479] Failed to decrypt/verify {len(data)}B State 4 packet '
-                    f'from {addr[0]}:{addr[1]}'
+                self._log_diag_unlocked(
+                    sess, logging.WARNING,
+                    '[GameRelay:3479] Decode FAIL %s:%s (node=%s, len=%d, raw=%s)',
+                    addr[0], addr[1], sess.node_id, len(data), data[:32].hex(),
                 )
                 return True
 
             _flags, body = decoded
             transport = parse_transport_body(body)
             if transport is None:
+                self._log_diag_unlocked(
+                    sess, logging.WARNING,
+                    '[GameRelay:3479] Transport parse FAIL %s:%s (node=%s, len=%d, body=%s)',
+                    addr[0], addr[1], sess.node_id, len(body), body[:32].hex(),
+                )
                 return True
 
             pkt_seq, flags2, _pong, chunks_raw = transport
             if flags2 & 0x80:
                 sess.pending_pongs.append(pkt_seq)
 
-            chunks = parse_channel_chunks(chunks_raw)
+            chunks, consumed = parse_channel_chunks_ex(chunks_raw)
+            if consumed != len(chunks_raw):
+                self._log_diag_unlocked(
+                    sess, logging.WARNING,
+                    '[GameRelay:3479] Chunk trailing/parse STOP %s:%s (node=%s, consumed=%d/%d, raw=%s)',
+                    addr[0], addr[1], sess.node_id, consumed, len(chunks_raw), chunks_raw[:64].hex(),
+                )
             for chunk in chunks:
                 ch = chunk['ch']
                 client_ack = chunk['ack_seq']
@@ -1224,7 +1326,21 @@ class GameRelayHandler:
                 if reliable_items:
                     ch_state.ack_dirty = True
                     for seq, item in reliable_items:
-                        if _seq_at_or_after(seq, ch_state.rx_next_seq):
+                        if _seq_before(seq, ch_state.rx_next_seq):
+                            self._log_diag_unlocked(
+                                sess, logging.INFO,
+                                '[GameRelay:3479] Dup reliable ch=0x%02x seq=%d < rx_next=%d from %s:%s (node=%s, len=%d, hex=%s)',
+                                ch, seq, ch_state.rx_next_seq,
+                                addr[0], addr[1], sess.node_id, len(item), item[:32].hex(),
+                            )
+                        elif _seq_at_or_after(seq, ch_state.rx_next_seq):
+                            if seq != ch_state.rx_next_seq:
+                                self._log_diag_unlocked(
+                                    sess, logging.INFO,
+                                    '[GameRelay:3479] OOO reliable ch=0x%02x seq=%d (expected %d) from %s:%s (node=%s, len=%d, hex=%s)',
+                                    ch, seq, ch_state.rx_next_seq,
+                                    addr[0], addr[1], sess.node_id, len(item), item[:32].hex(),
+                                )
                             ch_state.rx_ooo.setdefault(seq, item)
                     while ch_state.rx_next_seq in ch_state.rx_ooo:
                         item = ch_state.rx_ooo.pop(ch_state.rx_next_seq)

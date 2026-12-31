@@ -576,3 +576,51 @@ Verifikasi `force_decompile` pada `0x012ee6d0`, `0x00cce52c`, `0x017e875c`, `0x0
 - **Sudah diperiksa & dikerjakan:** analisis log live `2026-12-31`, verifikasi `/EBOOT.ELF` (`0x008d08a0`, `0x017f8648`, `ERR_ROOMNOTFOUND`, `ERR_ROOMISFULL`, `CMD_SET_GAMERELAY_ERROR`), patch `gamerelay_server.py` + `ncl_rpc_handlers.py`, dan verifikasi `32/32` unit test.
 - **Belum diperiksa:** uji live ulang 2 PS3 pada server Ubuntu lokal pasca-patch (termasuk verifikasi penyebab pasti `GNCX370` jika masih muncul lewat log baru `[GameRelay:3479] OPEN/Topology/Relay`).
 - **Langkah berikutnya:** pull/restart server Ubuntu lokal, uji ulang **Team Play 11v11 (2 PS3)**, dan periksa baris `[GameRelay:3479]` (`OPEN`, `Topology update`, `Buffered`, `Flushed`, `Relay`) di `pes_server.log` bila masih terjadi gagal join/sync.
+
+
+---
+
+## Sesi 9 — Lokalisasi `GNCX370` (`0x00bde588` / `0x00bdccd8`) & Instrumentasi Diagnostik Paket 5 Detik
+
+### Fakta (log live Ubuntu `2026-12-31` pasca-patch Sesi 8)
+
+- **Race `XWSF143` sudah hilang:** PS3 #1 (`192.168.1.71`) tidak lagi mengirim `CMD_SET_GAMEMEMBER` prematur saat PS3 #2 (`192.168.1.68`) masuk ke room `101`.
+- **Reproduksi tepat `60.1s` menuju `GNCX370` (2 percobaan identik):**
+  - Percobaan 1: `.68` membuka Ch `0x0e`/`0x0f` di `09:25:13.417` → menutup `0x0e`/`0x0f`/`0x05` di `09:26:13.520` (**`60.10s`**) → `CMD_LEAVE_ROOM error_code='GNCX370'` di `09:26:34.046`.
+  - Percobaan 2: `.68` membuka Ch `0x0e`/`0x0f` di `09:28:52.725` → menutup `0x0e`/`0x0f`/`0x05` di `09:29:52.856` (**`60.13s`**) → `CMD_LEAVE_ROOM error_code='GNCX370'` di `09:30:13.379`.
+- **Nol log relay:** selama jendela `09:25:13..09:26:15` terdapat **`0`** baris `INFO [GameRelay:3479] Relay ch=0x0e/0x0f` di `pes_server.log`, sementara tercatat:
+  - `.71`: `12`× paket `47B` (interval `5.0s`, dibalas `12`× `14B` `state4_chunks` ACK-only).
+  - `.68`: `12`× paket `44B`/`46B` (interval `5.0s`, dibalas `12`× `14B` `state4_chunks` ACK-only) dan `12`× `26B`.
+  - `.68` tidak pernah mencapai `CMD_REQWATCHL_ROOMPLAYERLIST_NTL`.
+  - Di sisi server NCL (`gate_12000_packets.jsonl`), `room_owner` tetap `(10071, 'gaming442_')` pada room `101`.
+
+### Fakta (`/EBOOT.ELF` Ghidra)
+
+- **Lokasi `GNCX370`:** `0x00ce5f68` adalah generator kode error `[4-huruf][baris]`. Pencarian instruksi `li r6, 0x172` (`370`) melokalisasi **`GNCX370` tepat di `0x00bde588`** (`OnlineModeMultiplay.cpp`, baris `370`).
+- **Mesin state `0x00bde424` State 3 → `0x00bdccd8`:**
+  - Menunggu hingga **`60,000 ms` (`0xEA60` di `0x00bdcd38`)** agar seluruh peer dari Ch `0x05` (`this+0x1f8..0x1fc`) mengirim info peer Type `0x10`.
+  - Setiap `1,000 ms` (`0x3e8`), memanggil `0x00bdc708(this, 1, 0xffffffff)` → `0x00c9f2d0` → `0x00c9e220` → `0x01da8584` (kompresi zlib level 9 + fragmentasi `16B`) → `0x00ca5d70(ch=0x0f)` → `FUN_017ad4ac`.
+- **Verifikasi ulang codec `gamerelay_server.py`:** `0x017b03d8`/`0x017b0760` (header relay 2B), `0x017fb790` (nibble kanal), `0x017f968c` (parser chunk), dan `0x017fb254` (reliable segment) mengonfirmasi codec server sesuai `/EBOOT.ELF`.
+- **Perbandingan `pcap_ubuntu/komunitas_3479.pcap`:** server resmi mengirim `S->C` Ping `8B (f2=0x80)` tiap `0.5s` dan `Ch 0x00` `90` pada steady-state; tidak muncul paket `C->S` `44..47B` tiap `5.0s`.
+
+### Dugaan / hal yang masih perlu dibuktikan dari trafik live
+
+- Paket `44..47B` tiap `5.0s` (dibalas `14B` ACK-only tanpa log `INFO`) melewati jalur senyap di `handle_packet` atau `_handle_control_or_data_unlocked` (mis. `Ch 0x00`, `Ch 0x05`, `Ch 0x0e` tanpa bit `0x8000` atau `dst_node_id` tidak cocok, `SINK_ONLY_CHANNELS`, `Dup reliable`, atau remainder `parse_channel_chunks`).
+
+### Perbaikan & Instrumentasi yang diterapkan
+
+1. **`back-end/network/gamerelay_server.py`:**
+   - Menambahkan `parse_channel_chunks_ex(buf) -> (chunks, consumed)` (dan menjaga `parse_channel_chunks` tetap mengembalikan `List[Dict]`). Juga menandai `bad = True` jika `ilen == 0` atau overrun di dalam segmen reliable.
+   - Menambahkan batas log per sesi `DIAG_LOG_LIMIT_PER_SESSION = 60` (`_ClientSession.diag_logs` + `_log_diag_unlocked`).
+   - Menambahkan logging `WARNING`/`INFO` pada seluruh jalur senyap sebelumnya: `Decode FAIL`, `Transport parse FAIL`, `Chunk trailing/parse STOP`, `Dup reliable`, `OOO reliable`, `LinkUp ch=0x00` tak terduga, `Negotiator unknown ch=0x01`, `C->S ch=0x05`, `Sink ch=0x06/0x0b/0x0d`, `Drop ... room=None`, `Short unicast`/`no-dst`/`Unmatched unicast` di `Ch 0x0e`, `Unmatched bcast` di `BROADCAST_2B_CHANNELS`, dan `Unknown ch`.
+   - Tidak ada perubahan logika encoding/routing agar uji live 10 detik berikutnya menghasilkan bukti bersih.
+2. **`back-end/core/ncl_rpc_handlers.py`:**
+   - `CMD_LEAVE_ROOM` (cabang room belum kosong): memulihkan `player['room_id'] = 0` dan `player['watching_roomlist'] = bool(player.get('roomlist_watch_rqid'))` **sebelum** `_push_roomlist_watch_unlocked('UPDATE', upd_item)` (tanpa `exclude_ips`), sehingga klien yang baru keluar (mis. pasca-`GNCX370`) ikut menerima `CMD_REQWATCHL_ROOMLIST (UPDATE)` dengan `room_user_count=1` dan owner host tetap utuh.
+3. **`back-end/tests/verify_pes2018.py`:**
+   - Menambahkan `test_28_gamerelay_diagnostics_and_leave_room_update`.
+
+### Ledger sesi: sudah diperiksa / belum diperiksa / langkah berikutnya
+
+- **Sudah diperiksa & dikerjakan:** analisis log live `2026-12-31` (`09:23..09:30`), lokalisasi `GNCX370` (`0x00bde588` / `0x00bdccd8`), verifikasi ulang codec `/EBOOT.ELF` (`0x017b03d8`, `0x017b0760`, `0x017fb790`, `0x017f968c`, `0x017fb254`), perbandingan `komunitas_3479.pcap`, penambahan instrumentasi diagnostik rate-limited di `gamerelay_server.py`, serta perbaikan push `UPDATE` di `CMD_LEAVE_ROOM`.
+- **Belum diperiksa:** output log `[GameRelay:3479]` dari uji live 10–15 detik di Ubuntu lokal setelah patch Sesi 9.
+- **Langkah berikutnya:** pull/restart server Ubuntu lokal, lakukan **1 kali join Team Play selama 10–15 detik** (tidak perlu menunggu 60 detik penuh), lalu periksa baris `[GameRelay:3479]` di `back-end/logs/pes_server.log` untuk melihat isi tepat paket `44..47B`/`26B` dan alasan `Ch 0x0f`/`0x0e` tidak diteruskan.
