@@ -532,3 +532,47 @@ Verifikasi `force_decompile` pada `0x012ee6d0`, `0x00cce52c`, `0x017e875c`, `0x0
 - **Sudah diperiksa & dikerjakan:** parser `0x017f910c` / `0x017facc4` / `0x017f8648`, implementasi `back-end/network/gamerelay_server.py`, pembaruan `back-end/tests/verify_pes2018.py`, dan smoke-test codec pada `teamplay_komunitas.pcap`.
 - **Belum diperiksa:** uji live 2 PS3 pada Team Play 11v11 (Lobby → DATASYNC → Match gameplay `0x09..0x0d`) serta uji regresi live Friendly 1v1 dan Quick Match.
 - **Langkah berikutnya:** jalankan server dengan kode baru, uji **Team Play 2 PS3** (pastikan keduanya lolos `DATASYNC` dan periksa log Ch `0x05`/`0x09..0x0f`), lalu jalankan **uji regresi Friendly 1v1 & Quick Match**.
+
+
+---
+
+## Sesi 8 — Diagnosis Log Live 2 PS3 (`2026-12-31`), Perbaikan Race Condition Kanal/Entry, & Ghost Room
+
+### Fakta (terverifikasi dari log server lokal `2026-12-31` & `/EBOOT.ELF` Ghidra)
+
+- Uji 2 PS3 LAN (`192.168.1.71:1448` host, `192.168.1.68:5877` joiner) lolos KeyExchange 259B ke State 4 pada kedua konsol (`55k+` / `57k+` paket masuk, `2.612` / `2.713` `state4_pong`, `273` / `287` `state4_chunks`).
+- **Akar masalah terverifikasi:**
+  1. **Race pembukaan kanal `0x05` vs `0x0e`/`0x0f` (`gamerelay_server.py`):** saat joiner membuka Ch `0x05`, server langsung menyiarkan topologi ke peer lain sebelum joiner mengirim `OPEN` (`0x80`) untuk Ch `0x0e`/`0x0f`. Pesan reliable peer yang masuk saat `ch not in target.opened_channels` tetap di-ACK ke pengirim lalu dibuang diam-diam.
+  2. **Reuse `node_id` saat reconnect & `room_id` basi (`gamerelay_server.py`):** reconnect langsung memakai ulang `node_id` yang sama sehingga `topo == last_topology_payload` dan peer tidak menerima refresh Ch `0x05`; `sess.room_id` sebelumnya hanya di-lookup ulang ketika bernilai `None`, bukan saat keluar/pindah room.
+  3. **`CMD_WATCH_ENTRY_GAME` prematur saat join Team Play (`ncl_rpc_handlers.py`):** push `entry_count=2` ke host di dalam `CMD_JOIN_ROOM_NTL` (`08:41:41.641`) sebelum joiner selesai `CMD_GET_GAMERELAY` (`08:41:41.836`) dan `CMD_REQWATCHL_ROOMPLAYERLIST_NTL` (`08:41:42.487`) memicu host mengirim `CMD_SET_GAMEMEMBER` (`08:41:42.076`) → `XWSF143` di `DATASYNC` (`08:41:44.173`).
+  4. **Ghost deleted room `101` (`ncl_rpc_handlers.py`):** setelah kedua PS3 keluar dengan `GNCX370` (`08:43:36.208` & `08:43:36.275`), room `101` dihapus tanpa broadcast `DEL` ke klien yang keluar (`exclude_ips=(client_ip,)` & `watching_roomlist=False`). Re-join `CMD_JOIN_ROOM_NTL {'room_id': 101}` tetap mengembalikan `NOERR` dengan `player['room_id'] = 101` ke room yang sudah tidak ada → tampilan `1/22`, `0/1`, dan `"Please wait..."`.
+  5. **Belum ada reset `CMD_SET_GAMERELAY_ERROR`:** sebelumnya jatuh ke `NOERR` generik tanpa mereset room `SETENV` kembali ke `WAITING`.
+- **Konfirmasi alamat `/EBOOT.ELF`:**
+  - `0x008d08a0..0x008d0944`: pengecekan kesiapan room `MOMLobbyRoomMain` (cek `*(room + 0x54) == 1`, `Y = *(room + 0x10)`, lalu `X` dari Ch `0x05` setelah Ch `0x0e`/`0x0f` terbuka).
+  - `0x017f8648`: parser item reliable dalam segmen `ProtocolChannel` (`uint8 item_len + item_bytes`).
+  - `0x02272504` (bersebelahan dengan `err_dlg_noroom` di `0x0227251c`) & `0x0227d170`: string error **`ERR_ROOMNOTFOUND`**.
+  - `0x0227f420`: string error **`ERR_ROOMISFULL`**.
+  - `0x0227fef8`: string **`CMD_SET_GAMERELAY_ERROR`**.
+- **Dugaan (belum diverifikasi penuh di trafik UDP detail):** `GNCX370` (`08:43:36`) dipicu oleh kombinasi `XWSF143` + reconnect `handshake_259b` (`2x` di `.68`, `3x` di `.71`) / hilangnya paket reliable awal pada kanal `0x0e`/`0x0f` sebelum `OPEN`.
+
+### Perbaikan yang diterapkan
+
+1. **`back-end/network/gamerelay_server.py`:**
+   - Menambahkan buffer `pending_before_open` per `(session, ch)` (`deque(maxlen=64)`) untuk menahan paket reliable peer sebelum target mengirim `OPEN (0x80 ch)` di Ch `0x01`, lalu langsung di-flush saat `OPEN` diterima (dan dibersihkan saat `CLOSE`).
+   - Merotasi alokasi `node_id` (`_next_node_id`, `avoid_node_id` saat reconnect) agar peer selalu menerima refresh Ch `0x05` ketika klien melakukan reconnect.
+   - Menyaring daftar `Others` pada `_build_topology_item_unlocked` agar hanya menyertakan peer dalam room yang sudah membuka Ch `0x05`.
+   - Menambahkan `_refresh_session_topology_unlocked` dan selalu menyinkronkan `sess.room_id` terhadap `teamplay_room_lookup` di `tick()`, `handle_packet()`, dan saat `OPEN 0x05` (termasuk reset Ch `0x05` ke `[0x01, 0xC0|self]` saat keluar room).
+   - Menambahkan log `INFO` untuk `OPEN`/`CLOSE`, perubahan topologi Ch `0x05`, pembaruan `room_id`, buffer/flush `pending_before_open`, dan relay kanal `0x0a`/`0x0c`/`0x0e`/`0x0f` (`0x09` tetap `DEBUG`).
+2. **`back-end/core/ncl_rpc_handlers.py`:**
+   - `CMD_JOIN_ROOM_NTL`: menolak `room_id` yang tidak ada dengan `ERR_ROOMNOTFOUND` + reset `player['room_id'] = 0` + push `CMD_REQWATCHL_ROOMLIST (DEL)`; menolak room penuh dengan `ERR_ROOMISFULL`; khusus room `teamplay`, menunda push `CMD_WATCH_ENTRY_GAME` ke peer lama sampai joiner memanggil `CMD_REQWATCHL_ROOMPLAYERLIST_NTL` (isolasi Friendly 1v1 tetap utuh).
+   - `CMD_LEAVE_ROOM`: memulihkan `watching_roomlist = bool(player.get('roomlist_watch_rqid'))` saat keluar room, membersihkan `pending_entry_notify_pids`, dan mengirim `DEL` ke seluruh watcher serta klien yang baru keluar ketika room kosong dihapus.
+   - `CMD_SET_GAMERELAY_ERROR`: menambahkan handler eksplisit yang mencatat warning dan mereset room `SETENV` kembali ke `WAITING`.
+3. **`back-end/tests/verify_pes2018.py`:**
+   - Menambahkan `test_27_teamplay_channel_race_reconnect_and_ghost_room_fixes`.
+   - Hasil eksekusi: **`python -m tests.verify_pes2018` → `Ran 32 tests in 6.727s — OK`** (nol regresi pada Friendly 1v1 dan Quick Match).
+
+### Ledger sesi: sudah diperiksa / belum diperiksa / langkah berikutnya
+
+- **Sudah diperiksa & dikerjakan:** analisis log live `2026-12-31`, verifikasi `/EBOOT.ELF` (`0x008d08a0`, `0x017f8648`, `ERR_ROOMNOTFOUND`, `ERR_ROOMISFULL`, `CMD_SET_GAMERELAY_ERROR`), patch `gamerelay_server.py` + `ncl_rpc_handlers.py`, dan verifikasi `32/32` unit test.
+- **Belum diperiksa:** uji live ulang 2 PS3 pada server Ubuntu lokal pasca-patch (termasuk verifikasi penyebab pasti `GNCX370` jika masih muncul lewat log baru `[GameRelay:3479] OPEN/Topology/Relay`).
+- **Langkah berikutnya:** pull/restart server Ubuntu lokal, uji ulang **Team Play 11v11 (2 PS3)**, dan periksa baris `[GameRelay:3479]` (`OPEN`, `Topology update`, `Buffered`, `Flushed`, `Relay`) di `pes_server.log` bila masih terjadi gagal join/sync.

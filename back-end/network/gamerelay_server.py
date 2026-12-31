@@ -426,6 +426,7 @@ class _ClientSession:
     )
     link_syn_received: bool = False
     last_topology_payload: Optional[bytes] = None
+    pending_before_open: Dict[int, Deque[bytes]] = field(default_factory=dict)
     send_fn: Optional[SendFn] = None
 
 
@@ -481,6 +482,7 @@ class GameRelayHandler:
         self._lock = threading.Lock()
         self._peers: Dict[Tuple[str, int], Dict[str, Any]] = {}
         self._sessions: Dict[Tuple[str, int], _ClientSession] = {}
+        self._next_node_id: int = 2
         self.packets_in = 0
         self.packets_out = 0
         self.handshakes = 0
@@ -575,7 +577,11 @@ class GameRelayHandler:
             logging.debug('[GameRelay:3479] Team Play room lookup failed: %s', exc)
             return None
 
-    def _allocate_node_id_unlocked(self, room_id: Optional[int]) -> int:
+    def _allocate_node_id_unlocked(
+        self,
+        room_id: Optional[int],
+        avoid_node_id: Optional[int] = None,
+    ) -> int:
         used_global = {self.SERVER_NODE_ID} | {s.node_id for s in self._sessions.values()}
         if room_id is not None:
             used_room = {self.SERVER_NODE_ID} | {
@@ -583,13 +589,25 @@ class GameRelayHandler:
             }
         else:
             used_room = used_global
-        for candidate in range(2, 32):
-            if candidate not in used_global:
-                return candidate
-        for candidate in range(2, 32):
-            if candidate not in used_room:
-                return candidate
-        return 31
+        start = self._next_node_id if 2 <= self._next_node_id <= 31 else 2
+        candidates = [2 + ((start - 2 + offset) % 30) for offset in range(30)]
+        chosen: Optional[int] = None
+        for pool, avoid in (
+            (used_global, avoid_node_id),
+            (used_global, None),
+            (used_room, avoid_node_id),
+            (used_room, None),
+        ):
+            for candidate in candidates:
+                if candidate not in pool and (avoid is None or candidate != avoid):
+                    chosen = candidate
+                    break
+            if chosen is not None:
+                break
+        if chosen is None:
+            chosen = 31
+        self._next_node_id = 2 + ((chosen - 2 + 1) % 30)
+        return chosen
 
     def _ensure_tick_thread(self) -> None:
         if not self._enable_tick_thread or self._stop_event.is_set():
@@ -633,13 +651,39 @@ class GameRelayHandler:
             others = sorted(
                 (
                     other for other in self._sessions.values()
-                    if other is not sess and other.room_id == sess.room_id
+                    if (
+                        other is not sess
+                        and other.room_id == sess.room_id
+                        and CONTROL_TOPOLOGY_CHANNEL in other.opened_channels
+                    )
                 ),
                 key=lambda s: s.node_id,
             )
             for other in others:
                 entries.append(0x80 | (other.node_id & 0x1F))
         return bytes(entries)
+
+    def _refresh_session_topology_unlocked(
+        self,
+        member: _ClientSession,
+        now: float,
+        outgoing: List[OutgoingItem],
+        flush_targets: Optional[Set[Tuple[str, int]]] = None,
+    ) -> None:
+        if CONTROL_TOPOLOGY_CHANNEL not in member.opened_channels:
+            return
+        topo = self._build_topology_item_unlocked(member)
+        if member.last_topology_payload != topo:
+            member.last_topology_payload = topo
+            self._enqueue_reliable_unlocked(member, CONTROL_TOPOLOGY_CHANNEL, topo)
+            logging.info(
+                '[GameRelay:3479] Topology update -> %s:%s (node=%s, room=%s): %s',
+                member.addr[0], member.addr[1], member.node_id, member.room_id, topo.hex(),
+            )
+            if flush_targets is not None:
+                flush_targets.add(member.addr)
+            elif member.send_fn is not None:
+                self._flush_session_unlocked(member, now, outgoing, include_retransmits=False)
 
     def _sync_room_topology_unlocked(
         self,
@@ -653,16 +697,7 @@ class GameRelayHandler:
         for member in list(self._sessions.values()):
             if member.room_id != room_id:
                 continue
-            if CONTROL_TOPOLOGY_CHANNEL not in member.opened_channels:
-                continue
-            topo = self._build_topology_item_unlocked(member)
-            if member.last_topology_payload != topo:
-                member.last_topology_payload = topo
-                self._enqueue_reliable_unlocked(member, CONTROL_TOPOLOGY_CHANNEL, topo)
-                if flush_targets is not None:
-                    flush_targets.add(member.addr)
-                elif member.send_fn is not None:
-                    self._flush_session_unlocked(member, now, outgoing, include_retransmits=False)
+            self._refresh_session_topology_unlocked(member, now, outgoing, flush_targets=flush_targets)
 
     def _prune_stale_unlocked(self, now: float) -> Set[int]:
         dirty_rooms: Set[int] = set()
@@ -856,18 +891,47 @@ class GameRelayHandler:
                 self._enqueue_reliable_unlocked(
                     sess, CONTROL_NEGOTIATOR_CHANNEL, bytes([0x90, target_ch])
                 )
+                logging.info(
+                    '[GameRelay:3479] OPEN ch=0x%02x from %s:%s (node=%s, room=%s)',
+                    target_ch, sess.addr[0], sess.addr[1], sess.node_id, sess.room_id,
+                )
                 if target_ch == CONTROL_TOPOLOGY_CHANNEL:
-                    if sess.room_id is None:
+                    if self.teamplay_room_lookup is not None:
                         rid = self._lookup_room_id(sess.addr[0])
-                        if rid is not None:
+                        if rid != sess.room_id:
+                            old_rid = sess.room_id
                             sess.room_id = rid
-                    topo = self._build_topology_item_unlocked(sess)
-                    sess.last_topology_payload = topo
-                    self._enqueue_reliable_unlocked(sess, CONTROL_TOPOLOGY_CHANNEL, topo)
+                            peer_info = self._peers.get(sess.addr)
+                            if peer_info is not None:
+                                peer_info['room_id'] = rid
+                            logging.info(
+                                '[GameRelay:3479] Room update for %s:%s (node=%s): %s -> %s',
+                                sess.addr[0], sess.addr[1], sess.node_id, old_rid, rid,
+                            )
+                            if old_rid is not None:
+                                rooms_to_sync.add(old_rid)
+                    self._refresh_session_topology_unlocked(
+                        sess, now, outgoing, flush_targets=flush_targets
+                    )
                     if sess.room_id is not None:
                         rooms_to_sync.add(sess.room_id)
+                buffered = sess.pending_before_open.pop(target_ch, None)
+                if buffered:
+                    for payload in buffered:
+                        self._forward_to_target_unlocked(
+                            sess, target_ch, 'reliable', payload, outgoing, flush_targets
+                        )
+                    logging.info(
+                        '[GameRelay:3479] Flushed %d buffered reliable item(s) on ch=0x%02x to %s:%s (node=%s)',
+                        len(buffered), target_ch, sess.addr[0], sess.addr[1], sess.node_id,
+                    )
             elif cmd == 0x40:  # CLOSE (ACK-only, no reply message per PCAP #1769..#1826)
                 sess.opened_channels.discard(target_ch)
+                sess.pending_before_open.pop(target_ch, None)
+                logging.info(
+                    '[GameRelay:3479] CLOSE ch=0x%02x from %s:%s (node=%s, room=%s)',
+                    target_ch, sess.addr[0], sess.addr[1], sess.node_id, sess.room_id,
+                )
                 if target_ch == CONTROL_TOPOLOGY_CHANNEL:
                     sess.last_topology_payload = None
                     if sess.room_id is not None:
@@ -906,11 +970,23 @@ class GameRelayHandler:
                     target is not sess
                     and target.room_id == sess.room_id
                     and target.node_id == dst_node_id
-                    and ch in target.opened_channels
                 ):
-                    self._forward_to_target_unlocked(
-                        target, ch, delivery, out_payload, outgoing, flush_targets
-                    )
+                    if ch in target.opened_channels:
+                        self._forward_to_target_unlocked(
+                            target, ch, delivery, out_payload, outgoing, flush_targets
+                        )
+                        logging.info(
+                            '[GameRelay:3479] Relay ch=0x%02x %s %s(node=%s)->%s(node=%s) room=%s len=%s',
+                            ch, delivery, sess.addr[0], sess.node_id,
+                            target.addr[0], target.node_id, sess.room_id, len(out_payload),
+                        )
+                    elif delivery == 'reliable':
+                        target.pending_before_open.setdefault(ch, deque(maxlen=64)).append(out_payload)
+                        logging.info(
+                            '[GameRelay:3479] Buffered reliable ch=0x%02x %s(node=%s)->%s(node=%s) room=%s len=%s (awaiting OPEN)',
+                            ch, sess.addr[0], sess.node_id,
+                            target.addr[0], target.node_id, sess.room_id, len(out_payload),
+                        )
                     break
             return
 
@@ -919,14 +995,24 @@ class GameRelayHandler:
             out_hdr = 0x4000 | ((sess.node_id & 0x1F) << 4)
             out_payload = bytes([(out_hdr >> 8) & 0xFF, out_hdr & 0xFF]) + item
             for target in self._sessions.values():
-                if (
-                    target is not sess
-                    and target.room_id == sess.room_id
-                    and ch in target.opened_channels
-                ):
-                    self._forward_to_target_unlocked(
-                        target, ch, delivery, out_payload, outgoing, flush_targets
-                    )
+                if target is not sess and target.room_id == sess.room_id:
+                    if ch in target.opened_channels:
+                        self._forward_to_target_unlocked(
+                            target, ch, delivery, out_payload, outgoing, flush_targets
+                        )
+                        if ch in (0x0A, 0x0C, 0x0F):
+                            logging.info(
+                                '[GameRelay:3479] Relay ch=0x%02x %s %s(node=%s)->%s(node=%s) room=%s len=%s',
+                                ch, delivery, sess.addr[0], sess.node_id,
+                                target.addr[0], target.node_id, sess.room_id, len(out_payload),
+                            )
+                    elif delivery == 'reliable':
+                        target.pending_before_open.setdefault(ch, deque(maxlen=64)).append(out_payload)
+                        logging.info(
+                            '[GameRelay:3479] Buffered reliable ch=0x%02x %s(node=%s)->%s(node=%s) room=%s len=%s (awaiting OPEN)',
+                            ch, sess.addr[0], sess.node_id,
+                            target.addr[0], target.node_id, sess.room_id, len(out_payload),
+                        )
             return
 
         # Ch 0x09: Match 60Hz commands (mode=0, client embeds 1B header -> forward verbatim!)
@@ -934,14 +1020,23 @@ class GameRelayHandler:
             if len(item) < 2:
                 return
             for target in self._sessions.values():
-                if (
-                    target is not sess
-                    and target.room_id == sess.room_id
-                    and ch in target.opened_channels
-                ):
-                    self._forward_to_target_unlocked(
-                        target, ch, delivery, item, outgoing, flush_targets
-                    )
+                if target is not sess and target.room_id == sess.room_id:
+                    if ch in target.opened_channels:
+                        self._forward_to_target_unlocked(
+                            target, ch, delivery, item, outgoing, flush_targets
+                        )
+                        logging.debug(
+                            '[GameRelay:3479] Relay ch=0x%02x %s %s(node=%s)->%s(node=%s) room=%s len=%s',
+                            ch, delivery, sess.addr[0], sess.node_id,
+                            target.addr[0], target.node_id, sess.room_id, len(item),
+                        )
+                    elif delivery == 'reliable':
+                        target.pending_before_open.setdefault(ch, deque(maxlen=64)).append(item)
+                        logging.info(
+                            '[GameRelay:3479] Buffered reliable ch=0x%02x %s(node=%s)->%s(node=%s) room=%s len=%s (awaiting OPEN)',
+                            ch, sess.addr[0], sess.node_id,
+                            target.addr[0], target.node_id, sess.room_id, len(item),
+                        )
             return
 
     def _send_outgoing(self, outgoing: List[OutgoingItem]) -> None:
@@ -964,13 +1059,28 @@ class GameRelayHandler:
         outgoing: List[OutgoingItem] = []
         with self._lock:
             dirty_rooms = self._prune_stale_unlocked(ts)
-            for sess in list(self._sessions.values()):
-                if sess.room_id is None:
-                    new_rid = self._lookup_room_id(sess.addr[0])
-                    if new_rid is not None:
-                        sess.room_id = new_rid
-                        dirty_rooms.add(new_rid)
             flush_targets: Set[Tuple[str, int]] = set()
+            if self.teamplay_room_lookup is not None:
+                for sess in list(self._sessions.values()):
+                    new_rid = self._lookup_room_id(sess.addr[0])
+                    if new_rid != sess.room_id:
+                        old_rid = sess.room_id
+                        sess.room_id = new_rid
+                        peer_info = self._peers.get(sess.addr)
+                        if peer_info is not None:
+                            peer_info['room_id'] = new_rid
+                        logging.info(
+                            '[GameRelay:3479] Room update for %s:%s (node=%s): %s -> %s',
+                            sess.addr[0], sess.addr[1], sess.node_id, old_rid, new_rid,
+                        )
+                        if old_rid is not None:
+                            dirty_rooms.add(old_rid)
+                        if new_rid is not None:
+                            dirty_rooms.add(new_rid)
+                        elif CONTROL_TOPOLOGY_CHANNEL in sess.opened_channels:
+                            self._refresh_session_topology_unlocked(
+                                sess, ts, outgoing, flush_targets=flush_targets
+                            )
             for rid in dirty_rooms:
                 self._sync_room_topology_unlocked(rid, ts, outgoing, flush_targets=flush_targets)
             for sess in list(self._sessions.values()):
@@ -999,7 +1109,10 @@ class GameRelayHandler:
                 if old_sess is not None and old_sess.room_id is not None:
                     dirty_rooms.add(old_sess.room_id)
                 room_id = self._lookup_room_id(addr[0])
-                node_id = self._allocate_node_id_unlocked(room_id)
+                node_id = self._allocate_node_id_unlocked(
+                    room_id,
+                    avoid_node_id=(old_sess.node_id if old_sess is not None else None),
+                )
                 skey = generate_session_key()
                 sess = _ClientSession(
                     addr=addr,
@@ -1056,13 +1169,24 @@ class GameRelayHandler:
             rooms_to_sync: Set[int] = set()
             flush_targets: Set[Tuple[str, int]] = {addr}
 
-            if sess.room_id is None:
+            if self.teamplay_room_lookup is not None:
                 new_rid = self._lookup_room_id(addr[0])
-                if new_rid is not None:
+                if new_rid != sess.room_id:
+                    old_rid = sess.room_id
                     sess.room_id = new_rid
                     peer_info['room_id'] = new_rid
-                    if CONTROL_TOPOLOGY_CHANNEL in sess.opened_channels:
+                    logging.info(
+                        '[GameRelay:3479] Room update for %s:%s (node=%s): %s -> %s',
+                        sess.addr[0], sess.addr[1], sess.node_id, old_rid, new_rid,
+                    )
+                    if old_rid is not None:
+                        rooms_to_sync.add(old_rid)
+                    if new_rid is not None:
                         rooms_to_sync.add(new_rid)
+                    elif CONTROL_TOPOLOGY_CHANNEL in sess.opened_channels:
+                        self._refresh_session_topology_unlocked(
+                            sess, now, outgoing, flush_targets=flush_targets
+                        )
 
             decoded = decode_state4_packet(data, sess.session_key)
             if decoded is None:

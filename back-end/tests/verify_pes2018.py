@@ -2084,6 +2084,172 @@ class TestPES2018Server(unittest.TestCase):
         finally:
             gr.stop()
 
+    def test_27_teamplay_channel_race_reconnect_and_ghost_room_fixes(self):
+        import tempfile
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import PES2018ServerState
+
+        # 1. GameRelay: pending_before_open buffer + reconnect node_id rotation + dynamic room leave/rejoin
+        room_by_ip = {'10.1.0.1': 700, '10.1.0.2': 700}
+        gr = GameRelayHandler(teamplay_room_lookup=room_by_ip.get, enable_tick_thread=False)
+        try:
+            sent = {}
+            send_cb = lambda b, a: sent.setdefault(a, []).append(b)
+            a1 = ('10.1.0.1', 40001)
+            a2 = ('10.1.0.2', 40002)
+
+            def hs(addr, probe=b'\x11\x22\x33\x44\x55\x66\x77'):
+                gr.handle_packet(probe, addr, send_cb)
+                return decode_key_exchange_259b(sent.pop(addr)[0])
+
+            def recv_chunks(addr, skey):
+                out = []
+                for pkt in sent.pop(addr, []):
+                    dec = decode_state4_packet(pkt, skey)
+                    self.assertIsNotNone(dec)
+                    out.extend(parse_channel_chunks(parse_transport_body(dec[1])[3]))
+                return out
+
+            def send_chunk(addr, skey, pseq, chunk_bytes):
+                gr.handle_packet(encode_state4_packet(encode_transport_body(pseq, chunk_bytes), skey), addr, send_cb)
+
+            k1 = hs(a1)
+            k2 = hs(a2)
+
+            # a1 opens 0x05, 0x0e, 0x0f; a2 opens ONLY 0x05 (has NOT opened 0x0e/0x0f yet)
+            send_chunk(a1, k1, 0, encode_channel_chunk(0x01, 0, reliable_segments=[(0, [b'\x80\x05', b'\x80\x0e', b'\x80\x0f'])]))
+            n1 = [m for c in recv_chunks(a1, k1) if c['ch'] == 0x05 for _, m in c['reliable']][-1][1] & 0x1F
+            send_chunk(a2, k2, 0, encode_channel_chunk(0x01, 0, reliable_segments=[(0, [b'\x80\x05'])]))
+            n2 = [m for c in recv_chunks(a2, k2) if c['ch'] == 0x05 for _, m in c['reliable']][-1][1] & 0x1F
+            recv_chunks(a1, k1)  # drain Ch 0x05 update
+
+            # a1 sends reliable Ch 0x0e unicast & Ch 0x0f broadcast BEFORE a2 opens 0x0e/0x0f
+            u_hdr = struct.pack('!H', 0x8000 | (n2 << 9))
+            send_chunk(a1, k1, 1, encode_channel_chunk(0x0E, 0, reliable_segments=[(0, [u_hdr + b'EARLY_E'])]))
+            send_chunk(a1, k1, 2, encode_channel_chunk(0x0F, 0, reliable_segments=[(0, [b'EARLY_F'])]))
+            recv_chunks(a1, k1)
+            # Not delivered yet while channels are closed
+            self.assertEqual(recv_chunks(a2, k2), [])
+
+            # Once a2 opens 0x0e and 0x0f, buffered reliable items flush immediately with 2B src header
+            send_chunk(a2, k2, 1, encode_channel_chunk(0x01, 1, reliable_segments=[(1, [b'\x80\x0e', b'\x80\x0f'])]))
+            flushed = recv_chunks(a2, k2)
+            expected_src = struct.pack('!H', 0x4000 | (n1 << 4))
+            self.assertEqual(
+                [m for c in flushed if c['ch'] == 0x0E for _, m in c['reliable']],
+                [expected_src + b'EARLY_E'],
+            )
+            self.assertEqual(
+                [m for c in flushed if c['ch'] == 0x0F for _, m in c['reliable']],
+                [expected_src + b'EARLY_F'],
+            )
+
+            # Reconnect rotates node_id so peers get a fresh Ch 0x05 topology update
+            k1_new = hs(a1, probe=b'\xaa\xbb\xcc\xdd\xee\xff\x01')
+            send_chunk(a1, k1_new, 0, encode_channel_chunk(0x01, 0, reliable_segments=[(0, [b'\x80\x05'])]))
+            n1_new = [m for c in recv_chunks(a1, k1_new) if c['ch'] == 0x05 for _, m in c['reliable']][-1][1] & 0x1F
+            self.assertNotEqual(n1_new, n1)
+            a2_retopo = [m for c in recv_chunks(a2, k2) if c['ch'] == 0x05 for _, m in c['reliable']]
+            self.assertTrue(a2_retopo)
+            self.assertEqual(list(a2_retopo[-1]), [1, 0xC0 | n2, 0x80 | n1_new])
+
+            # Dynamic room_id leave/rejoin refreshes Ch 0x05 via tick()
+            room_by_ip['10.1.0.1'] = None
+            gr.tick()
+            a1_left = [m for c in recv_chunks(a1, k1_new) if c['ch'] == 0x05 for _, m in c['reliable']]
+            a2_left = [m for c in recv_chunks(a2, k2) if c['ch'] == 0x05 for _, m in c['reliable']]
+            self.assertEqual(list(a1_left[-1]), [1, 0xC0 | n1_new])
+            self.assertEqual(list(a2_left[-1]), [1, 0xC0 | n2])
+
+            room_by_ip['10.1.0.1'] = 700
+            gr.tick()
+            a1_rejoin = [m for c in recv_chunks(a1, k1_new) if c['ch'] == 0x05 for _, m in c['reliable']]
+            a2_rejoin = [m for c in recv_chunks(a2, k2) if c['ch'] == 0x05 for _, m in c['reliable']]
+            self.assertEqual(list(a1_rejoin[-1]), [1, 0xC0 | n1_new, 0x80 | n2])
+            self.assertEqual(list(a2_rejoin[-1]), [1, 0xC0 | n2, 0x80 | n1_new])
+        finally:
+            gr.stop()
+
+        # 2. NCL RPC: deferred Team Play entry push, CMD_SET_GAMERELAY_ERROR reset, ghost room rejection & DEL push
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            state = PES2018ServerState(
+                db_path=os.path.join(tmpdir, 'pes_tp27.db'),
+                log_dir=tmpdir,
+                local_ip='192.168.1.10',
+            )
+            disp = PES2018NCLDispatcher(
+                lan_ip='192.168.1.10', gate_port=12000, http_port=80,
+                lobbies=state.lobbies, matches=state.matches,
+                profiles=state.profiles, subscriptions=state.subscriptions,
+            )
+            p1_ip = '192.168.1.71'
+            p2_ip = '192.168.1.68'
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'host71', 'npid': {'opt': b'h71id\x00'}}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'join68', 'npid': {'opt': b'j68id\x00'}}, client_ip=p2_ip)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 3, 'online_mode': 'MULTI'}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 4, 'online_mode': 'MULTI'}, client_ip=p2_ip)
+            disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMLIST', 'rqid': 109}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMLIST', 'rqid': 104}, client_ip=p2_ip)
+
+            rid = disp.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 112, 'name': 'Room TP27',
+                'match_type': 'MULTI', 'max_players': 22,
+            }, client_ip=p1_ip)['room_id']
+            disp.pop_pending_pushes(p1_ip)
+            disp.pop_pending_pushes(p2_ip)
+
+            # Joiner joins Team Play room -> host gets ROOMPLAYERLIST ADD, NOT CMD_WATCH_ENTRY_GAME yet
+            r_join = disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 107, 'room_id': rid}, client_ip=p2_ip)
+            self.assertEqual(r_join['result'], 'NOERR')
+            p1_join_pushes = [m['msgid'] for m in disp.pop_pending_pushes(p1_ip)]
+            self.assertIn('CMD_REQWATCHL_ROOMPLAYERLIST_NTL', p1_join_pushes)
+            self.assertNotIn('CMD_WATCH_ENTRY_GAME', p1_join_pushes)
+            disp.pop_pending_pushes(p2_ip)
+
+            # Once joiner calls CMD_REQWATCHL_ROOMPLAYERLIST_NTL, host receives deferred CMD_WATCH_ENTRY_GAME (2)
+            disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 109, 'room_id': rid}, client_ip=p2_ip)
+            p1_after_rpl = disp.pop_pending_pushes(p1_ip)
+            eg_pushes = [m for m in p1_after_rpl if m.get('msgid') == 'CMD_WATCH_ENTRY_GAME']
+            self.assertTrue(eg_pushes)
+            self.assertEqual(eg_pushes[-1]['entry_count'], 2)
+
+            # CMD_SET_GAMERELAY_ERROR resets stuck SETENV room back to WAITING
+            disp.handle_rpc({'msgid': 'CMD_SET_GAMEMEMBER', 'rqid': 124}, client_ip=p1_ip)
+            self.assertEqual(disp.rooms[rid]['status'], 'SETENV')
+            disp.pop_pending_pushes(p1_ip)
+            disp.pop_pending_pushes(p2_ip)
+            r_gr_err = disp.handle_rpc({'msgid': 'CMD_SET_GAMERELAY_ERROR', 'rqid': 125}, client_ip=p2_ip)
+            self.assertEqual(r_gr_err['result'], 'NOERR')
+            self.assertEqual(disp.rooms[rid]['status'], 'WAITING')
+            self.assertTrue(any(m.get('msgid') == 'CMD_WATCH_ROOMSTATE' and m.get('state') == 'WAITING' for m in disp.pop_pending_pushes(p1_ip)))
+
+            # First leaver restores watching_roomlist; last leaver deletes room and pushes DEL to BOTH
+            disp.pop_pending_pushes(p1_ip)
+            disp.pop_pending_pushes(p2_ip)
+            disp.handle_rpc({'msgid': 'CMD_LEAVE_ROOM', 'rqid': 119, 'error_code': 'GNCX370'}, client_ip=p2_ip)
+            self.assertTrue(disp.pid_info[disp.ip_to_pid[p2_ip]]['watching_roomlist'])
+            disp.handle_rpc({'msgid': 'CMD_LEAVE_ROOM', 'rqid': 136, 'error_code': 'GNCX370'}, client_ip=p1_ip)
+            self.assertNotIn(rid, disp.rooms)
+            for ip in (p1_ip, p2_ip):
+                del_pushes = [
+                    m for m in disp.pop_pending_pushes(ip)
+                    if m.get('msgid') == 'CMD_REQWATCHL_ROOMLIST' and m.get('list_type') == 'DEL'
+                ]
+                self.assertTrue(del_pushes, f'Expected DEL roomlist push for {ip}')
+                self.assertEqual(del_pushes[-1]['list_data'][0]['room_id'], rid)
+
+            # Re-joining deleted room returns ERR_ROOMNOTFOUND, keeps room_id=0, and pushes DEL
+            r_ghost = disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 140, 'room_id': rid}, client_ip=p2_ip)
+            self.assertEqual(r_ghost['result'], 'ERR_ROOMNOTFOUND')
+            self.assertEqual(disp.pid_info[disp.ip_to_pid[p2_ip]]['room_id'], 0)
+            ghost_pushes = disp.pop_pending_pushes(p2_ip)
+            self.assertTrue(any(
+                m.get('msgid') == 'CMD_REQWATCHL_ROOMLIST'
+                and m.get('list_type') == 'DEL'
+                and m['list_data'][0]['room_id'] == rid
+                for m in ghost_pushes
+            ))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
