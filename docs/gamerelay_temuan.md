@@ -759,3 +759,43 @@ Verifikasi `force_decompile` pada `0x012ee6d0`, `0x00cce52c`, `0x017e875c`, `0x0
 - **Sudah diperiksa & dikerjakan:** analisis log live `2026-12-31 15:41:50..15:42:15`, pembuktian `extra_flag = r6 - 1` (`0x018ffb50..0x018ffbe4`), `Ch9_SetPeerMap` (`0x00d0d918`), `Ch9_Send` (`0x00d0c59c..0x00d0c5d8`), `Ch9_SendImpl` (`0x00d0c090`), `Sender_Send251` (`0x01904b28`), `Sender_Send223` (`0x01904cac`), `Ch9_Recv` (`0x00d0cb20`, `0x00d0ccbc`, `0x00d140ac`, `0x019141a8`, `0x01903cf0`), patch `gamerelay_server.py`, update `verify_pes2018.py`, dan lolos `35/35` unit test.
 - **Belum diperiksa:** uji live 2 PS3 pasca Sesi 12 (apakah kickoff kini tembus dan apakah `Ch 0x0b`/`Ch 0x0d` perlu penanganan lanjutan), serta kasus >1 pemain lokal per PS3 (`extra_flag > 0`).
 - **Langkah berikutnya:** push/pull/restart server Ubuntu lokal, ulangi match Team Play 2 PS3, dan periksa log `ch=0x09` (seharusnya muncul 2 byte `hex=10fb`/`18fb` dengan self-echo `node=X->node=X`), `ch=0x0b`, dan `ch=0x0d`.
+
+## Sesi 13 — Fix Auto-Start Prematur & Countdown 30s Pasca-Match di Team Play 11v11
+
+### Milestone uji live pasca Sesi 12 (`2026-12-31`)
+
+- **Fakta (konfirmasi live user):**
+  - Team Play 11v11 pada 2 PS3 **sudah berhasil mencapai kickoff** setelah patch Sesi 11 (`Ch 0x09` self-echo) dan Sesi 12 (`Ch 0x09` header 1B + terima paket 1B `0xFB`/`0xDF`).
+  - **Gejala baru:** ketika pemain non-host masuk ke room (`< 22` pemain), pertandingan langsung dimulai otomatis; setelah pertandingan pertama selesai, pertandingan kedua otomatis mulai dalam **30 detik**. Seharusnya `< 22` pemain menunggu host menekan Start, atau auto-start baru berjalan saat jumlah pemain mencapai `auto_start_num` (mis. `22`).
+
+### Temuan `/EBOOT.ELF` (`OnlineModeTaskMOMLobbyRoomMain.cpp`)
+
+- **Fakta — alur `entrygame` → countdown 30s / `CMD_SET_GAMEMEMBER`:**
+  - `0x00bf00f0` (`RoomData::UpdateEntryPlayers`) menyetel `player_node->is_entered` (`+0x58`) = `1` untuk setiap PID di daftar `CMD_GET_ENTRY_GAME` / `CMD_WATCH_ENTRY_GAME` (`entrygame`), dan `0` untuk yang tidak tercantum.
+  - `0x00befe84` menyalin `node+0x58` ke `player_info+0x48`.
+  - `0x00c22264` mengembalikan `host_player_info.is_entered` (`+0x48`).
+  - `0x00c22048` mengevaluasi `auto_start_num` (`+0x144` pada `room_info`): jika `auto_start_num == 0`, mengembalikan `0` (OFF); selain itu mengembalikan `1` hanya jika jumlah peer terhubung dan jumlah pemain di room keduanya `>= auto_start_num`.
+  - `0x00c22308` (`UpdateCountdown`, khusus room owner via `0x00c49570`): ketika `reason == 0`, jika `0x00c22264()` (`host.is_entered == 1`) → set `reason = 1` lalu memicu event `0x0107120f` (`0x00c24ae8` → `0x00c24974` → `CMD_SEND_NOTICE` `MOMROOM_START_COUNTDOWN`, `reason=1`, `count_zero=now+31`). Jika tidak, baru mengecek `0x00c22048()` → `reason = 2` (auto-start).
+  - `0x00c22558` (`CanStartGameMember`) → `0x00bf01d8` (`AreAllPlayersEntered`): pada room owner, saat status room `WAITING`/`ACCEPTING`, `player_count >= 2`, dan **semua** pemain memiliki `node->is_entered == 1`, langsung memicu event `0x01071212` (`0x00c25250` → `CMD_SET_GAMEMEMBER`).
+  - Menekan "To Match" / Start Match di Team Play mengirim `CMD_ENTRY_GAME(entry='TRUE')` lewat `0x00c49988` (`MOMLobbyCmdEntryGame`, dipicu event `0x0107120a` / `0x00c23954` → `0x00c236f0`).
+- **Fakta — akar masalah di server (`back-end/core/ncl_rpc_handlers.py`):**
+  - `_build_room_entries` (sebelumnya baris 571) memaksa seluruh `rm['players']` masuk ke `entrygame` ketika `rm.get('room_mode') == 'teamplay'`, mengabaikan `entry_map`.
+  - Akibat 1: begitu PS3 #2 masuk room, keduanya terbaca `is_entered == 1` → `0x00c22558` langsung memicu `CMD_SET_GAMEMEMBER`.
+  - Akibat 2: setelah match 1 selesai (`CMD_SEND_GAME_RESULT` / `CMD_LEAVE_GAME`), walau `entry_map` di-reset ke `'FALSE'`, `_build_room_entries` tetap mengirim PID host di `entrygame` → `0x00c22308` langsung memulai countdown 30s (`reason=1`) untuk match 2.
+
+### Perbaikan yang diterapkan
+
+1. **`back-end/core/ncl_rpc_handlers.py`:**
+   - `_build_room_entries`: menghapus `or rm.get('room_mode') == 'teamplay'` sehingga hanya `rm.get('is_quickmatch')` yang otomatis mengisi `entrygame` dari seluruh `players`. Baik Friendly 1v1 maupun Team Play kini mengikuti status eksplisit `entry_map` dari `CMD_ENTRY_GAME`.
+   - `CMD_SEND_GAME_RESULT` / `CMD_LEAVE_GAME`:
+     - Saat `sess.get('status') != 'WAITING'`: reset `status='WAITING'`, `game_phase='WAIT'`, seluruh `entry_map[mpid]['entry']='FALSE'`, push `CMD_WATCH_ROOMSTATE(WAITING)` + `CMD_WATCH_ENTRY_GAME(entry_count=0, entrygame=[])`, dan push `CMD_REQWATCHL_ROOMLIST` `UPDATE`.
+     - Saat `sess.get('status') == 'WAITING'`: hanya membersihkan `entry='FALSE'` milik `player['pid']` sendiri (jika sebelumnya `'TRUE'`) dan push `CMD_WATCH_ENTRY_GAME`, agar `CMD_LEAVE_GAME` susulan dari pemain lain tidak menghapus `CMD_ENTRY_GAME(entry='TRUE')` baru milik host.
+2. **`back-end/tests/verify_pes2018.py`:**
+   - Memperbarui `test_24_teamplay_entries_and_leave_game_resets_room_to_waiting` untuk memverifikasi `entry_count == 0` saat buat room & setelah join, toggle `CMD_ENTRY_GAME` (`TRUE`/`FALSE`), reset penuh ke `0` pada `CMD_SEND_GAME_RESULT` dan `CMD_LEAVE_GAME` dari `SETENV`, serta perlindungan terhadap `CMD_LEAVE_GAME` susulan saat `WAITING`.
+   - Memperbarui `test_27` untuk memastikan push `CMD_WATCH_ENTRY_GAME` tertunda bernilai `entry_count == 0` dan `entrygame == []` ketika belum ada pemain yang menekan `CMD_ENTRY_GAME(entry='TRUE')`.
+
+### Dugaan / menunggu konfirmasi live
+
+- **Dugaan (belum diuji di 2 PS3 nyata pasca-patch Sesi 13):** setelah perbaikan ini, masuknya pemain non-host ke room `< 22` pemain maupun kepulangan ke room setelah match 1 tidak akan memicu auto-start atau countdown 30s sampai host (dan peserta) menekan `To Match`/Start (atau jumlah pemain mencapai `auto_start_num` bila diatur di opsi room pada PS3).
+- **Catatan konfigurasi opsi room:** `_build_roomlist_item` dan `CMD_SET_ROOM_OPTION` sudah meneruskan nilai `auto_start_num` apa adanya (`0` = OFF/manual host, `2..22` = auto-start pada jumlah tersebut).
+- **Langkah berikutnya:** pull/restart server Ubuntu lokal, uji live 2 PS3 (buat room dengan `Auto-Start Match` = `OFF` atau `22`, join PS3 #2, pastikan tidak auto-start; mulai match lewat host sampai selesai, kembali ke room, pastikan tidak mulai countdown 30s sendiri).
