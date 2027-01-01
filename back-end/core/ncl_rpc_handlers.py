@@ -447,7 +447,17 @@ class PES2018NCLDispatcher:
             return
         h_score = _to_int(rpc.get('home_score'), 0)
         a_score = _to_int(rpc.get('away_score'), 0)
-        reason = str(rpc.get('gameend_reason') or 'NORMAL_END')
+        game_phase = str(rpc.get('game_phase') or 'FINISH').upper()
+        err_code = str(rpc.get('error_code') or '')
+        abn_reason = str(rpc.get('abnormalend_reason') or '')
+        end_reason = str(rpc.get('gameend_reason') or '')
+        if game_phase in ('ENTRY', 'GAMELOAD', 'WAIT', 'SETENV', 'DATASYNC') and (
+            err_code not in ('', 'NOERR')
+            or abn_reason not in ('', 'NOERR', 'NotImplement')
+            or end_reason == 'NotImplement'
+        ):
+            return
+        reason = end_reason or 'NORMAL_END'
         now = int(time.time())
 
         pair['complg_recorded'] = True
@@ -1735,12 +1745,17 @@ class PES2018NCLDispatcher:
             with self.lock:
                 player['complg_entry_id'] = cid
                 self._ensure_complg_standing_unlocked(cid, player)
+                ct = player.get('complg_team') or {}
+                has_valid_team = (
+                    int(ct.get('compe_id', 0)) == cid
+                    and len(ct.get('member') or []) >= 11
+                )
             return {
                 'msgid': 'CMD_JOIN_COMPLG',
                 'rqid': rqid,
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
-                'is_select_team': 'NO',
+                'is_select_team': 'YES' if has_valid_team else 'NO',
             }
 
         if msgid == 'CMD_ABSTAIN_COMPLG':
@@ -1768,9 +1783,15 @@ class PES2018NCLDispatcher:
         if msgid == 'CMD_SET_COMPLG_TEAM':
             team_id = _to_int(rpc.get('team_id'), 101)
             team_name = str(rpc.get('team_name') or player['name'])
-            members = list(rpc.get('member') or [])
+            raw_members = list(rpc.get('member') or [])
+            members = [
+                m for m in raw_members
+                if not (isinstance(m, str) and '\ufffd' in m)
+            ]
             with self.lock:
+                cid = int(player.get('complg_entry_id', 0)) or 1
                 player['complg_team'] = {
+                    'compe_id': cid,
                     'team_id': team_id,
                     'team_name': team_name,
                     'member': members,
@@ -1778,7 +1799,6 @@ class PES2018NCLDispatcher:
                 qmp = player.setdefault('qm_profile', {})
                 qmp['base_team_id'] = team_id
                 qmp['team_name'] = team_name
-                cid = int(player.get('complg_entry_id', 0)) or 1
                 self._ensure_complg_standing_unlocked(cid, player)
             return {
                 'msgid': 'CMD_SET_COMPLG_TEAM',
@@ -1791,7 +1811,10 @@ class PES2018NCLDispatcher:
             target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
             target = self.pid_info.get(target_pid, player)
             ct = target.get('complg_team') or {}
-            members = list(ct.get('member') or [])
+            members = [
+                m for m in (ct.get('member') or [])
+                if not (isinstance(m, str) and '\ufffd' in m)
+            ]
             return {
                 'msgid': 'CMD_GET_COMPLG_TEAM_DATA',
                 'rqid': rqid,
@@ -3192,22 +3215,38 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_SET_GAMEPLAN':
-            if isinstance(rpc.get('gameplan_data'), str):
-                player['gameplan_data'] = rpc['gameplan_data']
-                player['gameplan_data_size'] = _to_int(rpc.get('gameplan_data_size'), 0) or len(rpc['gameplan_data'])
+            gp_data = rpc.get('gameplan_data')
+            if isinstance(gp_data, (str, bytes, bytearray)):
+                gp_val = bytes(gp_data) if isinstance(gp_data, bytearray) else gp_data
+                gp_size = _to_int(rpc.get('gameplan_data_size'), 0) or len(gp_val)
+                mode_key = str(rpc.get('mode') or 'DEFAULT')
+                player['gameplan_data'] = gp_val
+                player['gameplan_data_size'] = gp_size
+                player.setdefault('gameplans_by_mode', {})[mode_key] = (gp_val, gp_size)
             return {
                 'msgid': 'CMD_SET_GAMEPLAN',
                 'rqid': rqid,
+                'client': 'NETCLIENT',
                 'result': 'NOERR',
             }
 
         if msgid == 'CMD_GET_GAMEPLAN':
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            target = self.pid_info.get(target_pid, player)
+            mode_key = str(rpc.get('mode') or 'DEFAULT')
+            by_mode = target.get('gameplans_by_mode') or {}
+            if mode_key in by_mode:
+                gp_val, gp_size = by_mode[mode_key]
+            else:
+                gp_val = target.get('gameplan_data', '')
+                gp_size = int(target.get('gameplan_data_size', 0))
             return {
                 'msgid': 'CMD_GET_GAMEPLAN',
                 'rqid': rqid,
+                'client': 'NETCLIENT',
                 'result': 'NOERR',
-                'gameplan_data': str(player.get('gameplan_data', '')),
-                'gameplan_data_size': int(player.get('gameplan_data_size', 0)),
+                'gameplan_data': gp_val if isinstance(gp_val, (str, bytes)) else str(gp_val),
+                'gameplan_data_size': int(gp_size),
             }
 
         if msgid == 'CMD_GET_GAME_TEAM_LIST':

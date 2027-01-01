@@ -9,7 +9,7 @@ Pipeline documented & verified from live PS3 packets:
 import hashlib
 import struct
 import zlib
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 NCL_XOR_MASK = b'\x5b\x9f\x2e\x64'
 NCL_HEADER_SIZE = 24
@@ -204,6 +204,20 @@ def _try_decode_nested_map_blob(buf: bytes, pos: int) -> Optional[Tuple[Dict[str
     return None
 
 
+def _decode_mp_raw_or_str(raw: bytes) -> Union[str, bytes]:
+    """Decode MessagePack v4 RAW as UTF-8 str when valid, else preserve exact binary bytes.
+
+    Konami PS3 EBOOT.ELF encodes nested struct blobs (e.g. CMD_SET_COMPLG_TEAM `member`
+    entries starting with 0x8c fixmap / 0xde map16) as MessagePack v4 RAW (0xA0..0xBF,
+    0xDA, 0xDB). Decoding them with errors='replace' turns non-UTF8 bytes into U+FFFD
+    (ef bf bd), corrupting the struct when echoed back to PS3.
+    """
+    try:
+        return raw.decode('utf-8', errors='strict')
+    except UnicodeDecodeError:
+        return bytes(raw)
+
+
 def msgpack_decode_one(buf: bytes, pos: int = 0) -> Tuple[Any, int]:
     """Decode one MessagePack value from buf starting at pos. Returns (value, next_pos)."""
     if pos >= len(buf):
@@ -238,13 +252,12 @@ def msgpack_decode_one(buf: bytes, pos: int = 0) -> Tuple[Any, int]:
             v, pos = msgpack_decode_one(buf, pos)
             arr.append(v)
         return arr, pos
-    # fixstr
+    # fixstr / fixraw
     if 0xA0 <= b <= 0xBF:
         n = b & 0x1F
         if pos + n > len(buf):
             raise ValueError("Truncated fixstr")
-        s = buf[pos:pos + n].decode('utf-8', errors='replace')
-        return s, pos + n
+        return _decode_mp_raw_or_str(buf[pos:pos + n]), pos + n
     # negative fixint
     if b >= 0xE0:
         return b - 256, pos
@@ -284,13 +297,19 @@ def msgpack_decode_one(buf: bytes, pos: int = 0) -> Tuple[Any, int]:
         pos += 1
         if pos + n > len(buf):
             raise ValueError("Truncated str8")
-        return buf[pos:pos + n].decode('utf-8', errors='replace'), pos + n
-    if b == 0xDA:  # str 16
+        return _decode_mp_raw_or_str(buf[pos:pos + n]), pos + n
+    if b == 0xDA:  # str 16 / raw 16
         n = struct.unpack_from('>H', buf, pos)[0]
         pos += 2
         if pos + n > len(buf):
             raise ValueError("Truncated str16")
-        return buf[pos:pos + n].decode('utf-8', errors='replace'), pos + n
+        return _decode_mp_raw_or_str(buf[pos:pos + n]), pos + n
+    if b == 0xDB:  # str 32 / raw 32
+        n = struct.unpack_from('>I', buf, pos)[0]
+        pos += 4
+        if pos + n > len(buf):
+            raise ValueError("Truncated str32")
+        return _decode_mp_raw_or_str(buf[pos:pos + n]), pos + n
     if b == 0xDC:  # array 16
         n = struct.unpack_from('>H', buf, pos)[0]
         pos += 2

@@ -365,8 +365,8 @@ class TestPES2018Server(unittest.TestCase):
         roundtrip = codec.decode_frame(encoded_wire)
         self.assertTrue(roundtrip['md5_valid'])
         self.assertEqual(roundtrip['inner_offset'], 9)
-        self.assertIsInstance(roundtrip['msgpack']['svrlist'][0], str)
-        self.assertIn('192.168.1.10', roundtrip['msgpack']['svrlist'][0])
+        self.assertIsInstance(roundtrip['msgpack']['svrlist'][0], bytes)
+        self.assertIn(b'192.168.1.10', roundtrip['msgpack']['svrlist'][0])
 
     def test_real_ps3_captured_handshake_and_online_flow(self):
         from core.gate_server import PES2018GateServer
@@ -441,16 +441,16 @@ class TestPES2018Server(unittest.TestCase):
                 self.assertEqual(resp['result'], 'NOERR')
 
                 if expected_cmd == 'CMD_GET_SVRLIST':
-                    self.assertTrue(all(isinstance(s, str) for s in resp['svrlist']))
-                    joined_svrs = ' '.join(resp['svrlist'])
+                    self.assertTrue(all(isinstance(s, bytes) for s in resp['svrlist']))
+                    joined_svrs = b' '.join(resp['svrlist']).decode('latin1')
                     for role in ('GATE', 'ACCOUNT', 'MENU'):
                         self.assertIn(role, joined_svrs)
                 elif expected_cmd == 'CMD_GET_URLLIST':
                     self.assertGreaterEqual(resp['url_num'], 12)
                     self.assertLess(len(reply_wire), 1024)
                     self.assertEqual(resp['url_num'], len(resp['ulist']))
-                    self.assertTrue(all(isinstance(u, str) for u in resp['ulist']))
-                    joined_urls = ' '.join(resp['ulist'])
+                    self.assertTrue(all(isinstance(u, bytes) for u in resp['ulist']))
+                    joined_urls = b' '.join(resp['ulist']).decode('latin1')
                     for utype in ('EULA_PES', 'EULA_MYCLUB', 'HTTP_TEST', 'FLOW', 'AVATAR', 'RANK', 'DIVISION_RANK'):
                         self.assertIn(utype, joined_urls)
                 elif expected_cmd == 'CMD_GET_SVRVERSION':
@@ -2915,6 +2915,159 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(after['division'], 'D10')
             self.assertEqual(after['other_match_num'], 10)
             self.assertEqual(after['match_history_list'], [])
+
+    def test_32_complg_member_blob_roundtrip_and_entry_abort_guard(self):
+        """Verify PS3 MessagePack v4 RAW member blobs roundtrip byte-for-byte without U+FFFD corruption."""
+        from config.config import NCL_CONFIG
+        from core.gate_server import PES2018GateServer
+        from core.server import PES2018ServerState
+        from network.ncl_codec import (
+            NCL_MAX_FRAME_PAYLOAD_LEN,
+            NCLCodec,
+            NCLCompoundAssembler,
+            msgpack_decode_one,
+            msgpack_encode_ncl_rpc,
+        )
+
+        codec = NCLCodec(
+            blowfish_key=bytes.fromhex(NCL_CONFIG['blowfish_key_hex']),
+            endian=NCL_CONFIG['blowfish_endian'],
+            md5_mode=NCL_CONFIG['md5_mode'],
+        )
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            state = PES2018ServerState(
+                db_path=os.path.join(tmpdir, 'pes_comp32.db'),
+                log_dir=tmpdir,
+            )
+            gate = PES2018GateServer(port=0, log_dir=tmpdir, state=state)
+            disp = gate.dispatcher
+            p1_ip, p2_ip = '192.168.1.130', '192.168.1.17'
+
+            # 1. Raw binary MessagePack v4 npid and host_addr blobs parse cleanly without U+FFFD
+            raw_npid_blob = msgpack_encode_ncl_rpc({
+                'handler': {'data': 'gaming442_', 'term': 0, 'dummy': [0, 0, 0]},
+                'opt': b'a0idps3\x00',
+                'reserved': [1, 0, 0, 0, 0, 0, 0, 0],
+            })
+            raw_addr_blob = msgpack_encode_ncl_rpc({
+                'address_family': 1,
+                'sa_data': 'FgIAAMCoAYIAAAAAAAA=',
+            })
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'gaming442_', 'npid': raw_npid_blob}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'Abidin_gaming', 'npid': {'opt': b'a7idps3\x00'}}, client_ip=p2_ip)
+            disp.handle_rpc({'msgid': 'CMD_SEND_IPANDPORT_NTL', 'rqid': 3, 'host_addr': raw_addr_blob}, client_ip=p1_ip)
+            p1_pid = disp.ip_to_pid[p1_ip]
+            self.assertEqual(disp.pid_info[p1_pid]['npid']['opt'], b'a0idps3\x00')
+            self.assertEqual(disp.pid_info[p1_pid]['host_addr']['sa_data'], 'FgIAAMCoAYIAAAAAAAA=')
+
+            # 2. CMD_JOIN_COMPLG returns is_select_team=NO before team selection
+            j0 = disp.handle_rpc({'msgid': 'CMD_JOIN_COMPLG', 'rqid': 10, 'compe_id': 1}, client_ip=p1_ip)
+            self.assertEqual(j0['is_select_team'], 'NO')
+            disp.handle_rpc({'msgid': 'CMD_JOIN_COMPLG', 'rqid': 11, 'compe_id': 1}, client_ip=p2_ip)
+
+            # 3. Encode 23 Konami-schema member dicts (with nested injury_data) over NCL wire -> decode -> store -> reply
+            expected_members = []
+            for idx in range(23):
+                expected_members.append({
+                    'injury_data': {
+                        'part': 0,
+                        'symptom': 0,
+                        'level': 0,
+                        'level_no_self_conscious': 0,
+                        'mcount_left': 0,
+                    },
+                    'injury_all': 0,
+                    'injury_one': 0,
+                    'uniform_number': idx + 1,
+                    'now_yellow_card_count': 0,
+                    'now_red_card_count': 0,
+                    'gameplayer_id': 4500 + idx,
+                    'goal': 0,
+                    'assist': 0,
+                    'total_yellow_card': 0,
+                    'total_red_card': 0,
+                    'tiredness': 0,
+                })
+            set_req = {
+                'msgid': 'CMD_SET_COMPLG_TEAM',
+                'rqid': 12,
+                'team_id': 108,
+                'team_name': 'FC BARCELONA',
+                'member_num': len(expected_members),
+                'member': expected_members,
+            }
+            req_frames = codec.encode_rpc_frames(set_req, seq=12)
+            assembler = NCLCompoundAssembler()
+            decoded_req = None
+            for frm in req_frames:
+                dec = codec.decode_frame(frm)
+                self.assertTrue(dec['md5_valid'])
+                self.assertLessEqual(dec['payload_len'], NCL_MAX_FRAME_PAYLOAD_LEN)
+                if isinstance(dec.get('compound'), dict):
+                    res = assembler.feed(dec)
+                    if res is not None:
+                        decoded_req = res
+                else:
+                    decoded_req = dec['msgpack']
+            self.assertIsInstance(decoded_req, dict)
+            self.assertEqual(len(decoded_req['member']), 23)
+            self.assertIsInstance(decoded_req['member'][0], bytes)
+
+            disp.handle_rpc(decoded_req, client_ip=p1_ip)
+
+            # 4. CMD_JOIN_COMPLG now returns is_select_team=YES
+            j1 = disp.handle_rpc({'msgid': 'CMD_JOIN_COMPLG', 'rqid': 13, 'compe_id': 1}, client_ip=p1_ip)
+            self.assertEqual(j1['is_select_team'], 'YES')
+
+            # 5. CMD_GET_COMPLG_TEAM_DATA wire reply fits <=1040B per frame and unpacks to exact 23 members
+            get_rep = disp.handle_rpc({'msgid': 'CMD_GET_COMPLG_TEAM_DATA', 'rqid': 14, 'pid': p1_pid}, client_ip=p2_ip)
+            self.assertEqual(get_rep['member_num'], 23)
+            rep_frames = codec.encode_rpc_frames(get_rep, seq=14)
+            rep_asm = NCLCompoundAssembler()
+            decoded_rep = None
+            for frm in rep_frames:
+                dec = codec.decode_frame(frm)
+                self.assertTrue(dec['md5_valid'])
+                self.assertLessEqual(dec['payload_len'], NCL_MAX_FRAME_PAYLOAD_LEN)
+                if isinstance(dec.get('compound'), dict):
+                    res = rep_asm.feed(dec)
+                    if res is not None:
+                        decoded_rep = res
+                else:
+                    decoded_rep = dec['msgpack']
+            self.assertIsInstance(decoded_rep, dict)
+            self.assertEqual(decoded_rep['member_num'], 23)
+            for idx, raw_member in enumerate(decoded_rep['member']):
+                self.assertIsInstance(raw_member, bytes)
+                m_obj, consumed = msgpack_decode_one(raw_member, 0)
+                self.assertEqual(consumed, len(raw_member))
+                self.assertEqual(m_obj['gameplayer_id'], 4500 + idx)
+                self.assertEqual(m_obj['uniform_number'], idx + 1)
+                self.assertIsInstance(m_obj['injury_data'], bytes)
+                inj_obj, inj_consumed = msgpack_decode_one(m_obj['injury_data'], 0)
+                self.assertEqual(inj_consumed, len(m_obj['injury_data']))
+                self.assertEqual(inj_obj['level'], 0)
+                self.assertEqual(inj_obj['mcount_left'], 0)
+
+            # 6. Pre-kickoff ENTRY abort (JCND186 / INJURY) must NOT record a fake 0-0 draw
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 20, 'matching_type': 'COMPE'}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 21, 'matching_type': 'COMPE'}, client_ip=p2_ip)
+            disp.pop_all_pending_pushes()
+            disp.handle_rpc({
+                'msgid': 'CMD_SEND_GAME_RESULT',
+                'rqid': 22,
+                'gameend_reason': 'NotImplement',
+                'error_code': 'JCND186',
+                'game_phase': 'ENTRY',
+                'abnormalend_reason': 'INJURY',
+                'home_score': 0,
+                'away_score': 0,
+            }, client_ip=p2_ip)
+            my_res = disp.handle_rpc({'msgid': 'CMD_GET_COMPLG_MYRESULTS', 'rqid': 23, 'compe_id': 1}, client_ip=p1_ip)
+            self.assertEqual(my_res['match_result_num'], 0)
+            pre_res = disp.handle_rpc({'msgid': 'CMD_GET_COMPLG_PRE_RESULTS', 'rqid': 24, 'compe_id': 1}, client_ip=p1_ip)
+            self.assertEqual(pre_res['rank_list'][0]['draw_count'], 0)
+            self.assertEqual(pre_res['rank_list'][0]['point'], 0)
 
 
 if __name__ == '__main__':
