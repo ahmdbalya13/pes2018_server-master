@@ -3440,6 +3440,431 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(r_po['match_count'], 'NONE')
             self.assertEqual(reloaded.get_commendation_data(1)['pid'], pids[0])
 
+    def test_35_teamplay_fase1_schema_isolation_and_fase2_persistence(self):
+        import sqlite3
+        import tempfile
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import PES2018ServerState
+        from game.teamplay_manager import (
+            TEAMLOBBY_GAME_RATING_BORDER_HARD,
+            TEAMLOBBY_GAME_RATING_BORDER_NORMAL,
+            TeamPlayManager,
+        )
+        from network.ncl_codec import NCLCodec
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            db_path = os.path.join(tmpdir, 'pes_tp35.db')
+            state = PES2018ServerState(db_path=db_path, log_dir=tmpdir, local_ip='192.168.1.10')
+            disp = PES2018NCLDispatcher(
+                lan_ip='192.168.1.10', gate_port=12000, http_port=80,
+                lobbies=state.lobbies, matches=state.matches,
+                profiles=state.profiles, subscriptions=state.subscriptions,
+                divisions=state.divisions, competitions=state.competitions,
+                teamplay=state.teamplay,
+            )
+            codec = NCLCodec()
+
+            p_host_ip = '192.168.1.71'
+            p_join_ip = '192.168.1.68'
+            p_fr_ip = '192.168.1.75'
+
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'tp_host', 'npid': {'opt': b'thost\x00'}}, client_ip=p_host_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'tp_join', 'npid': {'opt': b'tjoin\x00'}}, client_ip=p_join_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 3, 'name': 'fr_watch', 'npid': {'opt': b'frwtc\x00'}}, client_ip=p_fr_ip)
+
+            p_host = disp.ip_to_pid[p_host_ip]
+            p_join = disp.ip_to_pid[p_join_ip]
+
+            # 1. CMD_GET_SERVER_ENV includes teamlobby rating borders & CMD_CHECK_STRING returns NOERR
+            env_resp = disp.handle_rpc({'msgid': 'CMD_GET_SERVER_ENV', 'rqid': 4}, client_ip=p_host_ip)
+            self.assertEqual(env_resp['teamlobby_game_rating_border_normal'], TEAMLOBBY_GAME_RATING_BORDER_NORMAL)
+            self.assertEqual(env_resp['teamlobby_game_rating_border_hard'], TEAMLOBBY_GAME_RATING_BORDER_HARD)
+            chk_resp = disp.handle_rpc({'msgid': 'CMD_CHECK_STRING', 'rqid': 5, 'str': 'TestRoom'}, client_ip=p_host_ip)
+            self.assertEqual(chk_resp['result'], 'NOERR')
+
+            # 2. Mode & lobby/block room isolation
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 6, 'online_mode': 'MULTI'}, client_ip=p_host_ip)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 7, 'online_mode': 'MULTI'}, client_ip=p_join_ip)
+            disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMLIST', 'rqid': 10}, client_ip=p_fr_ip)
+            disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMLIST', 'rqid': 11}, client_ip=p_join_ip)
+            disp.pop_pending_pushes(p_fr_ip)
+            disp.pop_pending_pushes(p_join_ip)
+
+            # Create Friendly 1v1 room -> Team Play watcher must NOT see it
+            fr_rid = disp.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 12, 'name': 'Friendly Only', 'max_players': 2,
+            }, client_ip=p_fr_ip)['room_id']
+            self.assertEqual(disp.pop_pending_pushes(p_join_ip), [])
+            self.assertTrue(any(
+                m['msgid'] == 'CMD_REQWATCHL_ROOMLIST' and m['list_data'][0]['room_id'] == fr_rid
+                for m in disp.pop_pending_pushes(p_fr_ip)
+            ))
+
+            # Create Team Play 11vCOM room with password & NORMAL rating limit -> Friendly watcher must NOT see it
+            tp_rid = disp.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 13, 'name': 'TP 11vCOM',
+                'max_players': 22, 'vs_com': 'YES', 'password': '1234',
+                'game_rating_limit': 'NORMAL',
+            }, client_ip=p_host_ip)['room_id']
+            self.assertEqual(disp.pop_pending_pushes(p_fr_ip), [])
+            tp_add_pushes = [
+                m for m in disp.pop_pending_pushes(p_join_ip)
+                if m['msgid'] == 'CMD_REQWATCHL_ROOMLIST' and m['list_type'] == 'ADD'
+            ]
+            self.assertEqual(len(tp_add_pushes), 1)
+            tp_item = tp_add_pushes[0]['list_data'][0]
+            self.assertEqual(tp_item['room_id'], tp_rid)
+            self.assertEqual(tp_item['vs_com'], 'YES')
+            self.assertEqual(tp_item['gamer'][0]['side'], 'HOME')
+            self.assertEqual(tp_item['owner_pname']['name'], 'tp_host')
+
+            # Initial ROOMLIST queries remain isolated
+            fr_list = disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMLIST', 'rqid': 14}, client_ip=p_fr_ip)
+            self.assertEqual([r['room_id'] for r in fr_list['list_data']], [fr_rid])
+            tp_list = disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMLIST', 'rqid': 15}, client_ip=p_join_ip)
+            self.assertEqual([r['room_id'] for r in tp_list['list_data']], [tp_rid])
+
+            # 3. CMD_JOIN_ROOM_NTL password, rating limit, room_stat, and ROOMPLAYERLIST side
+            r_bad_pw = disp.handle_rpc({
+                'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 20, 'room_id': tp_rid, 'password': 'wrong',
+            }, client_ip=p_join_ip)
+            self.assertEqual(r_bad_pw['result'], 'ERR_PASSWDINCORRECT')
+
+            r_low_rating = disp.handle_rpc({
+                'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 21, 'room_id': tp_rid, 'password': '1234',
+            }, client_ip=p_join_ip)
+            self.assertEqual(r_low_rating['result'], 'ERR_RATING_NOTMET')
+
+            # Raise ratings via CMD_SET_POSITION_RATING & CMD_SET_ROLE_RATING (Fase 2)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_SET_POSITION_RATING', 'rqid': 22, 'position': 'CF', 'rating': 650}, client_ip=p_join_ip)['result'], 'NOERR')
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_SET_POSITION_RATING', 'rqid': 23, 'position': 'AMF', 'rating': 750}, client_ip=p_join_ip)['result'], 'NOERR')
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_SET_ROLE_RATING', 'rqid': 24, 'role': 'FW', 'rating': 700}, client_ip=p_join_ip)['result'], 'NOERR')
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_SET_POSITION_RATING', 'rqid': 25, 'position': 'CB', 'rating': 550}, client_ip=p_host_ip)['result'], 'NOERR')
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_SET_ROLE_RATING', 'rqid': 26, 'role': 'DF', 'rating': 580}, client_ip=p_host_ip)['result'], 'NOERR')
+
+            r_join_ok = disp.handle_rpc({
+                'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 27, 'room_id': tp_rid, 'password': '1234',
+            }, client_ip=p_join_ip)
+            self.assertEqual(r_join_ok['result'], 'NOERR')
+            self.assertEqual(r_join_ok['room_stat'], 'WAITING')
+
+            rpl = disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 28, 'room_id': tp_rid}, client_ip=p_join_ip)
+            sides_by_pid = {p['pid']: p['side'] for p in rpl['list_data']}
+            self.assertEqual(sides_by_pid[p_host], 'HOME')
+            self.assertEqual(sides_by_pid[p_join], 'AWAY')
+
+            # 4. CMD_SEND_TEXTCHAT -> CMD_WATCH_TEXTCHAT schema & selective list_flg/list_pid delivery
+            disp.pop_pending_pushes(p_host_ip)
+            disp.pop_pending_pushes(p_join_ip)
+            chat_resp = disp.handle_rpc({
+                'msgid': 'CMD_SEND_TEXTCHAT', 'rqid': 30,
+                'channel': 'ROOM', 'statement': 'Halo 11v11!',
+                'list_flg': 'YES', 'list_pid': [p_join],
+            }, client_ip=p_host_ip)
+            self.assertEqual(chat_resp['result'], 'NOERR')
+            self.assertEqual(disp.pop_pending_pushes(p_host_ip), [])
+            join_chats = [m for m in disp.pop_pending_pushes(p_join_ip) if m['msgid'] == 'CMD_WATCH_TEXTCHAT']
+            self.assertEqual(len(join_chats), 1)
+            self.assertEqual(join_chats[0]['channel'], 'ROOM')
+            self.assertEqual(join_chats[0]['from_pid'], p_host)
+            self.assertEqual(join_chats[0]['name'], 'tp_host')
+            self.assertEqual(join_chats[0]['statement'], 'Halo 11v11!')
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frames(join_chats[0], seq=1)[0])['md5_valid'])
+
+            # 5. CMD_SET_GAMEMEMBERENV parses envlist sides & sideLeader
+            disp.pop_pending_pushes(p_host_ip)
+            disp.pop_pending_pushes(p_join_ip)
+            gme_resp = disp.handle_rpc({
+                'msgid': 'CMD_SET_GAMEMEMBERENV', 'rqid': 31,
+                'envlist': [
+                    {'pid': p_host, 'side': 'AWAY', 'sideLeader': 'YES'},
+                    {'pid': p_join, 'side': 'HOME', 'sideLeader': 'YES'},
+                ],
+            }, client_ip=p_host_ip)
+            self.assertEqual(gme_resp['result'], 'NOERR')
+            self.assertEqual(disp.rooms[tp_rid]['side_leaders']['AWAY'], p_host)
+            self.assertEqual(disp.rooms[tp_rid]['side_leaders']['HOME'], p_join)
+            rpl2 = disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 32, 'room_id': tp_rid}, client_ip=p_host_ip)
+            sides_after = {p['pid']: p['side'] for p in rpl2['list_data']}
+            self.assertEqual(sides_after[p_host], 'AWAY')
+            self.assertEqual(sides_after[p_join], 'HOME')
+
+            # 6. Rating queries, PlayerInfo fields, and CMD_GET_ROOM_BESTPLAYER array format
+            pr_j = disp.handle_rpc({'msgid': 'CMD_GET_POSITION_RATING', 'rqid': 33, 'pid': p_join}, client_ip=p_host_ip)
+            self.assertEqual(pr_j['total_position_rating'], 700)
+            self.assertEqual(pr_j['total_position_match_num'], 2)
+            self.assertEqual({e['position']: e['rating'] for e in pr_j['pos_rating_list']}, {'AMF': 750, 'CF': 650})
+
+            rr_j = disp.handle_rpc({'msgid': 'CMD_GET_ROLE_RATING', 'rqid': 34, 'pid': p_join}, client_ip=p_host_ip)
+            self.assertEqual(rr_j['total_role_rating'], 700)
+            self.assertEqual(rr_j['total_role_match_num'], 1)
+            self.assertEqual(rr_j['role_rating'][0], {'role': 'FW', 'rating': 700, 'game_count': 1})
+
+            pinfo_j = disp.handle_rpc({'msgid': 'CMD_GET_PLAYERINFO', 'rqid': 35, 'pid': p_join}, client_ip=p_host_ip)
+            self.assertEqual(pinfo_j['total_position_rating'], 700)
+            self.assertEqual(pinfo_j['total_position_match_num'], 2)
+            self.assertEqual(pinfo_j['total_role_rating'], 700)
+            self.assertEqual(pinfo_j['total_role_match_num'], 1)
+            self.assertEqual(len(pinfo_j['position_rating']), 2)
+            self.assertEqual(len(pinfo_j['role_rating']), 1)
+
+            bp = disp.handle_rpc({'msgid': 'CMD_GET_ROOM_BESTPLAYER', 'rqid': 36, 'room_id': tp_rid}, client_ip=p_host_ip)
+            self.assertIsInstance(bp['position_best_player'], list)
+            self.assertIsInstance(bp['role_best_player'], list)
+            self.assertEqual(bp['position_best_player'][0], {'pid': p_join, 'rating': 700, 'game_count': 2})
+            self.assertEqual(bp['position_best_player'][1], {'pid': p_host, 'rating': 550, 'game_count': 1})
+            self.assertEqual(bp['role_best_player'][0], {'pid': p_join, 'rating': 700, 'game_count': 1})
+            self.assertEqual(bp['role_best_player'][1], {'pid': p_host, 'rating': 580, 'game_count': 1})
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frames(bp, seq=2)[0])['md5_valid'])
+
+            # 7. Record Team Play match result & verify SQLite persistence across restart
+            self.assertEqual(disp.handle_rpc({
+                'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 37,
+                'home_score': 3, 'away_score': 1, 'gameend_reason': 'NORMAL_END',
+            }, client_ip=p_host_ip)['result'], 'NOERR')
+
+            reloaded = TeamPlayManager(db_path=db_path)
+            self.assertEqual(reloaded.get_position_rating(p_join)['total_position_rating'], 700)
+            self.assertEqual(reloaded.get_role_rating(p_join)['total_role_rating'], 700)
+            conn = sqlite3.connect(db_path)
+            try:
+                cnt = conn.execute(
+                    'SELECT COUNT(*) FROM tp_match_history WHERE room_id = ? AND pid = ? AND vs_com = ?',
+                    (tp_rid, p_host, 'YES'),
+                ).fetchone()[0]
+                self.assertEqual(cnt, 1)
+            finally:
+                conn.close()
+
+    def test_36_teamplay_fase3_kick_host_migration_and_fase4_gamerelay_22p(self):
+        import tempfile
+        from core.ncl_rpc_handlers import PES2018NCLDispatcher
+        from core.server import PES2018ServerState
+        from network.gamerelay_server import parse_channel_chunks_ex
+
+        # 1. Fase 3: CMD_SEND_KICK_REQUEST, CMD_LEAVE_ROOM owner migration, evict_player_session cleanup
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            state = PES2018ServerState(
+                db_path=os.path.join(tmpdir, 'pes_tp36.db'),
+                log_dir=tmpdir,
+                local_ip='192.168.1.10',
+            )
+            disp = PES2018NCLDispatcher(
+                lan_ip='192.168.1.10', gate_port=12000, http_port=80,
+                lobbies=state.lobbies, matches=state.matches,
+                profiles=state.profiles, subscriptions=state.subscriptions,
+                divisions=state.divisions, competitions=state.competitions,
+                teamplay=state.teamplay,
+            )
+            ips = ['192.168.1.71', '192.168.1.68', '192.168.1.69', '192.168.1.70']
+            for i, ip in enumerate(ips, start=1):
+                disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': i, 'name': f'tp_p{i}', 'npid': {'opt': f'tp{i}\x00'.encode()}}, client_ip=ip)
+                disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 10 + i, 'online_mode': 'MULTI'}, client_ip=ip)
+            pids = [disp.ip_to_pid[ip] for ip in ips]
+
+            rid = disp.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 20, 'name': 'TP Kick & Migrate', 'max_players': 22,
+            }, client_ip=ips[0])['room_id']
+            for i in range(1, 4):
+                disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 20 + i, 'room_id': rid}, client_ip=ips[i])
+                disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 30 + i, 'room_id': rid}, client_ip=ips[i])
+            disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 30, 'room_id': rid}, client_ip=ips[0])
+            for ip in ips:
+                disp.pop_pending_pushes(ip)
+
+            # Kick validations
+            self.assertEqual(
+                disp.handle_rpc({'msgid': 'CMD_SEND_KICK_REQUEST', 'rqid': 40, 'target_pid': pids[2]}, client_ip=ips[1])['result'],
+                'ERR_SELECTROOMOWNER',
+            )
+            self.assertEqual(
+                disp.handle_rpc({'msgid': 'CMD_SEND_KICK_REQUEST', 'rqid': 41, 'target_pid': pids[0]}, client_ip=ips[0])['result'],
+                'ERR_SELECTOWN',
+            )
+            self.assertEqual(
+                disp.handle_rpc({'msgid': 'CMD_SEND_KICK_REQUEST', 'rqid': 42, 'target_pid': 999999}, client_ip=ips[0])['result'],
+                'ERR_DIFFROOMUSER',
+            )
+            disp.rooms[rid]['status'] = 'SETENV'
+            self.assertEqual(
+                disp.handle_rpc({'msgid': 'CMD_SEND_KICK_REQUEST', 'rqid': 43, 'target_pid': pids[3]}, client_ip=ips[0])['result'],
+                'ERR_EXISTINGAMEUSER',
+            )
+            disp.rooms[rid]['status'] = 'WAITING'
+
+            # Valid kick of player 4 (ips[3])
+            r_kick = disp.handle_rpc({'msgid': 'CMD_SEND_KICK_REQUEST', 'rqid': 44, 'target_pid': pids[3]}, client_ip=ips[0])
+            self.assertEqual(r_kick['result'], 'NOERR')
+            self.assertNotIn(pids[3], disp.rooms[rid]['players'])
+            self.assertEqual(disp.pid_info[pids[3]]['room_id'], 0)
+            p4_pushes = disp.pop_pending_pushes(ips[3])
+            self.assertTrue(any(m['msgid'] == 'CMD_WATCH_ROOMSTATE' and m['event'] == 'Kicked' for m in p4_pushes))
+            for ip in ips[:3]:
+                rem_pushes = disp.pop_pending_pushes(ip)
+                self.assertTrue(any(
+                    m['msgid'] == 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL'
+                    and m['list_type'] == 'DEL'
+                    and m['list_data'][0]['pid'] == pids[3]
+                    for m in rem_pushes
+                ))
+                self.assertTrue(any(m['msgid'] == 'CMD_WATCH_ENTRY_GAME' for m in rem_pushes))
+
+            # Kicked player cannot rejoin
+            self.assertEqual(
+                disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 45, 'room_id': rid}, client_ip=ips[3])['result'],
+                'ERR_JOINKICKEDROOM',
+            )
+
+            # Host (p1) leaves via CMD_LEAVE_ROOM -> p2 becomes owner with UPDATE + OwnerChanged
+            disp.handle_rpc({'msgid': 'CMD_LEAVE_ROOM', 'rqid': 50}, client_ip=ips[0])
+            self.assertEqual(disp.rooms[rid]['owner_pid'], pids[1])
+            for ip in (ips[1], ips[2]):
+                pushes = disp.pop_pending_pushes(ip)
+                self.assertTrue(any(
+                    m['msgid'] == 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL'
+                    and m['list_type'] == 'DEL'
+                    and m['list_data'][0]['pid'] == pids[0]
+                    for m in pushes
+                ))
+                self.assertTrue(any(
+                    m['msgid'] == 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL'
+                    and m['list_type'] == 'UPDATE'
+                    and m['list_data'][0]['pid'] == pids[1]
+                    and m['list_data'][0]['is_owner'] == 'YES'
+                    for m in pushes
+                ))
+                self.assertTrue(any(
+                    m['msgid'] == 'CMD_WATCH_ROOMSTATE'
+                    and m['event'] == 'OwnerChanged'
+                    and m['owner_pid'] == pids[1]
+                    for m in pushes
+                ))
+
+            # New host (p2) disconnects abruptly -> evict_player_session migrates owner to p3
+            disp.evict_player_session(ips[1])
+            self.assertEqual(disp.rooms[rid]['owner_pid'], pids[2])
+            p3_evict = disp.pop_pending_pushes(ips[2])
+            self.assertTrue(any(
+                m['msgid'] == 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL'
+                and m['list_type'] == 'DEL'
+                and m['list_data'][0]['pid'] == pids[1]
+                for m in p3_evict
+            ))
+            self.assertTrue(any(m['msgid'] == 'CMD_WATCH_ENTRY_GAME' for m in p3_evict))
+            self.assertTrue(any(
+                m['msgid'] == 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL'
+                and m['list_type'] == 'UPDATE'
+                and m['list_data'][0]['pid'] == pids[2]
+                and m['list_data'][0]['is_owner'] == 'YES'
+                for m in p3_evict
+            ))
+            self.assertTrue(any(
+                m['msgid'] == 'CMD_WATCH_ROOMSTATE'
+                and m['event'] == 'OwnerChanged'
+                and m['owner_pid'] == pids[2]
+                for m in p3_evict
+            ))
+
+        # 2. Fase 4a: GameRelay NAT-safe retired-port cleanup
+        room_by_ip = {'10.9.0.1': 900}
+        gr_nat = GameRelayHandler(teamplay_room_lookup=room_by_ip.get, enable_tick_thread=False)
+        try:
+            sent_nat = {}
+            send_nat = lambda b, a: sent_nat.setdefault(a, []).append(b)
+            a_old = ('10.9.0.1', 40001)
+            b_sib = ('10.9.0.1', 40002)
+            a_new = ('10.9.0.1', 40003)
+
+            def hs(addr):
+                gr_nat.handle_packet(b'\x01\x02\x03\x04\x05\x06\x07', addr, send_nat)
+                return decode_key_exchange_259b(sent_nat.pop(addr)[0])
+
+            def c2s(addr, key, pseq, chunk_bytes):
+                gr_nat.handle_packet(encode_state4_packet(encode_transport_body(pseq, chunk_bytes), key), addr, send_nat)
+
+            ka = hs(a_old)
+            kb = hs(b_sib)
+            c2s(a_old, ka, 0, encode_channel_chunk(0x01, 0, reliable_segments=[(0, [b'\x80\x05'])]))
+            c2s(b_sib, kb, 0, encode_channel_chunk(0x01, 0, reliable_segments=[(0, [b'\x80\x05'])]))
+            self.assertFalse(gr_nat._sessions[a_old].ch05_closed)
+            self.assertFalse(gr_nat._sessions[b_sib].ch05_closed)
+
+            # Client A closes ch=0x05 then reconnects from a new UDP port -> old retired session pruned, sibling untouched
+            c2s(a_old, ka, 1, encode_channel_chunk(0x01, 0, reliable_segments=[(1, [b'\x40\x05'])]))
+            self.assertTrue(gr_nat._sessions[a_old].ch05_closed)
+            hs(a_new)
+            self.assertNotIn(a_old, gr_nat._sessions)
+            self.assertIn(b_sib, gr_nat._sessions)
+            self.assertIn(a_new, gr_nat._sessions)
+        finally:
+            gr_nat.stop()
+
+        # 3. Fase 4b: GameRelay 22-player full Team Play room scaling
+        room22 = {f'10.22.0.{i}': 2200 for i in range(1, 23)}
+        gr22 = GameRelayHandler(teamplay_room_lookup=room22.get, enable_tick_thread=False)
+        try:
+            sent22 = {}
+            send22 = lambda b, a: sent22.setdefault(a, []).append(b)
+            addrs = [(f'10.22.0.{i}', 45000 + i) for i in range(1, 23)]
+            keys = {}
+            node_ids = {}
+            for addr in addrs:
+                gr22.handle_packet(b'\x01\x02\x03\x04\x05\x06\x07', addr, send22)
+                keys[addr] = decode_key_exchange_259b(sent22.pop(addr)[0])
+                node_ids[addr] = gr22._sessions[addr].node_id
+            self.assertEqual(len(set(node_ids.values())), 22)
+            self.assertTrue(all(2 <= nid <= 31 for nid in node_ids.values()))
+
+            for addr in addrs:
+                k = keys[addr]
+                gr22.handle_packet(encode_state4_packet(encode_transport_body(0, encode_channel_chunk(0x00, 0, reliable_segments=[(0, [b'\x80'])])), k), addr, send22)
+                gr22.handle_packet(encode_state4_packet(encode_transport_body(1, encode_channel_chunk(0x01, 0, reliable_segments=[(0, [b'\x80\x05', b'\x80\x09', b'\x80\x0e', b'\x80\x0f'])])), k), addr, send22)
+
+            def drain_chunks(addr):
+                out = []
+                for pkt in sent22.pop(addr, []):
+                    dec = decode_state4_packet(pkt, keys[addr])
+                    self.assertIsNotNone(dec)
+                    tp = parse_transport_body(dec[1])
+                    self.assertIsNotNone(tp)
+                    chunks, consumed = parse_channel_chunks_ex(tp[3])
+                    self.assertEqual(consumed, len(tp[3]))
+                    out.extend(chunks)
+                return out
+
+            # Every node's latest Ch 0x05 topology payload must be 23B (server + self + 21 peers)
+            for addr in addrs:
+                topo_items = [m for c in drain_chunks(addr) if c['ch'] == 0x05 for _, m in c['reliable']]
+                self.assertTrue(topo_items)
+                latest_topo = topo_items[-1]
+                self.assertEqual(len(latest_topo), 23)
+                self.assertEqual(latest_topo[0], 0x01)
+                self.assertEqual(latest_topo[1], 0xC0 | node_ids[addr])
+
+            # Ch 0x09 1-byte command 0xFB echoes to ALL 22 nodes (self + 21 peers)
+            a_src = addrs[0]
+            a_dst = addrs[-1]
+            n_src = node_ids[a_src]
+            n_dst = node_ids[a_dst]
+            gr22.handle_packet(encode_state4_packet(encode_transport_body(2, encode_channel_chunk(0x09, 0, reliable_segments=[(0, [b'\xfb'])])), keys[a_src]), a_src, send22)
+            expected_ch09 = bytes([(n_src & 0x1F) << 3]) + b'\xfb'
+            for addr in addrs:
+                ch09_items = [m for c in drain_chunks(addr) if c['ch'] == 0x09 for _, m in c['reliable']]
+                self.assertIn(expected_ch09, ch09_items)
+
+            # Ch 0x0e unicast from node 1 to node 22 delivers ONLY to node 22
+            uni_hdr = struct.pack('!H', 0x8000 | ((n_dst & 0x1F) << 9))
+            gr22.handle_packet(encode_state4_packet(encode_transport_body(3, encode_channel_chunk(0x0E, 0, reliable_segments=[(0, [uni_hdr + b'GOAL'])])), keys[a_src]), a_src, send22)
+            expected_uni = struct.pack('!H', 0x4000 | ((n_src & 0x1F) << 4)) + b'GOAL'
+            for addr in addrs:
+                ch0e_items = [m for c in drain_chunks(addr) if c['ch'] == 0x0E for _, m in c['reliable']]
+                if addr == a_dst:
+                    self.assertIn(expected_uni, ch0e_items)
+                else:
+                    self.assertEqual(ch0e_items, [])
+        finally:
+            gr22.stop()
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
