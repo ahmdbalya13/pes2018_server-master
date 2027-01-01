@@ -524,7 +524,7 @@ class PES2018NCLDispatcher:
             }
             for idx, mpid in enumerate(rm['players'])
         ]
-        return {
+        item: Dict[str, Any] = {
             'room_id': int(rm['room_id']),
             'status': str(rm['status']),
             'name': str(rm['name']),
@@ -541,6 +541,22 @@ class PES2018NCLDispatcher:
             'room_number': int(rm['room_number']),
             'gameenv': dict(rm['gameenv']),
         }
+        if self._is_teamplay_room(rm):
+            owner_pid = int(rm['owner_pid'])
+            owner = self.pid_info.get(owner_pid)
+            owner_name = str(owner['name']) if owner else str(rm.get('owner_name') or '')
+            owner_npid = (owner.get('npid') if owner else None) or make_default_npid(owner_name)
+            item['game_phase'] = str(rm.get('game_phase') or 'WAIT')
+            item['is_original_player'] = str(rm.get('is_original_player') or 'NO')
+            item['game_rating_limit'] = str(rm.get('game_rating_limit') or 'NONE')
+            item['owner_pname'] = {
+                'name': owner_name,
+                'npid': owner_npid,
+                'xuid': 0,
+                'xuid_one': 'NotImplement',
+                'psn_user_id': make_default_psn_user_id(owner_pid, owner_name),
+            }
+        return item
 
     def _build_roomplayer_item(self, mp: Dict[str, Any], idx: int, owner_pid: int) -> Dict[str, Any]:
         return {
@@ -1686,6 +1702,14 @@ class PES2018NCLDispatcher:
                         peer = self.pid_info.get(mpid)
                         if peer and peer.get('ip'):
                             self.pending_pushes.setdefault(peer['ip'], []).append({
+                                'msgid': 'CMD_WATCH_ENTRY_GAME',
+                                'rqid': 1,
+                                'client': 'NETCLIENT',
+                                'result': 'NOERR',
+                                'entry_count': len(entries),
+                                'entrygame': entries,
+                            })
+                            self.pending_pushes.setdefault(peer['ip'], []).append({
                                 'msgid': 'CMD_WATCH_ROOMSTATE',
                                 'rqid': 1,
                                 'client': 'NETCLIENT',
@@ -1693,14 +1717,6 @@ class PES2018NCLDispatcher:
                                 'event': 'StateChanged',
                                 'owner_pid': int(sess['owner_pid']),
                                 'state': 'WAITING',
-                            })
-                            self.pending_pushes.setdefault(peer['ip'], []).append({
-                                'msgid': 'CMD_WATCH_ENTRY_GAME',
-                                'rqid': 1,
-                                'client': 'NETCLIENT',
-                                'result': 'NOERR',
-                                'entry_count': len(entries),
-                                'entrygame': entries,
                             })
                     self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess))
             return {
@@ -2251,12 +2267,17 @@ class PES2018NCLDispatcher:
             )
             with self.lock:
                 if isinstance(raw_targets, list) and raw_targets:
-                    # Verified in teamplay_komunitas.pcap (#1043/#8771): server never echoes
-                    # CMD_WATCH_NOTICE back to sender (e.g. MOMROOM_START_COUNTDOWN with pid_list=[self]).
-                    targets = [
-                        tpid for tpid in (_to_int(x, 0) for x in raw_targets)
-                        if tpid and tpid != player['pid']
-                    ]
+                    # Verified in /EBOOT.ELF (0x00c22d10): CMD_WATCH_NOTICE receiver is the
+                    # sole setter of room_data+0xb0 = 1 (is_countdown_active). Host explicitly
+                    # includes its own PID in pid_list when self-delivery is required (e.g.
+                    # MOMROOM_START_COUNTDOWN), whereas peer-only notices omit sender PID.
+                    seen_pids = set()
+                    targets = []
+                    for x in raw_targets:
+                        tpid = _to_int(x, 0)
+                        if tpid and tpid not in seen_pids:
+                            seen_pids.add(tpid)
+                            targets.append(tpid)
                 else:
                     sess = self._get_active_session_unlocked(player)
                     targets = [mpid for mpid in (sess['players'] if sess else []) if mpid != player['pid']]
@@ -2269,7 +2290,7 @@ class PES2018NCLDispatcher:
                             '[CMD_SEND_NOTICE] sender_pid=%s target_pid=%s target_ip=%s',
                             player.get('pid'), tpid, target_ip,
                         )
-                        if target_ip == client_ip:
+                        if tpid != player['pid'] and target_ip == client_ip:
                             logger.warning(
                                 '[CMD_SEND_NOTICE] target IP matches sender IP: sender_pid=%s sender_ip=%s target_pid=%s',
                                 player.get('pid'), client_ip, tpid,
@@ -2382,6 +2403,14 @@ class PES2018NCLDispatcher:
                                 peer = self.pid_info.get(mpid)
                                 if peer and peer.get('ip'):
                                     self.pending_pushes.setdefault(peer['ip'], []).append({
+                                        'msgid': 'CMD_WATCH_ENTRY_GAME',
+                                        'rqid': 1,
+                                        'client': 'NETCLIENT',
+                                        'result': 'NOERR',
+                                        'entry_count': len(entries),
+                                        'entrygame': entries,
+                                    })
+                                    self.pending_pushes.setdefault(peer['ip'], []).append({
                                         'msgid': 'CMD_WATCH_ROOMSTATE',
                                         'rqid': 1,
                                         'client': 'NETCLIENT',
@@ -2389,14 +2418,6 @@ class PES2018NCLDispatcher:
                                         'event': 'StateChanged',
                                         'owner_pid': int(sess['owner_pid']),
                                         'state': 'WAITING',
-                                    })
-                                    self.pending_pushes.setdefault(peer['ip'], []).append({
-                                        'msgid': 'CMD_WATCH_ENTRY_GAME',
-                                        'rqid': 1,
-                                        'client': 'NETCLIENT',
-                                        'result': 'NOERR',
-                                        'entry_count': len(entries),
-                                        'entrygame': entries,
                                     })
                             if not sess.get('is_quickmatch'):
                                 self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess))
@@ -2408,46 +2429,91 @@ class PES2018NCLDispatcher:
             }
 
         if msgid in ('CMD_SEND_GAME_RESULT', 'CMD_LEAVE_GAME'):
-            # Verified from teamplay_komunitas.pcap (#57/#61): after a match ends,
-            # PS3 sends CMD_SEND_GAME_RESULT and CMD_LEAVE_GAME (not always
-            # CMD_CHANGE_GAMEPHASE phase='WAIT'). Reset room status back to WAITING
-            # so players returning to the lobby can immediately start a rematch.
+            # Verified from teamplay_komunitas.pcap (#57/#61) and /EBOOT.ELF
+            # (MOMLobbyRoomMain singleton 0x026005a4 stays alive through Match 1):
+            # - Always push CMD_WATCH_ENTRY_GAME BEFORE CMD_WATCH_ROOMSTATE(WAITING)
+            #   so the client clears is_entered=0 before this+0x88 transitions to 0.
+            # - In Team Play, CMD_SEND_GAME_RESULT arrives while players are still in
+            #   the Match/Result scene, so defer CMD_WATCH_ROOMSTATE(WAITING) until
+            #   each PS3 actually returns to lobby via CMD_LEAVE_GAME.
             with self.lock:
                 sess = self._get_active_session_unlocked(player)
                 if sess and not sess.get('is_quickmatch'):
-                    if sess.get('status') != 'WAITING':
-                        sess['status'] = 'WAITING'
-                        sess['game_phase'] = 'WAIT'
-                        for mpid in sess.get('players', []):
-                            prev_side = sess.get('entry_map', {}).get(mpid, {}).get('side', 'HOME')
-                            sess.setdefault('entry_map', {})[mpid] = {'entry': 'FALSE', 'side': prev_side}
-                        entries = self._build_room_entries(sess, player['pid'])
-                        for mpid in sess.get('players', []):
-                            peer = self.pid_info.get(mpid)
-                            if peer and peer.get('ip'):
-                                self.pending_pushes.setdefault(peer['ip'], []).append({
-                                    'msgid': 'CMD_WATCH_ROOMSTATE',
-                                    'rqid': 1,
-                                    'client': 'NETCLIENT',
-                                    'result': 'NOERR',
-                                    'event': 'StateChanged',
-                                    'owner_pid': int(sess['owner_pid']),
-                                    'state': 'WAITING',
-                                })
-                                self.pending_pushes.setdefault(peer['ip'], []).append({
-                                    'msgid': 'CMD_WATCH_ENTRY_GAME',
-                                    'rqid': 1,
-                                    'client': 'NETCLIENT',
-                                    'result': 'NOERR',
-                                    'entry_count': len(entries),
-                                    'entrygame': entries,
-                                })
-                        self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess))
+                    is_tp = self._is_teamplay_room(sess)
+                    if is_tp:
+                        if msgid == 'CMD_SEND_GAME_RESULT':
+                            if sess.get('status') != 'WAITING':
+                                sess['status'] = 'WAITING'
+                                sess['game_phase'] = 'WAIT'
+                                for mpid in sess.get('players', []):
+                                    prev_side = sess.get('entry_map', {}).get(mpid, {}).get('side', 'HOME')
+                                    sess.setdefault('entry_map', {})[mpid] = {'entry': 'FALSE', 'side': prev_side}
+                                entries = self._build_room_entries(sess, player['pid'])
+                                for mpid in sess.get('players', []):
+                                    peer = self.pid_info.get(mpid)
+                                    if peer and peer.get('ip'):
+                                        self.pending_pushes.setdefault(peer['ip'], []).append({
+                                            'msgid': 'CMD_WATCH_ENTRY_GAME',
+                                            'rqid': 1,
+                                            'client': 'NETCLIENT',
+                                            'result': 'NOERR',
+                                            'entry_count': len(entries),
+                                            'entrygame': entries,
+                                        })
+                                self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess))
+                        else:  # CMD_LEAVE_GAME
+                            if sess.get('status') != 'WAITING':
+                                sess['status'] = 'WAITING'
+                                sess['game_phase'] = 'WAIT'
+                                for mpid in sess.get('players', []):
+                                    prev_side = sess.get('entry_map', {}).get(mpid, {}).get('side', 'HOME')
+                                    sess.setdefault('entry_map', {})[mpid] = {'entry': 'FALSE', 'side': prev_side}
+                                entries = self._build_room_entries(sess, player['pid'])
+                                for mpid in sess.get('players', []):
+                                    peer = self.pid_info.get(mpid)
+                                    if peer and peer.get('ip'):
+                                        self.pending_pushes.setdefault(peer['ip'], []).append({
+                                            'msgid': 'CMD_WATCH_ENTRY_GAME',
+                                            'rqid': 1,
+                                            'client': 'NETCLIENT',
+                                            'result': 'NOERR',
+                                            'entry_count': len(entries),
+                                            'entrygame': entries,
+                                        })
+                                self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess))
+                            else:
+                                own_entry = sess.get('entry_map', {}).get(player['pid'], {})
+                                if str(own_entry.get('entry', 'FALSE')).upper() == 'TRUE':
+                                    prev_side = own_entry.get('side', 'HOME')
+                                    sess.setdefault('entry_map', {})[player['pid']] = {'entry': 'FALSE', 'side': prev_side}
+                                    entries = self._build_room_entries(sess, player['pid'])
+                                    for mpid in sess.get('players', []):
+                                        peer = self.pid_info.get(mpid)
+                                        if peer and peer.get('ip'):
+                                            self.pending_pushes.setdefault(peer['ip'], []).append({
+                                                'msgid': 'CMD_WATCH_ENTRY_GAME',
+                                                'rqid': 1,
+                                                'client': 'NETCLIENT',
+                                                'result': 'NOERR',
+                                                'entry_count': len(entries),
+                                                'entrygame': entries,
+                                            })
+                            self.pending_pushes.setdefault(client_ip, []).append({
+                                'msgid': 'CMD_WATCH_ROOMSTATE',
+                                'rqid': 1,
+                                'client': 'NETCLIENT',
+                                'result': 'NOERR',
+                                'event': 'StateChanged',
+                                'owner_pid': int(sess['owner_pid']),
+                                'state': 'WAITING',
+                            })
                     else:
-                        own_entry = sess.get('entry_map', {}).get(player['pid'], {})
-                        if str(own_entry.get('entry', 'FALSE')).upper() == 'TRUE':
-                            prev_side = own_entry.get('side', 'HOME')
-                            sess.setdefault('entry_map', {})[player['pid']] = {'entry': 'FALSE', 'side': prev_side}
+                        if sess.get('status') != 'WAITING':
+                            sess['status'] = 'WAITING'
+                            sess['game_phase'] = 'WAIT'
+                            for mpid in sess.get('players', []):
+                                prev_side = sess.get('entry_map', {}).get(mpid, {}).get('side', 'HOME')
+                                sess.setdefault('entry_map', {})[mpid] = {'entry': 'FALSE', 'side': prev_side}
                             entries = self._build_room_entries(sess, player['pid'])
                             for mpid in sess.get('players', []):
                                 peer = self.pid_info.get(mpid)
@@ -2460,6 +2526,33 @@ class PES2018NCLDispatcher:
                                         'entry_count': len(entries),
                                         'entrygame': entries,
                                     })
+                                    self.pending_pushes.setdefault(peer['ip'], []).append({
+                                        'msgid': 'CMD_WATCH_ROOMSTATE',
+                                        'rqid': 1,
+                                        'client': 'NETCLIENT',
+                                        'result': 'NOERR',
+                                        'event': 'StateChanged',
+                                        'owner_pid': int(sess['owner_pid']),
+                                        'state': 'WAITING',
+                                    })
+                            self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess))
+                        else:
+                            own_entry = sess.get('entry_map', {}).get(player['pid'], {})
+                            if str(own_entry.get('entry', 'FALSE')).upper() == 'TRUE':
+                                prev_side = own_entry.get('side', 'HOME')
+                                sess.setdefault('entry_map', {})[player['pid']] = {'entry': 'FALSE', 'side': prev_side}
+                                entries = self._build_room_entries(sess, player['pid'])
+                                for mpid in sess.get('players', []):
+                                    peer = self.pid_info.get(mpid)
+                                    if peer and peer.get('ip'):
+                                        self.pending_pushes.setdefault(peer['ip'], []).append({
+                                            'msgid': 'CMD_WATCH_ENTRY_GAME',
+                                            'rqid': 1,
+                                            'client': 'NETCLIENT',
+                                            'result': 'NOERR',
+                                            'entry_count': len(entries),
+                                            'entrygame': entries,
+                                        })
             return {
                 'msgid': msgid,
                 'rqid': rqid,

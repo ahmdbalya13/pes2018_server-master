@@ -1744,16 +1744,45 @@ class TestPES2018Server(unittest.TestCase):
             p1_pid = disp.ip_to_pid[p1_ip]
             p2_pid = disp.ip_to_pid[p2_ip]
 
+            # Room list must carry owner_pname + game_phase/is_original_player/game_rating_limit
+            rl_before = disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMLIST', 'rqid': 51}, client_ip=p2_ip)
+            rm_before = [r for r in rl_before['list_data'] if r['room_id'] == rid][0]
+            self.assertEqual(rm_before['game_phase'], 'WAIT')
+            self.assertEqual(rm_before['is_original_player'], 'NO')
+            self.assertEqual(rm_before['game_rating_limit'], 'NONE')
+            self.assertEqual(rm_before['owner_pname']['name'], 'host_tp')
+            self.assertEqual(rm_before['owner_pname']['psn_user_id']['online_id'], 'host_tp')
+            self.assertIn('npid', rm_before['owner_pname'])
+
             # In Team Play, CMD_GET_ENTRY_GAME must start empty and stay empty after join
             # until players explicitly call CMD_ENTRY_GAME(entry='TRUE').
             eg1 = disp.handle_rpc({'msgid': 'CMD_GET_ENTRY_GAME', 'rqid': 6}, client_ip=p1_ip)
             self.assertEqual(eg1['entry_count'], 0)
             self.assertEqual(eg1['entrygame'], [])
 
-            disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 7, 'room_id': rid}, client_ip=p2_ip)
+            join_resp = disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 7, 'room_id': rid}, client_ip=p2_ip)
+            self.assertEqual(join_resp['room_owner']['name'], 'host_tp')
             eg2 = disp.handle_rpc({'msgid': 'CMD_GET_ENTRY_GAME', 'rqid': 8}, client_ip=p1_ip)
             self.assertEqual(eg2['entry_count'], 0)
             self.assertEqual(eg2['entrygame'], [])
+
+            # owner_pname must remain Host's name after Guest joins
+            rl_after = disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMLIST', 'rqid': 52}, client_ip=p2_ip)
+            rm_after = [r for r in rl_after['list_data'] if r['room_id'] == rid][0]
+            self.assertEqual(rm_after['owner_pname']['name'], 'host_tp')
+            self.assertEqual(rm_after['owner_pname']['psn_user_id']['online_id'], 'host_tp')
+            self.assertIn('npid', rm_after['owner_pname'])
+            from config.config import NCL_CONFIG
+            from network.ncl_codec import NCLCodec
+            codec = NCLCodec(
+                blowfish_key=bytes.fromhex(NCL_CONFIG['blowfish_key_hex']),
+                endian=NCL_CONFIG['blowfish_endian'],
+                md5_mode=NCL_CONFIG['md5_mode'],
+            )
+            rl_wire = codec.encode_rpc_frame(rl_after, seq=1)
+            self.assertGreater(len(rl_wire), 0)
+            rl_dec = codec.decode_frame(rl_wire)
+            self.assertTrue(rl_dec['md5_valid'])
 
             # Explicit CMD_ENTRY_GAME toggles readiness in entry_map
             disp.handle_rpc({'msgid': 'CMD_ENTRY_GAME', 'rqid': 81, 'entry': 'TRUE', 'side': 'HOME'}, client_ip=p1_ip)
@@ -1779,32 +1808,57 @@ class TestPES2018Server(unittest.TestCase):
             disp.pop_pending_pushes(p1_ip)
             disp.pop_pending_pushes(p2_ip)
 
-            # Match ends via CMD_SEND_GAME_RESULT -> status resets to WAITING and entrygame resets to empty
+            # Match ends via CMD_SEND_GAME_RESULT -> status resets to WAITING and entrygame
+            # resets to empty, pushing CMD_WATCH_ENTRY_GAME(0) to both, while NOT pushing
+            # CMD_WATCH_ROOMSTATE(WAITING) prematurely before players return to lobby.
             disp.handle_rpc({'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 10}, client_ip=p1_ip)
             self.assertEqual(disp.rooms[rid]['status'], 'WAITING')
-            pushes_p1 = disp.pop_pending_pushes(p1_ip)
-            state_pushes = [p for p in pushes_p1 if p.get('msgid') == 'CMD_WATCH_ROOMSTATE']
-            self.assertTrue(any(p.get('state') == 'WAITING' for p in state_pushes))
-            eg_pushes_p1 = [p for p in pushes_p1 if p.get('msgid') == 'CMD_WATCH_ENTRY_GAME']
-            self.assertTrue(eg_pushes_p1)
-            self.assertEqual(eg_pushes_p1[-1]['entry_count'], 0)
-            self.assertEqual(eg_pushes_p1[-1]['entrygame'], [])
+            for ip in (p1_ip, p2_ip):
+                pushes = disp.pop_pending_pushes(ip)
+                state_pushes = [p for p in pushes if p.get('msgid') == 'CMD_WATCH_ROOMSTATE']
+                self.assertEqual(state_pushes, [])
+                eg_pushes = [p for p in pushes if p.get('msgid') == 'CMD_WATCH_ENTRY_GAME']
+                self.assertTrue(eg_pushes)
+                self.assertEqual(eg_pushes[-1]['entry_count'], 0)
+                self.assertEqual(eg_pushes[-1]['entrygame'], [])
             eg_reset = disp.handle_rpc({'msgid': 'CMD_GET_ENTRY_GAME', 'rqid': 101}, client_ip=p1_ip)
             self.assertEqual(eg_reset['entry_count'], 0)
             self.assertEqual(eg_reset['entrygame'], [])
 
-            # Trailing CMD_LEAVE_GAME from p2 while status is already WAITING must NOT wipe p1's new entry='TRUE'
+            # When players actually return via CMD_LEAVE_GAME, each gets CMD_WATCH_ROOMSTATE(WAITING).
+            disp.handle_rpc({'msgid': 'CMD_LEAVE_GAME', 'rqid': 1011}, client_ip=p1_ip)
+            p1_leave_pushes = disp.pop_pending_pushes(p1_ip)
+            self.assertTrue(any(
+                p.get('msgid') == 'CMD_WATCH_ROOMSTATE' and p.get('state') == 'WAITING'
+                for p in p1_leave_pushes
+            ))
+
+            # Trailing CMD_LEAVE_GAME from p2 while status is already WAITING must NOT wipe
+            # p1's new entry='TRUE', and p2 still receives CMD_WATCH_ROOMSTATE(WAITING).
             disp.handle_rpc({'msgid': 'CMD_ENTRY_GAME', 'rqid': 102, 'entry': 'TRUE', 'side': 'HOME'}, client_ip=p1_ip)
+            disp.pop_pending_pushes(p2_ip)
             disp.handle_rpc({'msgid': 'CMD_LEAVE_GAME', 'rqid': 103}, client_ip=p2_ip)
+            p2_leave_pushes = disp.pop_pending_pushes(p2_ip)
+            self.assertTrue(any(
+                p.get('msgid') == 'CMD_WATCH_ROOMSTATE' and p.get('state') == 'WAITING'
+                for p in p2_leave_pushes
+            ))
             eg_after_p2_leave = disp.handle_rpc({'msgid': 'CMD_GET_ENTRY_GAME', 'rqid': 104}, client_ip=p1_ip)
             self.assertEqual(eg_after_p2_leave['entry_count'], 1)
             self.assertEqual([e['pid'] for e in eg_after_p2_leave['entrygame']], [p1_pid])
 
-            # Verify CMD_LEAVE_GAME also resets when room is in SETENV
+            # Verify CMD_LEAVE_GAME directly from SETENV resets room and orders
+            # CMD_WATCH_ENTRY_GAME BEFORE CMD_WATCH_ROOMSTATE(WAITING).
             disp.handle_rpc({'msgid': 'CMD_SET_GAMEMEMBER', 'rqid': 11}, client_ip=p1_ip)
             self.assertEqual(disp.rooms[rid]['status'], 'SETENV')
+            disp.pop_pending_pushes(p1_ip)
             disp.handle_rpc({'msgid': 'CMD_LEAVE_GAME', 'rqid': 12}, client_ip=p1_ip)
             self.assertEqual(disp.rooms[rid]['status'], 'WAITING')
+            p1_setenv_leave = disp.pop_pending_pushes(p1_ip)
+            msgids = [p.get('msgid') for p in p1_setenv_leave]
+            self.assertIn('CMD_WATCH_ENTRY_GAME', msgids)
+            self.assertIn('CMD_WATCH_ROOMSTATE', msgids)
+            self.assertLess(msgids.index('CMD_WATCH_ENTRY_GAME'), msgids.index('CMD_WATCH_ROOMSTATE'))
             eg_after_leave_setenv = disp.handle_rpc({'msgid': 'CMD_GET_ENTRY_GAME', 'rqid': 13}, client_ip=p1_ip)
             self.assertEqual(eg_after_leave_setenv['entry_count'], 0)
             self.assertEqual(eg_after_leave_setenv['entrygame'], [])
@@ -1853,21 +1907,37 @@ class TestPES2018Server(unittest.TestCase):
             disp.pop_pending_pushes(p1_ip)
             disp.pop_pending_pushes(p2_ip)
 
-            # 1. CMD_SEND_NOTICE with pid_list=[self] MUST NOT echo CMD_WATCH_NOTICE back to sender
+            # 1. CMD_SEND_NOTICE with explicit pid_list=[self] delivers CMD_WATCH_NOTICE to self
+            #    (required by /EBOOT.ELF 0x00c22d10 to set room_data+0xb0 = 1) and NOT to p2.
             notice_payload = f'{{"count_zero":1796975095,"from_pid":{p1_pid},"notice_key":"MOMROOM_START_COUNTDOWN","reason":1}}\n'
             disp.handle_rpc({
                 'msgid': 'CMD_SEND_NOTICE', 'rqid': 4, 'pid_list': [p1_pid], 'data': notice_payload,
             }, client_ip=p1_ip)
-            self.assertEqual(disp.pop_pending_pushes(p1_ip), [])
+            p1_self = disp.pop_pending_pushes(p1_ip)
+            self.assertEqual(len(p1_self), 1)
+            self.assertEqual(p1_self[0]['msgid'], 'CMD_WATCH_NOTICE')
+            self.assertEqual(disp.pop_pending_pushes(p2_ip), [])
 
-            # 2. CMD_SEND_NOTICE with pid_list=[self, p2] delivers ONLY to p2
+            # 2. CMD_SEND_NOTICE with pid_list=[self, p2] delivers to BOTH p1 and p2;
+            #    peer-only pid_list=[p2] (e.g. MOMROOM_REQUEST_COUNTDOWN) delivers ONLY to p2.
             disp.handle_rpc({
                 'msgid': 'CMD_SEND_NOTICE', 'rqid': 5, 'pid_list': [p1_pid, p2_pid], 'data': notice_payload,
             }, client_ip=p1_ip)
+            p1_both = disp.pop_pending_pushes(p1_ip)
+            p2_both = disp.pop_pending_pushes(p2_ip)
+            self.assertEqual(len(p1_both), 1)
+            self.assertEqual(p1_both[0]['msgid'], 'CMD_WATCH_NOTICE')
+            self.assertEqual(len(p2_both), 1)
+            self.assertEqual(p2_both[0]['msgid'], 'CMD_WATCH_NOTICE')
+
+            req_payload = f'{{"from_pid":{p1_pid},"notice_key":"MOMROOM_REQUEST_COUNTDOWN"}}\n'
+            disp.handle_rpc({
+                'msgid': 'CMD_SEND_NOTICE', 'rqid': 51, 'pid_list': [p2_pid], 'data': req_payload,
+            }, client_ip=p1_ip)
             self.assertEqual(disp.pop_pending_pushes(p1_ip), [])
-            p2_pushes = disp.pop_pending_pushes(p2_ip)
-            self.assertEqual(len(p2_pushes), 1)
-            self.assertEqual(p2_pushes[0]['msgid'], 'CMD_WATCH_NOTICE')
+            p2_only = disp.pop_pending_pushes(p2_ip)
+            self.assertEqual(len(p2_only), 1)
+            self.assertEqual(p2_only[0]['msgid'], 'CMD_WATCH_NOTICE')
 
             # 3. CMD_SET_ROOM_OPTION updates Team Play room fields
             disp.handle_rpc({
@@ -2129,6 +2199,34 @@ class TestPES2018Server(unittest.TestCase):
                 self.assertEqual(ack_chs[0]['ack_seq'], 1)
                 self.assertEqual(recv_chunks(a2, k2), [])
                 self.assertEqual(recv_chunks(a3, k3), [])
+
+            # Match 2 CLOSE + re-OPEN on Ch 0x0a resets rx_next_seq/tx_next_seq to 0
+            send_chunk(a1, k1, 60, encode_channel_chunk(0x0A, 0, reliable_segments=[(1, [b'M1_SECOND'])]))
+            recv_chunks(a1, k1)
+            recv_chunks(a2, k2)
+            recv_chunks(a3, k3)
+
+            send_chunk(a1, k1, 61, encode_channel_chunk(0x01, 1 + len(a1_data_open), reliable_segments=[(1 + len(a1_data_open), [b'\x40\x0a'])]))
+            send_chunk(a2, k2, 61, encode_channel_chunk(0x01, len(all_open), reliable_segments=[(len(all_open), [b'\x40\x0a'])]))
+            recv_chunks(a1, k1)
+            recv_chunks(a2, k2)
+            self.assertNotIn(0x0A, gr._sessions[a1].channels)
+            self.assertNotIn(0x0A, gr._sessions[a2].channels)
+
+            send_chunk(a1, k1, 62, encode_channel_chunk(0x01, 2 + len(a1_data_open), reliable_segments=[(2 + len(a1_data_open), [b'\x80\x0a'])]))
+            send_chunk(a2, k2, 62, encode_channel_chunk(0x01, 1 + len(all_open), reliable_segments=[(1 + len(all_open), [b'\x80\x0a'])]))
+            recv_chunks(a1, k1)
+            recv_chunks(a2, k2)
+            self.assertEqual(gr._sessions[a1].channels[0x0A].rx_next_seq, 0)
+            self.assertEqual(gr._sessions[a2].channels[0x0A].tx_next_seq, 0)
+
+            send_chunk(a1, k1, 63, encode_channel_chunk(0x0A, 0, reliable_segments=[(0, [b'M2_SEQ0'])]))
+            a1_m2_ack = [c for c in recv_chunks(a1, k1) if c['ch'] == 0x0A]
+            self.assertTrue(a1_m2_ack)
+            self.assertEqual(a1_m2_ack[0]['ack_seq'], 1)
+            a2_m2_rel = [seg for c in recv_chunks(a2, k2) if c['ch'] == 0x0A for seg in c['reliable']]
+            self.assertEqual(a2_m2_rel, [(0, expected_from_n1 + b'M2_SEQ0')])
+            recv_chunks(a3, k3)
         finally:
             gr.stop()
 

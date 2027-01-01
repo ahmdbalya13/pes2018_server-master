@@ -934,6 +934,11 @@ class GameRelayHandler:
                 return
             cmd, target_ch = item[0], item[1]
             if cmd == 0x80:  # OPEN
+                if (
+                    target_ch not in sess.opened_channels
+                    and target_ch not in (CONTROL_LINKUP_CHANNEL, CONTROL_NEGOTIATOR_CHANNEL)
+                ):
+                    sess.channels[target_ch] = _ChannelState()
                 sess.opened_channels.add(target_ch)
                 ch_state = sess.channels.setdefault(target_ch, _ChannelState())
                 ch_state.last_s2c_chunk_at = 0.0
@@ -977,9 +982,12 @@ class GameRelayHandler:
             elif cmd == 0x40:  # CLOSE (ACK-only, no reply message per PCAP #1769..#1826)
                 sess.opened_channels.discard(target_ch)
                 sess.pending_before_open.pop(target_ch, None)
-                closed_state = sess.channels.get(target_ch)
-                if closed_state is not None:
-                    closed_state.last_s2c_chunk_at = 0.0
+                if target_ch not in (CONTROL_LINKUP_CHANNEL, CONTROL_NEGOTIATOR_CHANNEL):
+                    sess.channels.pop(target_ch, None)
+                else:
+                    closed_state = sess.channels.get(target_ch)
+                    if closed_state is not None:
+                        closed_state.last_s2c_chunk_at = 0.0
                 logging.info(
                     '[GameRelay:3479] CLOSE ch=0x%02x from %s:%s (node=%s, room=%s)',
                     target_ch, sess.addr[0], sess.addr[1], sess.node_id, sess.room_id,

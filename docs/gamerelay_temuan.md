@@ -799,3 +799,53 @@ Verifikasi `force_decompile` pada `0x012ee6d0`, `0x00cce52c`, `0x017e875c`, `0x0
 - **Dugaan (belum diuji di 2 PS3 nyata pasca-patch Sesi 13):** setelah perbaikan ini, masuknya pemain non-host ke room `< 22` pemain maupun kepulangan ke room setelah match 1 tidak akan memicu auto-start atau countdown 30s sampai host (dan peserta) menekan `To Match`/Start (atau jumlah pemain mencapai `auto_start_num` bila diatur di opsi room pada PS3).
 - **Catatan konfigurasi opsi room:** `_build_roomlist_item` dan `CMD_SET_ROOM_OPTION` sudah meneruskan nilai `auto_start_num` apa adanya (`0` = OFF/manual host, `2..22` = auto-start pada jumlah tersebut).
 - **Langkah berikutnya:** pull/restart server Ubuntu lokal, uji live 2 PS3 (buat room dengan `Auto-Start Match` = `OFF` atau `22`, join PS3 #2, pastikan tidak auto-start; mulai match lewat host sampai selesai, kembali ke room, pastikan tidak mulai countdown 30s sendiri).
+
+
+## Sesi 14 — Fix Countdown Hantu/RTO Pasca-Match 1, Deadlock Host Match 2, Reset Sequence `CLOSE`/`OPEN`, & `owner_pname` Room List
+
+### Fakta (log live Ubuntu `2026-12-31 16:38:13..16:46:42` pada commit `b7d65a9` + `/EBOOT.ELF`)
+
+- **Auto-start saat join sudah teratasi (`b7d65a9`):** pada `16:43:00..16:46:42`, PS3 #2 (`.68`, `pid=10068`) bergabung ke room `101` milik PS3 #1 (`.71`, `pid=10071`) dengan `entry_count=0` dan menunggu 3m39s tanpa auto-start.
+- **1. Countdown ~10 detik, menu terkunci, dan RTO ~30s pada PS3 #2 setelah Match 1:**
+  - Singleton `MOMLobbyRoomMain` (`0x026005a4`) tetap hidup selama Match 1 dan hanya mengaktifkan kembali `this->field_0xcc = 1` saat `return_room` (`0x00e8f870..0x00e8f880`).
+  - `CMD_WATCH_ROOMSTATE(WAITING)` menyetel `this->field_0x88 = 0` (`0x00c22ebc`).
+  - Pada `16:38:14` (19–22 detik sebelum kedua PS3 kembali ke lobby), `CMD_SEND_GAME_RESULT` diterima dan server mendorong `CMD_WATCH_ROOMSTATE(WAITING)` **lebih dulu** daripada `CMD_WATCH_ENTRY_GAME(0)`.
+  - Host memproses `WAITING` saat `is_entered` masih `1` dari Match 1 → `0x00c22308` memicu `CMD_SEND_NOTICE(MOMROOM_START_COUNTDOWN, reason=1, count_zero=1798735125 [= 16:38:45])` pada `16:38:14.659`.
+  - PS3 #2 kembali ke lobby pada `16:38:33` dengan sisa ~11 detik. Pada `16:38:45.884` countdown mencapai `0` (`0x00c224a4`) → otomatis mengirim `CMD_ENTRY_GAME(entry='TRUE')` dan menyetel `flag_0xd8 = 1` (mengunci menu). Sekitar `31.4s` kemudian (`16:39:17.331`, `elapsed > 30s` di `0x00c22478`), PS3 #2 memutus channel (`CLOSE ch=0x0e/0x0f/0x05`) lalu `CMD_LEAVE_ROOM` pada `16:39:37`.
+- **2. Host deadlock permanen & tidak bisa memulai Match 2 (`16:46:42.038`):**
+  - Di seluruh rentang `0x00be0000..0x00c50000`, satu-satunya instruksi yang menyetel `room_data->is_countdown_active (+0xb0) = 1` adalah **`0x00c22d10`** di dalam handler penerima `CMD_WATCH_NOTICE` (`0x00c2280c`) untuk `MOMROOM_START_COUNTDOWN`.
+  - Host secara eksplisit menyertakan PID-nya sendiri di `pid_list` pada `MOMROOM_START_COUNTDOWN` (`pid_list_raw=[10068, 10071]`), sedangkan notice khusus peer seperti `MOMROOM_REQUEST_COUNTDOWN` tidak menyertakan pengirim (`pid_list_raw=[10071]`).
+  - `CMD_SEND_NOTICE` sebelumnya memfilter `tpid != player['pid']`, sehingga Host tidak pernah menerima pantulan `MOMROOM_START_COUNTDOWN` sendiri. Akibatnya `this->reason (+0xdc)` macet di `1` sementara `room_data+0xb0` tetap `0`, dan `0x00c223d4` memblokir pembatalan maupun countdown baru (terbukti saat Host menekan Start pada `16:46:42.038`, server mengirim `CMD_WATCH_ENTRY_GAME(1)` tetapi nol `MOMROOM_START_COUNTDOWN` keluar dari Host).
+- **3. Sequence number channel GameRelay pada Match 2 tidak di-reset saat `CLOSE`/`OPEN`:**
+  - Di `back-end/network/gamerelay_server.py`, `_handle_negotiator_unlocked` sebelumnya tidak menghapus atau menginisialisasi ulang `_ChannelState` (`rx_next_seq`, `tx_next_seq`, `rx_ooo`, `tx_inflight`, `tx_pending`) ketika channel match (`0x07, 0x09..0x0d`, dll.) ditutup (`0x40`) lalu dibuka lagi (`0x80`).
+- **4. `owner_pname` (dan beberapa field room list) hilang di `_build_roomlist_item`:**
+  - Parser `CMD_REQWATCHL_ROOMLIST` di `/EBOOT.ELF` (`0x015bc660..0x015bd98c`) membaca `game_phase` (`0x015bc998`), `is_original_player` (`0x015bd260`), `game_rating_limit` (`0x015bd98c`), serta `owner_pname` (`0x015bd2f8` → dict bersarang `0x015bd328` dengan key `'name'` di `0x021ef1f0`, `'npid'` di `0x015bd3b4`, `'xuid'` di `0x015bd660`, `'xuid_one'` di `0x015bd684`, dan `'psn_user_id'` di `0x015bd6d0`). `ncl_codec.py` (`_encode_ncl_nested_value`) sudah otomatis mengemas dict Python bersarang menjadi raw blob MessagePack.
+
+### Dugaan / menunggu konfirmasi live
+
+- **Dugaan:** reset `_ChannelState` pada `CLOSE`/`OPEN` merupakan perbaikan preventif yang dibutuhkan begitu Match 2 benar-benar dimulai pada 2 PS3 (sebelumnya Match 2 terhalang oleh deadlock Host sehingga gejala duplicate seq Match 2 belum sempat muncul di log live).
+- **Dugaan:** penyertaan `owner_pname` pada `_build_roomlist_item` diduga memperbaiki tampilan nama Room Owner di lobby/room list PS3 #2 yang sebelumnya menampilkan nama yang salah. Perlu konfirmasi langsung di layar kedua PS3.
+
+### Perbaikan yang diterapkan
+
+1. **`back-end/core/ncl_rpc_handlers.py`:**
+   - `_build_roomlist_item`: menambahkan `game_phase`, `is_original_player`, `game_rating_limit`, dan `owner_pname` khusus untuk room Team Play (`self._is_teamplay_room(rm)`) agar format Friendly 1v1 tetap tepat 15 key (sesuai `teamplay_komunitas_backend.pcap` dan `test_real_ps3_captured_handshake_and_online_flow`), dengan fallback `rm.get('owner_name')` bila `owner_pid` sementara tidak ada di `pid_info`.
+   - `CMD_SEND_NOTICE`: mempertahankan semua PID unik dalam `pid_list` eksplisit **termasuk `player['pid']`**, tetap mengecualikan `player['pid']` hanya pada fallback tanpa `pid_list`, serta hanya mencatat warning `"target IP matches sender IP"` bila `tpid != player['pid']`.
+   - `CMD_SET_GAMERELAY_ERROR` & `CMD_CHANGE_GAMEPHASE`: membalik urutan push menjadi `CMD_WATCH_ENTRY_GAME` **sebelum** `CMD_WATCH_ROOMSTATE(WAITING)`.
+   - `CMD_SEND_GAME_RESULT` & `CMD_LEAVE_GAME`:
+     - Team Play: pada `CMD_SEND_GAME_RESULT` hanya reset `status='WAITING'`, `game_phase='WAIT'`, `entry_map='FALSE'`, dan push `CMD_WATCH_ENTRY_GAME(0)` (+ `ROOMLIST UPDATE`) **tanpa** `CMD_WATCH_ROOMSTATE(WAITING)`; pada `CMD_LEAVE_GAME` reset bila masih bukan `WAITING` (atau bersihkan entry milik sendiri saja bila sudah `WAITING`), lalu push `CMD_WATCH_ROOMSTATE(WAITING)` ke `client_ip` **setelah** `CMD_WATCH_ENTRY_GAME`.
+     - Friendly 1v1: perilaku reset tetap sama, dengan `CMD_WATCH_ENTRY_GAME` dipush sebelum `CMD_WATCH_ROOMSTATE(WAITING)`.
+2. **`back-end/network/gamerelay_server.py`:**
+   - `_handle_negotiator_unlocked`: pada `OPEN` (`0x80`) mereset `sess.channels[target_ch] = _ChannelState()` jika channel belum terbuka, dan pada `CLOSE` (`0x40`) menghapus `sess.channels.pop(target_ch, None)` — keduanya khusus selain `CONTROL_LINKUP_CHANNEL` (`0x00`) dan `CONTROL_NEGOTIATOR_CHANNEL` (`0x01`).
+3. **`back-end/tests/verify_pes2018.py`:**
+   - `test_24`: memverifikasi `owner_pname`, `game_phase`, `is_original_player`, `game_rating_limit` (sebelum & sesudah join), round-trip wire `NCLCodec` untuk `rl_after`, `room_owner['name']` pada `CMD_JOIN_ROOM_NTL`, `CMD_SEND_GAME_RESULT` Team Play tidak mengirim `CMD_WATCH_ROOMSTATE(WAITING)` prematur, `CMD_LEAVE_GAME` mengirim `CMD_WATCH_ROOMSTATE(WAITING)` ke masing-masing PS3 yang kembali (tanpa menghapus `entry='TRUE'` baru milik Host), dan reset langsung dari `SETENV` mengurutkan `CMD_WATCH_ENTRY_GAME` sebelum `CMD_WATCH_ROOMSTATE`.
+   - `test_25`: memperbarui pengujian `CMD_SEND_NOTICE` agar `pid_list=[p1]` dikirim ke `p1`, `[p1, p2]` dikirim ke keduanya, dan `[p2]` hanya ke `p2`.
+   - `test_26`: menambah pengujian `CLOSE` + re-`OPEN` pada `Ch 0x0a` untuk memastikan `rx_next_seq`/`tx_next_seq` kembali `0` dan paket Match 2 `seq=0` diteruskan bersih.
+4. **Hasil uji otomatis:**
+   - `python -m tests.verify_pes2018` → `Ran 35 tests — OK` (terverifikasi setelah seluruh perubahan Sesi 14).
+
+### Ledger sesi: langkah berikutnya
+
+- **Sudah diperiksa & dikerjakan:** analisis log live `2026-12-31 16:38:13..16:46:42`, pembuktian 4 akar masalah di `/EBOOT.ELF`, patch `ncl_rpc_handlers.py` dan `gamerelay_server.py`, pembaruan `verify_pes2018.py`, dan pencatatan Sesi 14.
+- **Belum diperiksa:** uji live 2 PS3 pasca-patch Sesi 14 (Match 1 → kembali ke lobby → Match 2 + pengecekan nama Room Owner di PS3 #2).
+- **Langkah berikutnya:** push/pull/restart server Ubuntu lokal, uji alur penuh Match 1 → kembali ke lobby (pastikan tidak ada countdown hantu / menu terkunci / RTO) → tekan Start untuk Match 2, serta periksa nama Room Owner di layar PS3 #2.
