@@ -65,6 +65,7 @@ class PES2018GateServer:
             matches=getattr(state, 'matches', None),
             subscriptions=getattr(state, 'subscriptions', None),
             divisions=getattr(state, 'divisions', None),
+            competitions=getattr(state, 'competitions', None),
             public_ip=getattr(state, 'public_ip', None),
             local_ip=getattr(state, 'local_ip', None),
         )
