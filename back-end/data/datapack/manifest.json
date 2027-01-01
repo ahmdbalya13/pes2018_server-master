@@ -1,6 +1,6 @@
 {
   "enabled": true,
-  "version": "12.01",
+  "version": "13.01",
   "files": [
     {
       "filename": "dt80_1201E_ps3.cpk",
@@ -59,27 +59,19 @@
       "required_program_version": 0
     },
     {
-      "filename": "dt80_1208E_ps3.cpk",
-      "size": 98582528,
-      "md5": "4006438ab3f1b3d9eddffec0c466da79",
-      "sha256": "c355eedba57d094f73cb78122bbdca7e440809ae04dc1cd3fe4fc1d9108b8058",
-      "dlc_version": "1208",
+      "filename": "dt80_1300E_ps3.cpk",
+      "size": 103047168,
+      "md5": "343ab419b878526397212f506539f5f2",
+      "sha256": "a4b4f963edff83dafd5748ff75485643942e2f1982125bc79dd1b64e48deb48c",
+      "dlc_version": "1300",
       "required_program_version": 0
     },
     {
-      "filename": "dt80_1209E_ps3.cpk",
-      "size": 185221120,
-      "md5": "8a0d7420fd9c0d44c8b8c722c26d41af",
-      "sha256": "2cd8b3941dbe193de485ae496e04a968659eafcb79e90a4b0869a26a6e3f6195",
-      "dlc_version": "1209",
-      "required_program_version": 0
-    },
-    {
-      "filename": "dt80_1210E_ps3.cpk",
-      "size": 185257984,
-      "md5": "5cd402d96264235edd68d48394817209",
-      "sha256": "977bfe4989392c1c15aba5e948737f6fb133aeeac6bab67a43dd333b619fc2c5",
-      "dlc_version": "1210",
+      "filename": "dt80_1301E_ps3.cpk",
+      "size": 186587136,
+      "md5": "370c831a0ac42e7a603c7238fdfd2dd8",
+      "sha256": "1092d341e1c4221533ea2b2b73d87f82252f01be6e88fdc0168ad94502b4b4c5",
+      "dlc_version": "1301",
       "required_program_version": 0
     }
   ]

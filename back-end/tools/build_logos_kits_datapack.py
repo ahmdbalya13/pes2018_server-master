@@ -110,6 +110,28 @@ CLUB_NAME_OVERRIDES: Dict[int, Tuple[str, str]] = {
     4260: ("REAL OVIEDO", "OVI"),
     4308: ("CÁDIZ CF", "CAD"),
     4314: ("SD HUESCA", "HUE"),
+    # Previously unnamed real clubs (empty internal name at off 654 in dt10_ps3.dat)
+    2615: ("CD LUGO", "LUG"),
+    4075: ("CARPI FC", "CRP"),
+    4085: ("GD CHAVES", "CHA"),
+    4090: ("FC BARCELONA B", "FCB"),
+    4141: ("US AVELLINO", "AVE"),
+    4229: ("VENEZIA FC", "VEN"),
+    4230: ("VIRTUS ENTELLA", "ENT"),
+    4234: ("FROSINONE CALCIO", "FRO"),
+    4240: ("AC PERUGIA", "PER"),
+    4244: ("US SALERNITANA", "SAL"),
+    4252: ("CULTURAL LEONESA", "CUL"),
+    4302: ("ALBACETE BALOMPIÉ", "ALB"),
+    4320: ("SEVILLA ATLÉTICO", "SAT"),
+    4323: ("BOAVISTA FC", "BOA"),
+    4929: ("FOGGIA CALCIO", "FOG"),
+    5016: ("BURTON ALBION", "BRT"),
+    # Remapped 2025/2026 active clubs (replacing dissolved/renamed 2017 slots)
+    188: ("COMO 1907", "CMO"),
+    368: ("ELCHE CF", "ELC"),
+    4298: ("RCD MALLORCA", "MLL"),
+    5060: ("RB BRAGANTINO", "RBB"),
     # Custom mapped slots: 4 Saudi Pro League giants + Persib Bandung + Timnas Indonesia
     1921: ("AL NASSR FC", "NAS"),
     4910: ("AL HILAL SFC", "HIL"),
@@ -137,9 +159,10 @@ def build_licensed_team_bin(dt10_path: str, real_uni_tids: Set[int]) -> Tuple[by
     for i in range(n):
         base = i * 1400
         tid = struct.unpack(">I", raw[base + 8 : base + 12])[0]
+        is_nt = (raw[base + 23] & 0x80) != 0
         is_lic = (raw[base + 23] & 0x40) != 0
 
-        if tid in CLUB_NAME_OVERRIDES or (not is_lic and tid >= 100):
+        if tid in CLUB_NAME_OVERRIDES or (not is_lic and not is_nt and tid >= 100):
             new_name = ""
             new_abbr = ""
             if tid in CLUB_NAME_OVERRIDES:
@@ -166,11 +189,31 @@ def build_licensed_team_bin(dt10_path: str, real_uni_tids: Set[int]) -> Tuple[by
                 aenc = new_abbr.encode("ascii", "ignore")[:3]
                 raw[base + 1248 : base + 1252] = aenc + b"\x00" * (4 - len(aenc))
 
-        if not is_lic and tid in real_uni_tids:
+        if not is_lic and not is_nt and tid in real_uni_tids:
             raw[base + 23] |= 0x40
             licensed += 1
 
     return wesys_compress_ps3_asset(bytes(raw)), renamed, licensed
+
+
+LICENSED_COMP_IDS: Set[int] = {
+    1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 39, 41, 66, 67, 68, 69
+}
+
+
+def build_licensed_competition_bin(dt10_path: str) -> Tuple[bytes, int]:
+    """Patch Competition.bin from dt10_ps3.dat to set license bit (b3 |= 0x80) on major competitions."""
+    dt10_files = read_cpk_files(dt10_path)
+    raw = bytearray(unzlib_any_wesys(dt10_files["common/etc/pesdb/Competition.bin"]))
+    n = len(raw) // 32
+    licensed = 0
+    for i in range(n):
+        base = i * 32
+        comp_id = struct.unpack_from(">H", raw, base + 1)[0] >> 2
+        if comp_id in LICENSED_COMP_IDS and (raw[base + 3] & 0x80) == 0:
+            raw[base + 3] |= 0x80
+            licensed += 1
+    return wesys_compress_ps3_asset(bytes(raw)), licensed
 
 
 def _worker_opt_dds(args: Tuple[str, bytes, int, str]) -> Tuple[str, bytes, bool]:
@@ -232,7 +275,7 @@ def main() -> int:
             entries[path] = raw
             ball_count += 1
 
-    # Alias emblem_XXXX_f.png -> emblem_XXXX_r.png (and _f_l.png -> _r_l.png) so licensed teams load real crests
+    # Bidirectional alias emblem_XXXX_f[_l].png <-> emblem_XXXX_r[_l].png so all clubs load real crests
     for path in list(entries.keys()):
         if path.startswith("common/render/symbol/flag/emblem_"):
             if path.endswith("_f.png"):
@@ -244,6 +287,16 @@ def main() -> int:
                 r_path = path[:-8] + "_r_l.png"
                 if r_path not in entries:
                     entries[r_path] = entries[path]
+                    alias_count += 1
+            elif path.endswith("_r.png"):
+                f_path = path[:-6] + "_f.png"
+                if f_path not in entries:
+                    entries[f_path] = entries[path]
+                    alias_count += 1
+            elif path.endswith("_r_l.png"):
+                f_path = path[:-8] + "_f_l.png"
+                if f_path not in entries:
+                    entries[f_path] = entries[path]
                     alias_count += 1
     print(f"      Added {logo_count} logos (+{alias_count} _r aliases) and {ball_count} ball files from dt15", flush=True)
 
