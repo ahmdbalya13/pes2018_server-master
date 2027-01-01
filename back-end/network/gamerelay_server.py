@@ -442,6 +442,7 @@ class _ClientSession:
     )
     link_syn_received: bool = False
     last_topology_payload: Optional[bytes] = None
+    ch05_closed: bool = False
     pending_before_open: Dict[int, Deque[bytes]] = field(default_factory=dict)
     diag_logs: int = 0
     ch09_diag_logs: int = 0
@@ -950,6 +951,7 @@ class GameRelayHandler:
                     target_ch, sess.addr[0], sess.addr[1], sess.node_id, sess.room_id,
                 )
                 if target_ch == CONTROL_TOPOLOGY_CHANNEL:
+                    sess.ch05_closed = False
                     if self.teamplay_room_lookup is not None:
                         rid = self._lookup_room_id(sess.addr[0])
                         if rid != sess.room_id:
@@ -993,6 +995,7 @@ class GameRelayHandler:
                     target_ch, sess.addr[0], sess.addr[1], sess.node_id, sess.room_id,
                 )
                 if target_ch == CONTROL_TOPOLOGY_CHANNEL:
+                    sess.ch05_closed = True
                     sess.last_topology_payload = None
                     if sess.room_id is not None:
                         rooms_to_sync.add(sess.room_id)
@@ -1239,6 +1242,15 @@ class GameRelayHandler:
                 old_sess = self._sessions.pop(addr, None)
                 if old_sess is not None and old_sess.room_id is not None:
                     dirty_rooms.add(old_sess.room_id)
+                retired_addrs = [
+                    other_addr for other_addr, other_sess in self._sessions.items()
+                    if other_addr[0] == addr[0] and other_addr != addr and other_sess.ch05_closed
+                ]
+                for retired_addr in retired_addrs:
+                    retired = self._sessions.pop(retired_addr, None)
+                    self._peers.pop(retired_addr, None)
+                    if retired is not None and retired.room_id is not None:
+                        dirty_rooms.add(retired.room_id)
                 room_id = self._lookup_room_id(addr[0])
                 node_id = self._allocate_node_id_unlocked(
                     room_id,

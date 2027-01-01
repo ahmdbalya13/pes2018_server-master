@@ -26,6 +26,7 @@ from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
 from game.subscription_store import SubscriptionStore
+from game.teamplay_manager import TeamPlayManager
 from network.dns_server import LocalDNS, SimpleDNSServer
 from network.gamerelay_server import GameRelayHandler
 from network.stun_server import STUNServer
@@ -48,6 +49,7 @@ class PES2018ServerState:
         self.subscriptions = SubscriptionStore(db_path=db_path)
         self.divisions = OnlineDivisionManager(db_path=self.profiles.db_path)
         self.competitions = OnlineCompetitionManager(db_path=self.profiles.db_path)
+        self.teamplay = TeamPlayManager(db_path=self.profiles.db_path)
         self.lobbies = LobbyManager()
         self.matches = MatchManager()
         self.local_ip = (local_ip or DNS_CONFIG.get('local_ip') or '').strip() or get_local_lan_ip()
