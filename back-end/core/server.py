@@ -20,6 +20,7 @@ if base_dir not in sys.path:
 from config.config import DNS_CONFIG, GAME_CONFIG, SERVER_CONFIG, get_local_lan_ip, is_private_ipv4, select_advertise_ip
 from core.error_tracker import ErrorTracker
 from core.gate_server import PES2018GateServer
+from game.division_manager import OnlineDivisionManager
 from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
@@ -44,6 +45,7 @@ class PES2018ServerState:
     def __init__(self, db_path=None, log_dir='logs', public_ip=None, local_ip=None):
         self.profiles = PlayerProfileStore(db_path=db_path)
         self.subscriptions = SubscriptionStore(db_path=db_path)
+        self.divisions = OnlineDivisionManager(db_path=self.profiles.db_path)
         self.lobbies = LobbyManager()
         self.matches = MatchManager()
         self.local_ip = (local_ip or DNS_CONFIG.get('local_ip') or '').strip() or get_local_lan_ip()
