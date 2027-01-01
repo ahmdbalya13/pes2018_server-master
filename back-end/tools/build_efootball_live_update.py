@@ -450,9 +450,11 @@ def main() -> int:
             new_nt_pids.add(norm_pid(int(a["entry_id"])))
 
     kept_pa: List[Tuple[int, int, int, int]] = []
+    orig_pa_tids: Set[int] = set()
     max_eid = 0
     for off in range(0, len(p18_pa_plain), 16):
         eid, pid, tid, flags = struct.unpack(">IIII", p18_pa_plain[off : off + 16])
+        orig_pa_tids.add(tid)
         if eid > max_eid:
             max_eid = eid
         if tid in p18_national_tids:
@@ -615,6 +617,10 @@ def main() -> int:
             if pid in club_pid_owner:
                 raise ValueError(f"FUN_01685c40 check failed: duplicate player {pid} in clubs {club_pid_owner[pid]} and {tid}")
             club_pid_owner[pid] = tid
+
+    missing_tids = sorted(orig_pa_tids - set(team_squads.keys()))
+    if missing_tids:
+        raise ValueError(f"FUN_01685c40 check failed: teams dropped to 0 players in PlayerAssignment.bin: {missing_tids}")
 
     for tid, members in team_squads.items():
         sz = len(members)
