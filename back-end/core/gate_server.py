@@ -446,6 +446,8 @@ class PES2018GateServer:
     def _build_rpc_response_with_map(self, ncl_info: dict, client_ip: str = '127.0.0.1'):
         rpc = ncl_info['msgpack']
         resp_map = self.dispatcher.handle_rpc(rpc, client_ip=client_ip)
+        if resp_map.get('_no_reply'):
+            return resp_map, b''
         wire_map = {k: v for k, v in resp_map.items() if not str(k).startswith('_')}
         wire_bytes = self.ncl.encode_rpc_frame(wire_map, seq=int(ncl_info.get('seq', 1)))
         return resp_map, wire_bytes

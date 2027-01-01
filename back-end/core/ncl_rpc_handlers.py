@@ -197,6 +197,9 @@ class PES2018NCLDispatcher:
         self.quickmatch_queue: List[int] = []
         self.quickmatch_pairs: Dict[int, Dict[str, Any]] = {}
         self.pending_pushes: Dict[str, List[Dict[str, Any]]] = {}
+        # Online Competition (COMPLG) Qualifying Round standings & match history keyed by compe_id
+        self.complg_standings: Dict[int, Dict[int, Dict[str, Any]]] = {}
+        self.complg_matches: Dict[int, List[Dict[str, Any]]] = {}
 
     @staticmethod
     def _is_teamplay_room(room: Optional[Dict[str, Any]]) -> bool:
@@ -370,6 +373,140 @@ class PES2018NCLDispatcher:
                 'is_random_selection': 'NO',
             },
         ]
+
+    def _ensure_complg_standing_unlocked(self, cid: int, player: Dict[str, Any]) -> Dict[str, Any]:
+        """Ensure a joined Online Competition participant has a Qualifying Round standings row."""
+        cid = int(cid or 1)
+        pid = int(player['pid'])
+        ct = player.get('complg_team') or {}
+        qmp = player.get('qm_profile') or {}
+        board = self.complg_standings.setdefault(cid, {})
+        row = board.get(pid)
+        if row is None:
+            row = {
+                'pid': pid,
+                'name': str(player['name']),
+                'team_id': int(ct.get('team_id') or qmp.get('base_team_id') or 101),
+                'team_name': str(ct.get('team_name') or qmp.get('team_name') or player['name']),
+                'win_count': 0,
+                'lose_count': 0,
+                'draw_count': 0,
+                'point': 0,
+                'score': 0,
+                'loss': 0,
+                'continuous_win': 0,
+                'update_date': int(time.time()),
+                'history': [],
+            }
+            board[pid] = row
+        else:
+            row['name'] = str(player['name'])
+            if ct.get('team_id'):
+                row['team_id'] = int(ct['team_id'])
+            if ct.get('team_name'):
+                row['team_name'] = str(ct['team_name'])
+        return row
+
+    def _ranked_complg_standings_unlocked(self, cid: int) -> List[Dict[str, Any]]:
+        """Return Qualifying Round standings sorted by points, goal diff, goals scored, pid."""
+        cid = int(cid or 1)
+        for p in self.pid_info.values():
+            if int(p.get('complg_entry_id', 0)) == cid:
+                self._ensure_complg_standing_unlocked(cid, p)
+        rows = list(self.complg_standings.get(cid, {}).values())
+        rows.sort(
+            key=lambda r: (
+                -int(r['point']),
+                -(int(r['score']) - int(r['loss'])),
+                -int(r['score']),
+                -int(r['win_count']),
+                int(r['pid']),
+            )
+        )
+        return rows
+
+    def _record_complg_match_result_unlocked(
+        self,
+        pair: Dict[str, Any],
+        caller: Dict[str, Any],
+        rpc: Dict[str, Any],
+    ) -> None:
+        """Record a completed Online Competition match once per match_id into Qualifying Round data."""
+        cid = int(pair.get('compe_id') or caller.get('complg_entry_id') or 1)
+        if pair.get('complg_recorded'):
+            return
+        pids = list(pair.get('pids') or [])
+        if len(pids) < 2:
+            return
+        p_home = self.pid_info.get(pids[0])
+        p_away = self.pid_info.get(pids[1])
+        if not p_home or not p_away:
+            return
+        h_score = _to_int(rpc.get('home_score'), 0)
+        a_score = _to_int(rpc.get('away_score'), 0)
+        reason = str(rpc.get('gameend_reason') or 'NORMAL_END')
+        now = int(time.time())
+
+        pair['complg_recorded'] = True
+        r_home = self._ensure_complg_standing_unlocked(cid, p_home)
+        r_away = self._ensure_complg_standing_unlocked(cid, p_away)
+        r_home['score'] += h_score
+        r_home['loss'] += a_score
+        r_away['score'] += a_score
+        r_away['loss'] += h_score
+        r_home['update_date'] = now
+        r_away['update_date'] = now
+
+        if h_score > a_score:
+            r_home['win_count'] += 1
+            r_home['point'] += 3
+            r_home['continuous_win'] += 1
+            r_away['lose_count'] += 1
+            r_away['continuous_win'] = 0
+        elif a_score > h_score:
+            r_away['win_count'] += 1
+            r_away['point'] += 3
+            r_away['continuous_win'] += 1
+            r_home['lose_count'] += 1
+            r_home['continuous_win'] = 0
+        else:
+            r_home['draw_count'] += 1
+            r_home['point'] += 1
+            r_home['continuous_win'] = 0
+            r_away['draw_count'] += 1
+            r_away['point'] += 1
+            r_away['continuous_win'] = 0
+
+        def _side_obj(pinfo: Dict[str, Any], goals: int) -> Dict[str, Any]:
+            return {
+                'name': str(pinfo['name']),
+                'pid': int(pinfo['pid']),
+                'npid': pinfo.get('npid') or make_default_npid(pinfo['name']),
+                'xuid': 0,
+                'xuid_one': '0',
+                'psn_user_id': make_default_psn_user_id(pinfo['pid'], pinfo['name']),
+                'rating': _to_int(pinfo.get('qm_profile', {}).get('rating'), 400),
+                'is_guest_player': 'NO',
+                'score': goals,
+                'score_1st': goals,
+                'score_2nd': 0,
+                'score_ex1st': 0,
+                'score_ex2nd': 0,
+                'score_pk': 0,
+            }
+
+        match_rec = {
+            'match_id': int(pair.get('match_id', 0)),
+            'home': _side_obj(p_home, h_score),
+            'away': _side_obj(p_away, a_score),
+            'date': now,
+            'gameend_reason': reason,
+            'game_phase': 'FINISH',
+            'game_count': 1,
+        }
+        r_home['history'].insert(0, match_rec)
+        r_away['history'].insert(0, match_rec)
+        self.complg_matches.setdefault(cid, []).insert(0, match_rec)
 
     def _build_quickmatch_found_payload(
         self,
@@ -1374,6 +1511,19 @@ class PES2018NCLDispatcher:
                 'useable_team_id': [],
                 'ad_file_name': '',
                 'logo_file_name': '',
+                'usable_ball_pre_num': 1,
+                'usable_ball_pre_list': [19],
+                'usable_ball_playoff_num': 1,
+                'usable_ball_playoff_list': [19],
+                'usable_ball_final_num': 1,
+                'usable_ball_final_list': [19],
+                'gametime': 10,
+                'is_coach_mode': 'NO',
+                'is_random_selection': 'NO',
+                'condition': 0,
+                'reward_list': [],
+                'is_e_sports': 'NO',
+                'is_equalization': 'NO',
             }
             return {
                 'msgid': 'CMD_GET_COMPLG_INFO',
@@ -1387,6 +1537,7 @@ class PES2018NCLDispatcher:
             cid = _to_int(rpc.get('compe_id'), 1)
             with self.lock:
                 player['complg_entry_id'] = cid
+                self._ensure_complg_standing_unlocked(cid, player)
             return {
                 'msgid': 'CMD_JOIN_COMPLG',
                 'rqid': rqid,
@@ -1397,6 +1548,9 @@ class PES2018NCLDispatcher:
 
         if msgid == 'CMD_ABSTAIN_COMPLG':
             with self.lock:
+                old_cid = int(player.get('complg_entry_id', 0))
+                if old_cid and old_cid in self.complg_standings:
+                    self.complg_standings[old_cid].pop(int(player['pid']), None)
                 player['complg_entry_id'] = 0
                 player.pop('complg_team', None)
             return {
@@ -1427,6 +1581,8 @@ class PES2018NCLDispatcher:
                 qmp = player.setdefault('qm_profile', {})
                 qmp['base_team_id'] = team_id
                 qmp['team_name'] = team_name
+                cid = int(player.get('complg_entry_id', 0)) or 1
+                self._ensure_complg_standing_unlocked(cid, player)
             return {
                 'msgid': 'CMD_SET_COMPLG_TEAM',
                 'rqid': rqid,
@@ -1456,17 +1612,210 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_GET_COMPLG_MYRESULTS':
-            ct = player.get('complg_team') or {}
+            with self.lock:
+                cid = _to_int(rpc.get('compe_id'), 0) or int(player.get('complg_entry_id', 0)) or 1
+                ranked = self._ranked_complg_standings_unlocked(cid)
+                my_rank = 1
+                my_row = None
+                for idx, r in enumerate(ranked, start=1):
+                    if int(r['pid']) == int(player['pid']):
+                        my_rank = idx
+                        my_row = r
+                        break
+                history = list(my_row.get('history') or []) if my_row else []
+                ct = player.get('complg_team') or {}
             return {
                 'msgid': 'CMD_GET_COMPLG_MYRESULTS',
                 'rqid': rqid,
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
-                'my_rank': 1,
+                'my_rank': my_rank,
                 'team_id': int(ct.get('team_id', 101)),
                 'team_name': str(ct.get('team_name') or player['name']),
-                'match_result_num': 0,
-                'match_result_list': [],
+                'match_result_num': len(history),
+                'match_result_list': history,
+            }
+
+        if msgid == 'CMD_GET_COMPLG_PRE_RESULTS':
+            with self.lock:
+                cid = _to_int(rpc.get('compe_id'), 0) or int(player.get('complg_entry_id', 0)) or 1
+                entries = self._build_complg_entries()
+                comp_entry = next((e for e in entries if e['compe_id'] == cid), entries[0])
+                ranked = self._ranked_complg_standings_unlocked(cid)
+                start_rank = max(1, _to_int(rpc.get('start_rank'), 1))
+                get_count = max(1, _to_int(rpc.get('get_count'), 50))
+                slice_rows = ranked[start_rank - 1 : start_rank - 1 + get_count]
+                rank_list = []
+                for offset_i, r in enumerate(slice_rows):
+                    rk = start_rank + offset_i
+                    pinfo = self.pid_info.get(int(r['pid']), player)
+                    rank_list.append({
+                        'rank': rk,
+                        'rank_by_team': rk,
+                        'team_id': int(r['team_id']),
+                        'team_name': str(r['team_name']),
+                        'pid': int(r['pid']),
+                        'npid': pinfo.get('npid') or make_default_npid(r['name']),
+                        'xuid': 0,
+                        'xuid_one': '0',
+                        'psn_user_id': make_default_psn_user_id(r['pid'], r['name']),
+                        'name': str(r['name']),
+                        'win_count': int(r['win_count']),
+                        'lose_count': int(r['lose_count']),
+                        'draw_count': int(r['draw_count']),
+                        'point': int(r['point']),
+                        'ml_point': int(r['point']),
+                        'score': int(r['score']),
+                        'loss': int(r['loss']),
+                        'scorediff': int(r['score']) - int(r['loss']),
+                        'update_date': int(r['update_date']),
+                        'rating': _to_int(pinfo.get('qm_profile', {}).get('rating'), 400),
+                        'continuous_win': int(r['continuous_win']),
+                        'is_qualifier': 'YES' if rk <= 16 else 'NO',
+                    })
+            return {
+                'msgid': 'CMD_GET_COMPLG_PRE_RESULTS',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'compe_name': comp_entry['compe_name'],
+                'date': now,
+                'rank_count': len(ranked),
+                'rank_num': len(rank_list),
+                'rank_list': rank_list,
+            }
+
+        if msgid == 'CMD_GET_COMPLG_TEAMRANKING':
+            with self.lock:
+                cid = _to_int(rpc.get('compe_id'), 0) or int(player.get('complg_entry_id', 0)) or 1
+                ranked = self._ranked_complg_standings_unlocked(cid)
+                team_counts: Dict[int, Dict[str, Any]] = {}
+                for r in ranked:
+                    tid = int(r['team_id'])
+                    tc = team_counts.setdefault(tid, {'team_id': tid, 'team_name': str(r['team_name']), 'user_num': 0})
+                    tc['user_num'] += 1
+                t_list = sorted(team_counts.values(), key=lambda x: (-x['user_num'], x['team_id']))
+                for idx, item in enumerate(t_list, start=1):
+                    item['rank'] = idx
+            return {
+                'msgid': 'CMD_GET_COMPLG_TEAMRANKING',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'rank_list_num': len(t_list),
+                'rank_list': t_list,
+            }
+
+        if msgid in ('CMD_GET_COMPLG_GOALRANKING', 'CMD_GET_COMPLG_ASSISTRANKING'):
+            return {
+                'msgid': msgid,
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'date': now,
+                'rank_count': 0,
+                'rank_num': 0,
+                'rank_list': [],
+            }
+
+        if msgid == 'CMD_REQWATCHL_COMPLG_MATCHLIST':
+            with self.lock:
+                cid = _to_int(rpc.get('compe_id'), 0) or int(player.get('complg_entry_id', 0)) or 1
+                matches = list(self.complg_matches.get(cid) or [])[:20]
+            return {
+                'msgid': 'CMD_REQWATCHL_COMPLG_MATCHLIST',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'list_type': 'ADD',
+                'list_num': len(matches),
+                'list_key_name': 'match_id',
+                'list_data': matches,
+            }
+
+        if msgid in ('CMD_GET_COMPLG_PLAYOFF_RESULTS', 'CMD_GET_COMPLG_TOURNAMENT'):
+            with self.lock:
+                cid = _to_int(rpc.get('compe_id'), 0) or int(player.get('complg_entry_id', 0)) or 1
+                entries = self._build_complg_entries()
+                comp_entry = next((e for e in entries if e['compe_id'] == cid), entries[0])
+                ranked = self._ranked_complg_standings_unlocked(cid)
+                ct = player.get('complg_team') or {}
+            return {
+                'msgid': msgid,
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'compe_name': comp_entry['compe_name'],
+                'entry_count': len(ranked),
+                'player_list_num': 0,
+                'player_list': [],
+                'my_result': 0,
+                'my_pre_rank': 1,
+                'my_team_id': int(ct.get('team_id', 101)),
+            }
+
+        if msgid == 'CMD_GET_COMPLG_PLAYOFF_MATCH_NTL':
+            return {
+                'msgid': 'CMD_GET_COMPLG_PLAYOFF_MATCH_NTL',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'match_count': 0,
+                'match_table_num': 0,
+                'match_table': [],
+            }
+
+        if msgid == 'CMD_GET_COMPLG_PLAYOFF_PLAY_OK':
+            return {
+                'msgid': 'CMD_GET_COMPLG_PLAYOFF_PLAY_OK',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid in (
+            'CMD_WATCH_COMPLG_ABORT',
+            'CMD_WATCH_COMPLG_END',
+            'CMD_WATCH_COMPLG_END_MATCH',
+            'CMD_WATCH_SERVERMATCHEND',
+        ):
+            with self.lock:
+                watches = player.setdefault('event_watches', {})
+                watches[msgid] = rqid
+            return {
+                '_no_reply': True,
+                'msgid': msgid,
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_WATCH_COMPLG_END_PRE':
+            return {
+                'msgid': 'CMD_WATCH_COMPLG_END_PRE',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'is_pre_end': 'NO',
+            }
+
+        if msgid == 'CMD_WATCH_COMPLG_MATCH_START':
+            return {
+                'msgid': 'CMD_WATCH_COMPLG_MATCH_START',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'is_match_start': 'YES',
+            }
+
+        if msgid == 'CMD_WATCH_COMPLG_MATCH_START_TIME':
+            return {
+                'msgid': 'CMD_WATCH_COMPLG_MATCH_START_TIME',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'is_waiting_time': 'NO',
+                'match_start_time': now - 60,
             }
 
         if msgid == 'CMD_REQWATCH_COMPLG_PLAYERNUM':
@@ -2438,7 +2787,11 @@ class PES2018NCLDispatcher:
             #   each PS3 actually returns to lobby via CMD_LEAVE_GAME.
             with self.lock:
                 sess = self._get_active_session_unlocked(player)
-                if sess and not sess.get('is_quickmatch'):
+                if sess and sess.get('is_quickmatch'):
+                    if msgid == 'CMD_SEND_GAME_RESULT' and 'COMPE' in str(sess.get('matching_type', '')):
+                        self._record_complg_match_result_unlocked(sess, player, rpc)
+                    self._cleanup_quickmatch_unlocked(player['pid'], unpair_opponent=False)
+                elif sess and not sess.get('is_quickmatch'):
                     is_tp = self._is_teamplay_room(sess)
                     if is_tp:
                         if msgid == 'CMD_SEND_GAME_RESULT':
@@ -2561,9 +2914,9 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_GET_MATCHID':
-            rid = player.get('room_id', 0)
-            rm = self.rooms.get(rid)
-            mid = str(rm['match_id'] if rm else self.next_match_id)
+            with self.lock:
+                sess = self._get_active_session_unlocked(player)
+                mid = str(sess['match_id'] if sess and sess.get('match_id') else self.next_match_id)
             return {
                 'msgid': 'CMD_GET_MATCHID',
                 'rqid': rqid,
@@ -2631,6 +2984,7 @@ class PES2018NCLDispatcher:
         if msgid == 'CMD_START_MATCHING':
             with self.lock:
                 self._cleanup_quickmatch_unlocked(player['pid'], unpair_opponent=True)
+                player['matching_cancelled'] = False
                 player['watch_matching_rqid'] = None
                 player['start_matching_rqid'] = rqid
                 qmp = player.setdefault('qm_profile', {})
@@ -2643,7 +2997,11 @@ class PES2018NCLDispatcher:
                         qmp[k] = rpc[k]
 
                 matching_type = str(rpc.get('matching_type', 'OC_QUICK'))
-                compe_id = int(player.get('complg_entry_id', 0)) if matching_type == 'COMPE' else 0
+                compe_id = (
+                    int(player.get('complg_entry_id', 0))
+                    if ('COMPE' in matching_type or 'COMPLG' in matching_type)
+                    else 0
+                )
                 player['matching_key'] = (matching_type, compe_id)
 
                 if player['pid'] not in self.quickmatch_queue:
@@ -2670,6 +3028,7 @@ class PES2018NCLDispatcher:
                         'gameenv': {'gametime': 10, 'pkOnOff': 'ON'},
                         'is_quickmatch': True,
                         'matching_type': matching_type,
+                        'compe_id': compe_id,
                     }
                     self.next_match_id += 1
                     self.quickmatch_pairs[p1] = pair_info
@@ -2719,9 +3078,59 @@ class PES2018NCLDispatcher:
 
         if msgid == 'CMD_CANCEL_MATCHING':
             with self.lock:
+                old_pair = self.quickmatch_pairs.get(player['pid'])
+                peer_pids = [mpid for mpid in (old_pair.get('pids', []) if old_pair else []) if mpid != player['pid']]
                 self._cleanup_quickmatch_unlocked(player['pid'], unpair_opponent=True)
+                player['matching_cancelled'] = True
+                watch_rqid = int(player.get('watch_matching_rqid') or player.get('start_matching_rqid') or rqid)
+                cancel_push = {
+                    'msgid': 'CMD_WATCH_MATCHING',
+                    'rqid': watch_rqid,
+                    'client': 'NETCLIENT',
+                    'result': 'NOERR',
+                    'player_num': 0,
+                    'member': [],
+                    'matching_state': 'CANCEL',
+                    'is_pes_league_mode': 'NO',
+                    'is_special_match': 'NO',
+                    'special_match_rate': 0,
+                    'ping': 0,
+                    'is_first_rookie_match': 'NO',
+                }
+                self.pending_pushes.setdefault(player['ip'], []).append(cancel_push)
+                for opid in peer_pids:
+                    peer = self.pid_info.get(opid)
+                    if peer and peer.get('ip'):
+                        peer['matching_cancelled'] = True
+                        peer_rqid = int(peer.get('watch_matching_rqid') or peer.get('start_matching_rqid') or 1)
+                        self.pending_pushes.setdefault(peer['ip'], []).append({
+                            **cancel_push,
+                            'rqid': peer_rqid,
+                        })
             return {
                 'msgid': 'CMD_CANCEL_MATCHING',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid in ('CMD_CANCEL_COOP_MATCHING', 'CMD_CANCEL_COOP_GROUP_MATCHING'):
+            watch_cmd = 'CMD_WATCH_COOP_GROUP_MATCHING' if 'GROUP' in msgid else 'CMD_WATCH_COOP_MATCHING'
+            with self.lock:
+                self._cleanup_quickmatch_unlocked(player['pid'], unpair_opponent=True)
+                player['matching_cancelled'] = True
+                watch_rqid = int(player.get('watch_matching_rqid') or player.get('start_matching_rqid') or rqid)
+                self.pending_pushes.setdefault(player['ip'], []).append({
+                    'msgid': watch_cmd,
+                    'rqid': watch_rqid,
+                    'client': 'NETCLIENT',
+                    'result': 'NOERR',
+                    'player_num': 0,
+                    'member': [],
+                    'matching_state': 'CANCEL',
+                })
+            return {
+                'msgid': msgid,
                 'rqid': rqid,
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
@@ -2742,6 +3151,21 @@ class PES2018NCLDispatcher:
         if msgid == 'CMD_WATCH_MATCHING':
             with self.lock:
                 player['watch_matching_rqid'] = rqid
+                if player.get('matching_cancelled'):
+                    return {
+                        'msgid': 'CMD_WATCH_MATCHING',
+                        'rqid': rqid,
+                        'client': 'NETCLIENT',
+                        'result': 'NOERR',
+                        'player_num': 0,
+                        'member': [],
+                        'matching_state': 'CANCEL',
+                        'is_pes_league_mode': 'NO',
+                        'is_special_match': 'NO',
+                        'special_match_rate': 0,
+                        'ping': 0,
+                        'is_first_rookie_match': 'NO',
+                    }
                 pair = self.quickmatch_pairs.get(player['pid'])
                 if pair:
                     return self._build_quickmatch_found_payload(pair, rqid=rqid, fallback_player=player)
@@ -2754,6 +3178,7 @@ class PES2018NCLDispatcher:
                     'player_num': 1,
                     'member': [],
                     'matching_state': 'SEARCHING',
+                    'is_pes_league_mode': 'NO',
                     'is_special_match': 'NO',
                     'special_match_rate': 100,
                     'ping': 5,

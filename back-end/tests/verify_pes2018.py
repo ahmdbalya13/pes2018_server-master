@@ -2658,6 +2658,81 @@ class TestPES2018Server(unittest.TestCase):
         finally:
             gr.stop()
 
+    def test_31_matchmaking_cancel_and_online_competition_flow(self):
+        """Verify universal matchmaking cancel push, silent COMPLG abort/end watches, and Qualifying Round data."""
+        from core.gate_server import PES2018GateServer
+        from core.server import PES2018ServerState
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            state = PES2018ServerState(
+                db_path=os.path.join(tmpdir, 'pes_comp31.db'),
+                log_dir=tmpdir,
+            )
+            gate = PES2018GateServer(port=0, log_dir=tmpdir, state=state)
+            disp = gate.dispatcher
+            p1_ip, p2_ip = '192.168.1.91', '192.168.1.92'
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'comp_p1'}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'comp_p2'}, client_ip=p2_ip)
+
+            # 1. Universal matchmaking cancel pushes CMD_WATCH_MATCHING(CANCEL) so PS3 exits search UI
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 10, 'matching_type': 'OC_QUICK'}, client_ip=p1_ip)
+            r_w = disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 11}, client_ip=p1_ip)
+            self.assertEqual(r_w['matching_state'], 'SEARCHING')
+            r_cancel = disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 12}, client_ip=p1_ip)
+            self.assertEqual(r_cancel['result'], 'NOERR')
+            pushes = disp.pop_all_pending_pushes().get(p1_ip, [])
+            self.assertTrue(any(p.get('msgid') == 'CMD_WATCH_MATCHING' and p.get('matching_state') == 'CANCEL' and p.get('rqid') == 11 for p in pushes))
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 13}, client_ip=p1_ip)['matching_state'], 'CANCEL')
+
+            # 2. Online Competition info, join, team selection, and Qualifying Round Data
+            r_info = disp.handle_rpc({'msgid': 'CMD_GET_COMPLG_INFO', 'rqid': 20, 'compe_id': 1}, client_ip=p1_ip)
+            self.assertEqual(r_info['compe_data']['gametime'], 10)
+            self.assertEqual(r_info['compe_data']['usable_ball_pre_list'], [19])
+
+            disp.handle_rpc({'msgid': 'CMD_JOIN_COMPLG', 'rqid': 21, 'compe_id': 1}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_COMPLG_TEAM', 'rqid': 22, 'team_id': 109, 'team_name': 'REAL MADRID'}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_COMPLG', 'rqid': 23, 'compe_id': 1}, client_ip=p2_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_COMPLG_TEAM', 'rqid': 24, 'team_id': 173, 'team_name': 'MANCHESTER CITY'}, client_ip=p2_ip)
+
+            r_pre0 = disp.handle_rpc({'msgid': 'CMD_GET_COMPLG_PRE_RESULTS', 'rqid': 25, 'compe_id': 1}, client_ip=p1_ip)
+            self.assertEqual(r_pre0['rank_count'], 2)
+            self.assertEqual(r_pre0['rank_num'], 2)
+
+            # 3. Push-only abort/end watches MUST NOT send an immediate NOERR reply
+            for wcmd in ('CMD_WATCH_COMPLG_ABORT', 'CMD_WATCH_COMPLG_END', 'CMD_WATCH_COMPLG_END_MATCH', 'CMD_WATCH_SERVERMATCHEND'):
+                resp_map, wire = gate._build_rpc_response_with_map({'msgpack': {'msgid': wcmd, 'rqid': 30}, 'seq': 1}, client_ip=p1_ip)
+                self.assertTrue(resp_map.get('_no_reply'))
+                self.assertEqual(wire, b'')
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_COMPLG_END_PRE', 'rqid': 31}, client_ip=p1_ip)['is_pre_end'], 'NO')
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_COMPLG_MATCH_START', 'rqid': 32}, client_ip=p1_ip)['is_match_start'], 'YES')
+
+            # 4. Pair both players in COMPE, verify shared match_id, record match result, verify Qualifying Round updates
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 40, 'matching_type': 'COMPE'}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 41, 'matching_type': 'COMPE'}, client_ip=p2_ip)
+            disp.pop_all_pending_pushes()
+            mid1 = disp.handle_rpc({'msgid': 'CMD_GET_MATCHID', 'rqid': 42}, client_ip=p1_ip)['match_id']
+            mid2 = disp.handle_rpc({'msgid': 'CMD_GET_MATCHID', 'rqid': 43}, client_ip=p2_ip)['match_id']
+            self.assertEqual(mid1, mid2)
+
+            disp.handle_rpc({'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 44, 'home_score': 2, 'away_score': 1}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 45, 'home_score': 2, 'away_score': 1}, client_ip=p2_ip)
+            self.assertEqual(disp.quickmatch_pairs, {})
+
+            r_pre1 = disp.handle_rpc({'msgid': 'CMD_GET_COMPLG_PRE_RESULTS', 'rqid': 46, 'compe_id': 1}, client_ip=p1_ip)
+            self.assertEqual(r_pre1['rank_list'][0]['name'], 'comp_p1')
+            self.assertEqual(r_pre1['rank_list'][0]['point'], 3)
+            self.assertEqual(r_pre1['rank_list'][0]['scorediff'], 1)
+            self.assertEqual(r_pre1['rank_list'][1]['name'], 'comp_p2')
+            self.assertEqual(r_pre1['rank_list'][1]['lose_count'], 1)
+
+            r_my = disp.handle_rpc({'msgid': 'CMD_GET_COMPLG_MYRESULTS', 'rqid': 47, 'compe_id': 1}, client_ip=p1_ip)
+            self.assertEqual(r_my['my_rank'], 1)
+            self.assertEqual(r_my['match_result_num'], 1)
+            r_tr = disp.handle_rpc({'msgid': 'CMD_GET_COMPLG_TEAMRANKING', 'rqid': 48, 'compe_id': 1}, client_ip=p1_ip)
+            self.assertEqual(r_tr['rank_list_num'], 2)
+            r_ml = disp.handle_rpc({'msgid': 'CMD_REQWATCHL_COMPLG_MATCHLIST', 'rqid': 49, 'compe_id': 1}, client_ip=p1_ip)
+            self.assertEqual(r_ml['list_num'], 1)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
