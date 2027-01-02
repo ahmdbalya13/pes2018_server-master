@@ -2775,8 +2775,18 @@ class TestPES2018Server(unittest.TestCase):
 
             # 2. CMD_GET_GAME_TEAM_LIST returns division points and encodes cleanly
             tlist = disp.handle_rpc({'msgid': 'CMD_GET_GAME_TEAM_LIST', 'rqid': 4, 'team_class': ''}, client_ip=p1_ip)
-            self.assertGreater(tlist['team_list_num'], 5)
+            self.assertGreaterEqual(tlist['team_list_num'], 400)
+            self.assertLessEqual(tlist['team_list_num'], 800)
             self.assertEqual(tlist['team_list_num'], len(tlist['team_list']))
+            tids_in_list = {int(t['team_id']) for t in tlist['team_list']}
+            for expected_tid in (109, 108, 7, 50, 1013, 2689, 2690, 1921, 4910):
+                self.assertIn(expected_tid, tids_in_list)
+            for cls_name in ('A', 'B', 'C', 'D', 'E'):
+                cls_res = disp.handle_rpc(
+                    {'msgid': 'CMD_GET_GAME_TEAM_LIST', 'rqid': 4, 'team_class': cls_name},
+                    client_ip=p1_ip,
+                )
+                self.assertGreater(cls_res['team_list_num'], 0)
             self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(tlist, seq=1))['md5_valid'])
 
             # 3. Profile update persists to CMD_GET_PLAYERINFO

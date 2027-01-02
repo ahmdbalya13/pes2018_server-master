@@ -235,27 +235,31 @@ def main() -> int:
 
         entries["common/etc/version/version_dp.bin"] = (args.dp_version.encode("ascii") + b"\x00" * 16)[:16]
 
-        print(f"[5/5] Packing dt80_1304E_ps3.cpk ({len(entries)} entries) & updating manifest.json -> {args.dp_version}...", flush=True)
-        info_1304 = write_cpk_entry(dp_dir, 1304, list(entries.items()))
+        dlc_ver_int = int(round(float(args.dp_version) * 100))
+        out_cpk_name = f"dt80_{dlc_ver_int}E_ps3.cpk"
+        print(f"[5/5] Packing {out_cpk_name} ({len(entries)} entries) & updating manifest.json -> {args.dp_version}...", flush=True)
+        info_out = write_cpk_entry(dp_dir, dlc_ver_int, list(entries.items()))
         print(
-            f"      Wrote {info_1304['filename']}: {len(entries)} entries, "
-            f"{info_1304['size']/1048576:.2f} MB | MD5={info_1304['md5']}",
+            f"      Wrote {info_out['filename']}: {len(entries)} entries, "
+            f"{info_out['size']/1048576:.2f} MB | MD5={info_out['md5']}",
             flush=True,
         )
 
-        # Remove obsolete dt80_1302E_ps3.cpk from manifest & disk
-        old_1302 = os.path.join(dp_dir, "dt80_1302E_ps3.cpk")
-        if os.path.isfile(old_1302):
-            os.remove(old_1302)
-            print("      Removed obsolete dt80_1302E_ps3.cpk from disk", flush=True)
+        # Remove superseded BRI delta CPKs from manifest & disk
+        obsolete_names = {n for n in ("dt80_1302E_ps3.cpk", "dt80_1304E_ps3.cpk") if n != info_out["filename"]}
+        for obs in sorted(obsolete_names):
+            obs_path = os.path.join(dp_dir, obs)
+            if os.path.isfile(obs_path):
+                os.remove(obs_path)
+                print(f"      Removed superseded {obs} from disk", flush=True)
 
         with open(manifest_path, "r", encoding="utf-8") as f:
             manifest = json.load(f)
         files_list = [
             x for x in manifest.get("files", [])
-            if x.get("filename") not in ("dt80_1302E_ps3.cpk", info_1304["filename"])
+            if x.get("filename") not in obsolete_names and x.get("filename") != info_out["filename"]
         ]
-        files_list.append(info_1304)
+        files_list.append(info_out)
         files_list.sort(key=lambda x: int(x.get("dlc_version", "0")))
         manifest["version"] = args.dp_version
         manifest["files"] = files_list

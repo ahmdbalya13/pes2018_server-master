@@ -28,6 +28,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from config.config import DATABASE_CONFIG
+from game.division_teams_data import DEFAULT_DIVISION_TEAMS
 
 
 # Verified enum order in /EBOOT.ELF at 0x02271d80..0x02271dd8 & 0x022efaac..0x022efb04
@@ -54,37 +55,6 @@ DIVISION_THRESHOLDS: Dict[str, Dict[str, int]] = {
     'D2':  {'demotion': 3100, 'promotion': 3500, 'double': 0},
     'D1':  {'demotion': 3500, 'promotion': 0,    'double': 0},
 }
-
-# Representative PES 2018 club & national team division points (stronger teams award fewer pts).
-DEFAULT_DIVISION_TEAMS: List[Dict[str, Any]] = [
-    {'team_id': 109, 'team_class': 'A', 'division_point': 300},  # Real Madrid
-    {'team_id': 108, 'team_class': 'A', 'division_point': 300},  # FC Barcelona
-    {'team_id': 114, 'team_class': 'A', 'division_point': 320},  # Paris Saint-Germain
-    {'team_id': 120, 'team_class': 'A', 'division_point': 320},  # Juventus
-    {'team_id': 45,  'team_class': 'A', 'division_point': 310},  # Brazil
-    {'team_id': 8,   'team_class': 'A', 'division_point': 320},  # France
-    {'team_id': 14,  'team_class': 'A', 'division_point': 310},  # Germany
-    {'team_id': 26,  'team_class': 'A', 'division_point': 320},  # Spain
-    {'team_id': 44,  'team_class': 'A', 'division_point': 320},  # Argentina
-    {'team_id': 173, 'team_class': 'A', 'division_point': 340},  # Manchester City
-    {'team_id': 100, 'team_class': 'A', 'division_point': 340},  # Manchester United
-    {'team_id': 102, 'team_class': 'A', 'division_point': 340},  # Chelsea
-    {'team_id': 101, 'team_class': 'B', 'division_point': 360},  # Arsenal
-    {'team_id': 103, 'team_class': 'B', 'division_point': 360},  # Liverpool
-    {'team_id': 172, 'team_class': 'B', 'division_point': 360},  # Atletico Madrid
-    {'team_id': 126, 'team_class': 'B', 'division_point': 380},  # Borussia Dortmund
-    {'team_id': 5,   'team_class': 'B', 'division_point': 380},  # England
-    {'team_id': 121, 'team_class': 'B', 'division_point': 420},  # AC Milan
-    {'team_id': 119, 'team_class': 'B', 'division_point': 420},  # Inter
-    {'team_id': 116, 'team_class': 'C', 'division_point': 520},  # Ajax
-    {'team_id': 124, 'team_class': 'C', 'division_point': 500},  # Roma
-    {'team_id': 191, 'team_class': 'C', 'division_point': 540},  # Benfica
-    {'team_id': 192, 'team_class': 'C', 'division_point': 540},  # FC Porto
-    {'team_id': 327, 'team_class': 'C', 'division_point': 560},  # Napoli
-    {'team_id': 179, 'team_class': 'D', 'division_point': 680},  # Tottenham / mid-tier
-    {'team_id': 387, 'team_class': 'D', 'division_point': 720},  # Mid-tier club
-    {'team_id': 4200, 'team_class': 'E', 'division_point': 850}, # Lower-tier club
-]
 
 _TEAM_POINT_MAP: Dict[int, int] = {
     int(t['team_id']): int(t['division_point']) for t in DEFAULT_DIVISION_TEAMS

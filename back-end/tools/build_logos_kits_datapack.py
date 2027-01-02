@@ -170,6 +170,17 @@ TEAM_COUNTRY_OVERRIDES: Dict[int, int] = {
     1921: 31, 4910: 31, 1923: 31, 2540: 31,
 }
 
+# Asian sort/category ID overrides at Team.bin +18 (u16 BE) for the 18 BRI Super League clubs
+# (0x9c61..0x9c72 = 40033..40050, immediately following Team4.bin AFC Champions League 0x9c41..0x9c60)
+TEAM_SORT_ID_OVERRIDES: Dict[int, int] = {
+    tid: 0x9C61 + idx
+    for idx, tid in enumerate([
+        2689, 2690, 2398, 2399, 2400, 2401,
+        2402, 2403, 2404, 2405, 2406, 2407,
+        2408, 2409, 2691, 2692, 2693, 2697,
+    ])
+}
+
 SKIP_INTERNAL_PREFIXES = ("FAKE", "MASTERLEAGUE", "PES_UNITED", "WE_UNITED", "CLASSIC", "WORLD", "EUROPE")
 
 
@@ -222,6 +233,9 @@ def build_licensed_team_bin(dt10_path: str, real_uni_tids: Set[int]) -> Tuple[by
             u20 = struct.unpack_from(">H", raw, base + 20)[0]
             u20 = ((TEAM_COUNTRY_OVERRIDES[tid] & 0x1FF) << 7) | (u20 & 0x7F)
             struct.pack_into(">H", raw, base + 20, u20)
+
+        if tid in TEAM_SORT_ID_OVERRIDES:
+            struct.pack_into(">H", raw, base + 18, TEAM_SORT_ID_OVERRIDES[tid])
 
         if tid in real_uni_tids and (raw[base + 22] & 0x01) != 0:
             # Clear fake/editable bit 0x0100 so EBOOT.ELF 0x016785b8 allows LIVE00000000 updates
