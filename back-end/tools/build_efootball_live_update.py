@@ -282,6 +282,11 @@ def main() -> int:
         default="",
         help="Optional comma-separated p18_tid=ef_tid overrides (e.g. 1921=18961,4910=17873,1013=5750)",
     )
+    parser.add_argument(
+        "--bri-ted-dir",
+        default="",
+        help="Optional directory of unmasked BRI Super League .ted files replacing 18 Brazilian League slots",
+    )
     parser.add_argument("--update-existing", action="store_true", help="Also update 22 stats of existing PES 2018 players in target clubs")
     parser.add_argument(
         "--dt36",
@@ -395,10 +400,21 @@ def main() -> int:
     def get_ef_tid(p18_tid: int) -> int:
         return team_map.get(p18_tid, p18_tid)
 
+    # Optional BRI Super League .ted clubs (replacing 18 Brazilian League slots)
+    bri_clubs: List[Dict[str, Any]] = []
+    bri_tids: Set[int] = set()
+    if args.bri_ted_dir.strip():
+        from bri_ted_loader import load_all_bri_clubs
+        bri_dir = os.path.abspath(args.bri_ted_dir)
+        csv_out = os.path.join(os.path.dirname(bri_dir), "bri_super_league_561_players.csv")
+        bri_clubs = load_all_bri_clubs(bri_dir, export_csv_path=csv_out)
+        bri_tids = {int(c["p18_tid"]) for c in bri_clubs}
+        print(f"      BRI Super League TED: {len(bri_clubs)} clubs loaded -> exported CSV {csv_out}")
+
     # 3. Determine target clubs & optional National Teams
     common_clubs = sorted(
         t for t in (set(ef_teams_csv) & set(p18_teams))
-        if t not in p18_national_tids and t not in p18_fake_tids and t in ef_squads
+        if t not in p18_national_tids and t not in p18_fake_tids and t not in bri_tids and t in ef_squads
     )
     if args.all_clubs:
         target_clubs = common_clubs
@@ -463,8 +479,8 @@ def main() -> int:
                 continue
             kept_pa.append((eid, pid, tid, flags))
             continue
-        # Drop old squad of target clubs
-        if tid in target_set:
+        # Drop old squad of target clubs (including BRI-replaced Brazilian clubs)
+        if tid in target_set or tid in bri_tids:
             continue
         # Also remove from old club if this player transferred into one of our target clubs
         if pid in new_club_pids:
@@ -593,6 +609,95 @@ def main() -> int:
             "new_players": added_cnt,
         })
         print(f"      - [{tid}] {ef_teams_csv.get(ef_tid, tid):24s}: {len(squad_sorted):2d} players ({reused_cnt} PES18, {added_cnt} NEW)")
+
+    # 4b. Append BRI Super League clubs from unmasked .ted files (capped at 32 players/club)
+    if bri_clubs:
+        def _norm_nm(s: str) -> str:
+            return "".join(ch for ch in s.upper() if ch.isalnum() or ch == " ").strip()
+
+        # Build lookup of free Indonesian NT (5750) + eFootball Persib (21329) PIDs for seamless club+NT sharing
+        ef_idn_pool: Dict[str, int] = {}
+        ef_idn_surname_pos: Dict[Tuple[str, int], int] = {}
+        for ef_src_tid in (5750, 21329):
+            for a in ef_squads.get(ef_src_tid, []):
+                orig_p = int(a["entry_id"])
+                npid = norm_pid(orig_p)
+                if npid in assigned_club_pids or orig_p not in ef_players_csv:
+                    continue
+                pcsv = ef_players_csv[orig_p]
+                nm_k = _norm_nm(pcsv.get("name", ""))
+                pos_c = POS_MAP.get(pcsv.get("position", "CMF"), 5)
+                if nm_k and nm_k not in ef_idn_pool:
+                    ef_idn_pool[nm_k] = npid
+                parts = nm_k.split()
+                if parts:
+                    sk = (parts[-1], pos_c)
+                    if sk not in ef_idn_surname_pos:
+                        ef_idn_surname_pos[sk] = npid
+
+        next_bri_pid = 700001
+        while next_bri_pid in p18_existing_pids or next_bri_pid in new_player_recs:
+            next_bri_pid += 1
+
+        bri_matched_ef = 0
+        bri_new_custom = 0
+        print(f"      Adding {len(bri_clubs)} BRI Super League clubs onto Brazilian League slots:")
+        for c in bri_clubs:
+            tid = int(c["p18_tid"])
+            all_target_set.add(tid)
+            used_shirts_b: Set[int] = set()
+            squad_b = list(c["players"])[:32]
+            for order_idx, p in enumerate(squad_b):
+                nm_k = _norm_nm(str(p["name"]))
+                pos_c = int(p["pos_code"])
+                cand_pid = ef_idn_pool.get(nm_k)
+                if cand_pid is None:
+                    parts = nm_k.split()
+                    if parts and len(parts[-1]) >= 5:
+                        cand_pid = ef_idn_surname_pos.get((parts[-1], pos_c))
+                if cand_pid is not None and cand_pid not in assigned_club_pids:
+                    pid = cand_pid
+                    bri_matched_ef += 1
+                else:
+                    while next_bri_pid in p18_existing_pids or next_bri_pid in new_player_recs or next_bri_pid in assigned_club_pids:
+                        next_bri_pid += 1
+                    pid = next_bri_pid
+                    next_bri_pid += 1
+                    bri_new_custom += 1
+
+                assigned_club_pids.add(pid)
+                shirt = int(p.get("shirt_number", 0) or 0)
+                if shirt < 1 or shirt > 99 or shirt in used_shirts_b:
+                    shirt = 1
+                    while shirt in used_shirts_b and shirt < 99:
+                        shirt += 1
+                used_shirts_b.add(shirt)
+                max_eid += 1
+                flags = ((shirt & 0xFF) << 24) | ((order_idx & 0x3F) << 18)
+                kept_pa.append((max_eid, pid, tid, flags))
+
+                if pid not in new_player_recs and pid not in p18_existing_pids:
+                    tmpl = p18_templates[pos_c]
+                    new_player_recs[pid] = build_p18_player_record(
+                        tmpl,
+                        pid,
+                        str(p["name"]),
+                        str(p["shirt_name"]),
+                        pos_c,
+                        int(p["height_cm"]),
+                        int(p["weight_kg"]),
+                        dict(p["stats"]),
+                    )
+            summary_clubs.append({
+                "team_id": tid,
+                "ef_team_id": 0,
+                "name": str(c["disp_name"]),
+                "squad_size": len(squad_b),
+                "existing_p18": 0,
+                "new_players": len(squad_b),
+            })
+            print(f"      - [{tid:4d}] {str(c['disp_name']):24s}: {len(squad_b):2d} players (BRI TED)")
+        print(f"      BRI PID summary: {bri_matched_ef} matched to eFootball IDN/Persib PIDs, {bri_new_custom} clean slot-0 PIDs (700001+)")
 
     print("\n      Sample converted NEW players (with real eFootball stats):")
     for s in sample_new_players:

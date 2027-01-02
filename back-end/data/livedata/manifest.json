@@ -1,12 +1,12 @@
 {
   "enabled": true,
-  "version": "20270103",
+  "version": "20270104",
   "filename": "LIVE00000000",
   "size": 495616,
-  "md5": "aeeba4998675c3da90e0d856fefdd75f",
-  "sha256": "6bdcbc8386dc3325b16cedb5aea7527923a7e6b77040cd0fda8aa647ec84c3e9",
+  "md5": "2957ffaa1467225da155563a7c49ee26",
+  "sha256": "f09ddade2f72e3d2ed7a2131a3463558d979caa50d716f75e40d55691afec3cd",
   "source": "eFootball dt870_console_win (2025/2026)",
-  "clubs_updated_count": 302,
-  "delta_players_count": 7706,
+  "clubs_updated_count": 301,
+  "delta_players_count": 7769,
   "updated_existing_stats": true
 }

@@ -132,13 +132,32 @@ CLUB_NAME_OVERRIDES: Dict[int, Tuple[str, str]] = {
     368: ("ELCHE CF", "ELC"),
     4298: ("RCD MALLORCA", "MLL"),
     5060: ("RB BRAGANTINO", "RBB"),
-    # Custom mapped slots: 4 Saudi Pro League giants + Persib Bandung + Timnas Indonesia
+    # Custom mapped slots: 4 Saudi Pro League giants + Timnas Indonesia (2729 restored to CA Patronato)
     1921: ("AL NASSR FC", "NAS"),
     4910: ("AL HILAL SFC", "HIL"),
     1923: ("AL ITTIHAD CLUB", "ITT"),
     2540: ("AL AHLI SAUDI FC", "AHL"),
-    2729: ("PERSIB BANDUNG", "PSB"),
+    2729: ("CA PATRONATO", "PAT"),
     1013: ("INDONESIA", "IDN"),
+    # BRI Super League Indonesia (18 clubs replacing 18 of 20 Brazilian League CID 21 slots)
+    1247: ("PERSIB BANDUNG", "PSB"),
+    1931: ("PERSIJA JAKARTA", "JKT"),
+    1936: ("BALI UNITED FC", "BLU"),
+    1254: ("PERSEBAYA SURABAYA", "SRB"),
+    1250: ("AREMA FC", "AFC"),
+    1246: ("BORNEO FC SAMARINDA", "BRN"),
+    1249: ("DEWA UNITED BANTEN FC", "DWU"),
+    274: ("PSM MAKASSAR", "PSM"),
+    136: ("MADURA UNITED", "MDR"),
+    1245: ("PERSIK KEDIRI", "KDR"),
+    1255: ("PERSITA TANGERANG", "TAN"),
+    1930: ("PSS SLEMAN", "PSS"),
+    1937: ("PSIM YOGYAKARTA", "PSY"),
+    2453: ("PERSIJAP JEPARA", "PSJ"),
+    2451: ("BHAYANGKARA LAMPUNG FC", "BPL"),
+    2452: ("GARUDAYAKSA FC", "GFC"),
+    2465: ("ISENMULANG KALTENG FC", "IFC"),
+    4108: ("JAVA UNITED FC", "JFC"),
 }
 
 SKIP_INTERNAL_PREFIXES = ("FAKE", "MASTERLEAGUE", "PES_UNITED", "WE_UNITED", "CLASSIC", "WORLD", "EUROPE")
