@@ -57,6 +57,18 @@
                         </a>
 
                         <a
+                            href="{{ route('public.stats') }}"
+                            wire:navigate
+                            @class([
+                                'rounded-lg px-3 py-1.5 transition',
+                                'bg-blue-600 text-white shadow-2xs dark:bg-blue-500' => request()->routeIs('public.stats'),
+                                'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white' => ! request()->routeIs('public.stats'),
+                            ])
+                        >
+                            Statistik
+                        </a>
+
+                        <a
                             href="{{ route('public.news') }}"
                             wire:navigate
                             @class([

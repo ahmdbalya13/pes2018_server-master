@@ -1252,44 +1252,80 @@ class PES2018NCLDispatcher:
 
     def _get_or_assign_player(self, client_ip: str, hint_name: Optional[str] = None) -> Dict[str, Any]:
         with self.lock:
-            if client_ip in self.ip_to_pid:
+            clean_hint = (hint_name or '').strip()
+            is_real_psn = bool(clean_hint) and not clean_hint.upper().startswith('G442_PS3_')
+            try:
+                last_octet = int(client_ip.strip().split('.')[-1])
+            except (ValueError, IndexError):
+                last_octet = len(self.ip_to_pid) + 1
+            ip_default_pid = 10000 + last_octet
+
+            preserved_temp: Optional[Dict[str, Any]] = None
+            if is_real_psn:
+                prev_ip_pid = self.ip_to_pid.get(client_ip)
+                preferred = prev_ip_pid if prev_ip_pid is not None else ip_default_pid
+                pid = self.profiles.resolve_or_bind_pid(clean_hint, preferred_pid=preferred, client_ip=client_ip)
+                if prev_ip_pid is not None and prev_ip_pid != pid:
+                    old_temp = self.pid_info.get(prev_ip_pid)
+                    if old_temp is not None:
+                        if str(old_temp.get('name', '')).upper().startswith('G442_PS3_'):
+                            preserved_temp = old_temp
+                            other_ips = [ip for ip, p in self.ip_to_pid.items() if ip != client_ip and p == prev_ip_pid]
+                            if not other_ips:
+                                self.pid_info.pop(prev_ip_pid, None)
+                old_bound = self.pid_info.get(pid)
+                if old_bound is not None and old_bound.get('ip') and old_bound.get('ip') != client_ip:
+                    old_ip = str(old_bound['ip'])
+                    if self.ip_to_pid.get(old_ip) == pid:
+                        self.ip_to_pid.pop(old_ip, None)
+                self.ip_to_pid[client_ip] = pid
+            elif client_ip in self.ip_to_pid:
                 pid = self.ip_to_pid[client_ip]
             else:
-                # Deterministic per-PS3 LAN PID (e.g. 192.168.1.106 -> 10106) so each rental PS3 unit is unique
-                try:
-                    last_octet = int(client_ip.strip().split('.')[-1])
-                except (ValueError, IndexError):
-                    last_octet = len(self.ip_to_pid) + 1
-                pid = 10000 + last_octet
+                # Deterministic per-PS3 LAN PID (e.g. 192.168.1.106 -> 10106) before PSN ID login
+                pid = ip_default_pid
                 while pid in self.pid_info and self.pid_info[pid]['ip'] != client_ip:
                     pid += 1000
                 self.ip_to_pid[client_ip] = pid
 
-            default_name = hint_name or f"G442_PS3_{pid % 1000:03d}"
+            default_name = clean_hint or f"G442_PS3_{pid % 1000:03d}"
             acct_key = f"ps3_{pid}"
             prof = self.profiles.get_profile(acct_key)
             if not prof:
                 prof = self.profiles.upsert_profile(account_name=acct_key, display_name=default_name)
-            elif hint_name and hint_name != prof.get('display_name'):
+            elif clean_hint and clean_hint != prof.get('display_name'):
                 prof = self.profiles.upsert_profile(
                     account_name=acct_key,
-                    display_name=hint_name,
+                    display_name=clean_hint,
                     preferred_team=prof.get('preferred_team', ''),
                     formation=prof.get('formation', '4-4-2'),
                     lineup=prof.get('lineup', {}),
                 )
+
+            init_port = int(preserved_temp.get('udp_port', 5730)) if preserved_temp else 5730
+            init_host_addr = (
+                dict(preserved_temp['host_addr'])
+                if preserved_temp and isinstance(preserved_temp.get('host_addr'), dict)
+                else make_addr_dict(client_ip, init_port)
+            )
+            init_refl_addr = (
+                dict(preserved_temp['reflexive_addr'])
+                if preserved_temp and isinstance(preserved_temp.get('reflexive_addr'), dict)
+                else make_addr_dict(client_ip, init_port)
+            )
+            init_lang = str(preserved_temp.get('lang', 'US')) if preserved_temp else 'US'
 
             pinfo = self.pid_info.setdefault(pid, {
                 'pid': pid,
                 'account_id': str(pid),
                 'name': prof.get('display_name') or default_name,
                 'ip': client_ip,
-                'udp_port': 5730,
-                'host_addr': make_addr_dict(client_ip, 5730),
-                'reflexive_addr': make_addr_dict(client_ip, 5730),
+                'udp_port': init_port,
+                'host_addr': init_host_addr,
+                'reflexive_addr': init_refl_addr,
                 'relayed_addr': make_empty_addr_dict(),
                 'ntl_nat_type': 270532785,
-                'lang': 'US',
+                'lang': init_lang,
                 'lobby_id': 1,
                 'room_id': 0,
                 'watching_roomlist': False,
@@ -1307,8 +1343,12 @@ class PES2018NCLDispatcher:
                 'gameplan_data_size': 0,
                 'qm_options': self.quickmatch.get_options(pid),
             })
-            if hint_name:
-                pinfo['name'] = hint_name
+            if pinfo.get('ip') != client_ip:
+                pinfo['ip'] = client_ip
+                pinfo['host_addr'] = make_addr_dict(client_ip, int(pinfo.get('udp_port', 5730)))
+                pinfo['reflexive_addr'] = make_addr_dict(client_ip, int(pinfo.get('udp_port', 5730)))
+            if clean_hint:
+                pinfo['name'] = clean_hint
             return pinfo
 
     def build_url_list(self, client_ip: str = '') -> List[Dict[str, str]]:

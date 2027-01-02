@@ -1639,4 +1639,259 @@ class PesServerDataService
             ],
         ];
     }
+
+    /**
+     * Ambil ringkasan publik lintas 5 mode online untuk halaman `/statistik` (tanpa login).
+     * Tidak pernah mengekspos alamat IP, catatan billing, atau kredensial.
+     *
+     * @return array<string, mixed>
+     */
+    public function getPublicSummary(string $searchQuery = '', int $limit = 20): array
+    {
+        $q = trim($searchQuery);
+        $lim = max(1, min($limit, 50));
+
+        if (! $this->isLiveMode()) {
+            return $this->buildMockPublicSummary($q);
+        }
+
+        try {
+            $resp = Http::timeout(2)
+                ->acceptJson()
+                ->get($this->apiUrl('/api/public/summary'), [
+                    'q' => $q,
+                    'limit' => $lim,
+                ]);
+
+            if ($resp->successful()) {
+                $data = $resp->json() ?? [];
+                $data['source'] = 'live';
+                $data['server_online'] = (bool) ($data['server_online'] ?? true);
+
+                return $data;
+            }
+        } catch (Throwable) {
+            // Fall back to direct read-only SQLite summary
+        }
+
+        return $this->readFallbackPublicSummaryFromSqlite($q, $lim);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function readFallbackPublicSummaryFromSqlite(string $searchQuery = '', int $limit = 20): array
+    {
+        $qLow = strtolower(trim($searchQuery));
+        $empty = [
+            'generated_at' => Carbon::now()->toIso8601String(),
+            'server_online' => false,
+            'source' => 'sqlite_fallback',
+            'totals' => [
+                'registered_players' => 0,
+                'online_now' => 0,
+                'total_matches' => 0,
+                'by_mode' => [
+                    'online_divisions' => 0,
+                    'quick_match' => 0,
+                    'friendly' => 0,
+                    'online_competition' => 0,
+                    'teamplay' => 0,
+                ],
+            ],
+            'divisions_leaderboard' => [],
+            'competitions' => ['complg' => [], 'compev' => []],
+            'teamplay_leaderboard' => [],
+            'recent_matches' => [],
+            'player_detail' => null,
+        ];
+
+        $dbPath = (string) config('services.pes_server.sqlite_path', '');
+        if ($dbPath === '' || ! is_file($dbPath)) {
+            return $empty;
+        }
+
+        try {
+            $pdo = new PDO('sqlite:'.$dbPath);
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+
+            $safeAll = function (string $sql, array $params = []) use ($pdo): array {
+                try {
+                    $st = $pdo->prepare($sql);
+                    $st->execute($params);
+
+                    return $st->fetchAll(PDO::FETCH_ASSOC) ?: [];
+                } catch (Throwable) {
+                    return [];
+                }
+            };
+
+            $safeScalar = function (string $sql, array $params = [], int $default = 0) use ($pdo): int {
+                try {
+                    $st = $pdo->prepare($sql);
+                    $st->execute($params);
+                    $val = $st->fetchColumn();
+
+                    return $val !== false && $val !== null ? (int) $val : $default;
+                } catch (Throwable) {
+                    return $default;
+                }
+            };
+
+            $nameMap = [];
+            foreach ($safeAll('SELECT pid, psn_id FROM psn_pid_bindings') as $r) {
+                if ((int) $r['pid'] > 0 && ! empty($r['psn_id'])) {
+                    $nameMap[(int) $r['pid']] = (string) $r['psn_id'];
+                }
+            }
+            foreach ($safeAll('SELECT pid, player_name FROM division_seasons') as $r) {
+                $pid = (int) $r['pid'];
+                if ($pid > 0 && ! isset($nameMap[$pid]) && ! empty($r['player_name'])) {
+                    $nameMap[$pid] = (string) $r['player_name'];
+                }
+            }
+
+            $divMatches = $safeScalar('SELECT COUNT(DISTINCT match_id) FROM division_match_history');
+            $qmMatches = $safeScalar('SELECT COUNT(*) FROM quickmatch_history');
+            $frMatches = $safeScalar('SELECT COUNT(*) FROM friendly_match_history');
+            $compMatches = $safeScalar('SELECT COUNT(*) FROM complg_matches');
+            $tpMatches = $safeScalar('SELECT COUNT(DISTINCT match_id) FROM tp_match_history WHERE match_id > 0');
+
+            $empty['totals'] = [
+                'registered_players' => max(count($nameMap), $safeScalar('SELECT COUNT(*) FROM player_profiles')),
+                'online_now' => 0,
+                'total_matches' => $divMatches + $qmMatches + $frMatches + $compMatches + $tpMatches,
+                'by_mode' => [
+                    'online_divisions' => $divMatches,
+                    'quick_match' => $qmMatches,
+                    'friendly' => $frMatches,
+                    'online_competition' => $compMatches,
+                    'teamplay' => $tpMatches,
+                ],
+            ];
+
+            $divBoard = [];
+            $rank = 0;
+            foreach ($safeAll('SELECT pid, player_name, division, max_division, rating, manner, total_wins, total_draws, total_losses, total_goals, total_lost_goals, cont_win_max, season_points FROM division_seasons ORDER BY rating DESC, total_wins DESC, pid ASC') as $r) {
+                $rank++;
+                $pid = (int) $r['pid'];
+                $pname = $nameMap[$pid] ?? (string) ($r['player_name'] ?: "PS3_{$pid}");
+                if ($qLow !== '' && ! str_contains(strtolower($pname), $qLow)) {
+                    continue;
+                }
+                $w = (int) $r['total_wins'];
+                $d = (int) $r['total_draws'];
+                $l = (int) $r['total_losses'];
+                $g = (int) $r['total_goals'];
+                $ga = (int) $r['total_lost_goals'];
+                $divBoard[] = [
+                    'rank' => $rank,
+                    'pid' => $pid,
+                    'name' => $pname,
+                    'division' => (string) ($r['division'] ?: 'D12'),
+                    'max_division' => (string) ($r['max_division'] ?: 'D12'),
+                    'rating' => (int) ($r['rating'] ?: 400),
+                    'manner' => (string) ($r['manner'] ?: 'A'),
+                    'wins' => $w,
+                    'draws' => $d,
+                    'losses' => $l,
+                    'matches' => $w + $d + $l,
+                    'goals' => $g,
+                    'lost_goals' => $ga,
+                    'goal_diff' => $g - $ga,
+                    'cont_win_max' => (int) ($r['cont_win_max'] ?? 0),
+                    'season_points' => (int) ($r['season_points'] ?? 0),
+                ];
+                if (count($divBoard) >= $limit) {
+                    break;
+                }
+            }
+            $empty['divisions_leaderboard'] = $divBoard;
+
+            return $empty;
+        } catch (Throwable) {
+            return $empty;
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function buildMockPublicSummary(string $searchQuery = ''): array
+    {
+        $qLow = strtolower(trim($searchQuery));
+        $divBoard = [
+            ['rank' => 1, 'pid' => 10101, 'name' => 'linggar_gaming', 'division' => 'D3', 'max_division' => 'D2', 'rating' => 785, 'manner' => 'AAA', 'wins' => 18, 'draws' => 4, 'losses' => 3, 'matches' => 25, 'goals' => 52, 'lost_goals' => 21, 'goal_diff' => 31, 'cont_win_max' => 6, 'season_points' => 2140],
+            ['rank' => 2, 'pid' => 10102, 'name' => 'garuda_pro18', 'division' => 'D4', 'max_division' => 'D4', 'rating' => 690, 'manner' => 'AA', 'wins' => 14, 'draws' => 5, 'losses' => 6, 'matches' => 25, 'goals' => 41, 'lost_goals' => 29, 'goal_diff' => 12, 'cont_win_max' => 4, 'season_points' => 1680],
+        ];
+        if ($qLow !== '') {
+            $divBoard = array_values(array_filter($divBoard, fn (array $r): bool => str_contains(strtolower($r['name']), $qLow)));
+        }
+
+        return [
+            'generated_at' => Carbon::now()->toIso8601String(),
+            'server_online' => true,
+            'source' => 'mock',
+            'totals' => [
+                'registered_players' => 24,
+                'online_now' => 4,
+                'total_matches' => 68,
+                'by_mode' => [
+                    'online_divisions' => 25,
+                    'quick_match' => 14,
+                    'friendly' => 12,
+                    'online_competition' => 9,
+                    'teamplay' => 8,
+                ],
+            ],
+            'divisions_leaderboard' => $divBoard,
+            'competitions' => [
+                'complg' => [
+                    [
+                        'compe_id' => 1,
+                        'compe_name' => 'G442 LAN Cup',
+                        'status' => 'STARTED',
+                        'is_pre_end' => 'NO',
+                        'playoff_round' => 'NONE',
+                        'champion_name' => '',
+                        'player_count' => 8,
+                        'match_count' => 9,
+                        'standings' => [
+                            ['rank' => 1, 'pid' => 10101, 'name' => 'linggar_gaming', 'team_name' => 'REAL MADRID', 'wins' => 3, 'draws' => 0, 'losses' => 0, 'points' => 9, 'goals' => 8, 'lost_goals' => 2],
+                            ['rank' => 2, 'pid' => 10102, 'name' => 'garuda_pro18', 'team_name' => 'FC BARCELONA', 'wins' => 2, 'draws' => 0, 'losses' => 1, 'points' => 6, 'goals' => 5, 'lost_goals' => 4],
+                        ],
+                        'top_scorers' => [
+                            ['pid' => 10101, 'name' => 'linggar_gaming', 'team_name' => 'REAL MADRID', 'goals' => 8],
+                        ],
+                        'top_assists' => [
+                            ['pid' => 10101, 'name' => 'linggar_gaming', 'team_name' => 'REAL MADRID', 'assists' => 4],
+                        ],
+                    ],
+                ],
+                'compev' => [
+                    ['compe_id' => 101, 'compe_name' => 'G442 Online Challenge Cup', 'compe_mode' => 'ONLINE_CHALLENGE', 'status' => 'STARTED', 'entry_count' => 5, 'clear_match_num' => 3, 'clear_win_point' => 4],
+                ],
+            ],
+            'teamplay_leaderboard' => [
+                ['rank' => 1, 'pid' => 10101, 'name' => 'linggar_gaming', 'best_position' => 'CF', 'position_rating' => 560, 'position_matches' => 6, 'role_rating' => 520, 'role_matches' => 6],
+            ],
+            'recent_matches' => [
+                ['mode_key' => 'online_divisions', 'mode_label' => 'Online Divisions', 'home_name' => 'linggar_gaming', 'away_name' => 'garuda_pro18', 'home_score' => 3, 'away_score' => 1, 'played_at' => Carbon::now()->subMinutes(12)->timestamp, 'reason' => 'NORMAL_END'],
+            ],
+            'player_detail' => $divBoard !== [] && $qLow !== '' ? [
+                'pid' => $divBoard[0]['pid'],
+                'name' => $divBoard[0]['name'],
+                'division' => $divBoard[0]['division'],
+                'max_division' => $divBoard[0]['max_division'],
+                'rating' => $divBoard[0]['rating'],
+                'manner' => $divBoard[0]['manner'],
+                'gp' => 14500,
+                'divisions' => ['matches' => $divBoard[0]['matches'], 'wins' => $divBoard[0]['wins'], 'draws' => $divBoard[0]['draws'], 'losses' => $divBoard[0]['losses'], 'goals' => $divBoard[0]['goals'], 'lost_goals' => $divBoard[0]['lost_goals']],
+                'quickmatch' => ['matches' => 5, 'wins' => 3, 'draws' => 1, 'losses' => 1],
+                'friendly' => ['matches' => 4, 'wins' => 2, 'draws' => 1, 'losses' => 1],
+                'teamplay' => ['matches' => 6, 'position_rating' => 560, 'role_rating' => 520],
+                'competition' => ['entries' => 1, 'wins' => 3, 'goals' => 8],
+            ] : null,
+        ];
+    }
 }

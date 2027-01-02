@@ -2787,7 +2787,18 @@ class TestPES2018Server(unittest.TestCase):
                     client_ip=p1_ip,
                 )
                 self.assertGreater(cls_res['team_list_num'], 0)
-            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(tlist, seq=1))['md5_valid'])
+            from network.ncl_codec import NCLCompoundAssembler
+            tlist_frames = codec.decode_stream_frames(codec.encode_rpc_frame(tlist, seq=1))
+            self.assertGreaterEqual(len(tlist_frames), 1)
+            self.assertTrue(all(f['md5_valid'] for f in tlist_frames))
+            asm_tlist = NCLCompoundAssembler()
+            rebuilt_tlist = None
+            for tf in tlist_frames:
+                res_tf = asm_tlist.feed(tf)
+                if res_tf is not None:
+                    rebuilt_tlist = res_tf
+            self.assertIsNotNone(rebuilt_tlist)
+            self.assertEqual(rebuilt_tlist['team_list_num'], tlist['team_list_num'])
 
             # 3. Profile update persists to CMD_GET_PLAYERINFO
             disp.handle_rpc({
@@ -4830,6 +4841,107 @@ class TestPES2018Server(unittest.TestCase):
             self.assertEqual(disp.handle_rpc({'msgid': 'CMD_LEAVE_COMPEV', 'rqid': 30, 'compe_mode': 'ONLINE_CHALLENGE'}, client_ip=ip1)['result'], 'NOERR')
             self.assertEqual(disp.handle_rpc({'msgid': 'CMD_GET_COMPEV_MYENTRY_COMPEID', 'rqid': 31, 'compe_mode': 'ONLINE_CHALLENGE'}, client_ip=ip1)['compe_id'], 0)
             self.assertEqual(disp.handle_rpc({'msgid': 'CMD_LEAVE_COMPEV_MODE', 'rqid': 32}, client_ip=ip1)['result'], 'NOERR')
+
+    def test_43_psn_pid_binding_across_dynamic_ips_and_public_summary_api(self):
+        import http.client
+        import json
+        import tempfile
+        import threading
+        from core.gate_server import PES2018GateServer
+        from core.server import PES2018ServerState, create_server
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            db_path = os.path.join(tmpdir, 'vps_summary.db')
+            state = PES2018ServerState(db_path=db_path, log_dir=tmpdir)
+            gate = PES2018GateServer(port=0, log_dir=tmpdir, state=state)
+            disp = gate.dispatcher
+
+            # 1. Two distinct PSN IDs sharing the exact same public IP get distinct persistent PIDs
+            ip_shared = '114.122.10.20'
+            ip_new = '180.244.88.99'
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'vps_player_a', 'npid': {'opt': b'a1id\x00'}}, client_ip=ip_shared)
+            pid_a1 = disp.ip_to_pid[ip_shared]
+            self.assertEqual(pid_a1, 10020)
+
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'vps_player_b', 'npid': {'opt': b'b1id\x00'}}, client_ip=ip_shared)
+            pid_b1 = disp.ip_to_pid[ip_shared]
+            self.assertNotEqual(pid_a1, pid_b1)
+
+            # 2. Same PSN ID reconnecting from a brand-new ISP IP keeps the EXACT same persistent PID
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 3, 'name': 'vps_player_a', 'npid': {'opt': b'a1id\x00'}}, client_ip=ip_new)
+            pid_a2 = disp.ip_to_pid[ip_new]
+            self.assertEqual(pid_a2, pid_a1)
+            self.assertEqual(state.profiles.get_pid_by_psn('vps_player_a'), pid_a1)
+            self.assertEqual(state.profiles.get_pid_by_psn('VPS_PLAYER_A'), pid_a1)
+
+            # Seed activity across all 5 online modes
+            state.divisions.record_match_result(
+                pid=pid_a1, player_name='vps_player_a', match_id=7001,
+                opponent_pid=pid_b1, opponent_name='vps_player_b',
+                my_side='HOME', home_score=3, away_score=1, my_team_id=108, enemy_team_id=109,
+            )
+            state.quickmatch.record_quickmatch_result(
+                match_id=7002, matching_type='OC_QUICK',
+                home_pid=pid_a1, home_name='vps_player_a', home_team_id=108,
+                away_pid=pid_b1, away_name='vps_player_b', away_team_id=109,
+                home_score=2, away_score=0,
+            )
+            state.friendly.record_friendly_match(
+                match_id=7003, room_id=101,
+                home_pid=pid_a1, home_name='vps_player_a', home_team_id=108,
+                away_pid=pid_b1, away_name='vps_player_b', away_team_id=109,
+                home_score=1, away_score=1,
+            )
+            state.competitions.record_match_result(
+                compe_id=1, match_id=7004,
+                home_pid=pid_a1, home_name='vps_player_a', home_team_id=108, home_team_name='BARCELONA', home_rating=450,
+                away_pid=pid_b1, away_name='vps_player_b', away_team_id=109, away_team_name='REAL MADRID', away_rating=420,
+                home_score=4, away_score=2,
+            )
+            state.teamplay.set_position_rating(pid_a1, 'CF', 540)
+            state.teamplay.set_role_rating(pid_a1, 'STRIKER', 515)
+            state.teamplay.record_teamplay_match(
+                room_id=202, match_id=7005, pid=pid_a1, player_name='vps_player_a',
+                vs_com='NO', side='HOME', home_score=2, away_score=1,
+            )
+
+            # 3. Verify GET /api/public/summary returns all 5 modes & NEVER exposes client IPs
+            http_srv, _ = create_server(host='127.0.0.1', port=0, state=state)
+            port = http_srv.server_address[1]
+            t = threading.Thread(target=http_srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                conn.request('GET', '/api/public/summary?q=vps_player_a&limit=10')
+                resp = conn.getresponse()
+                raw = resp.read().decode('utf-8')
+                conn.close()
+
+                self.assertEqual(resp.status, 200)
+                self.assertNotIn(ip_shared, raw)
+                self.assertNotIn(ip_new, raw)
+
+                data = json.loads(raw)
+                self.assertEqual(data['totals']['by_mode']['online_divisions'], 1)
+                self.assertEqual(data['totals']['by_mode']['quick_match'], 1)
+                self.assertEqual(data['totals']['by_mode']['friendly'], 1)
+                self.assertEqual(data['totals']['by_mode']['online_competition'], 1)
+                self.assertEqual(data['totals']['by_mode']['teamplay'], 1)
+                self.assertEqual(data['totals']['total_matches'], 5)
+                self.assertEqual(data['divisions_leaderboard'][0]['name'], 'vps_player_a')
+                self.assertEqual(data['teamplay_leaderboard'][0]['best_position'], 'CF')
+                self.assertEqual(data['teamplay_leaderboard'][0]['position_rating'], 540)
+                self.assertEqual(len(data['recent_matches']), 5)
+                self.assertIsNotNone(data['player_detail'])
+                self.assertEqual(data['player_detail']['pid'], pid_a1)
+                self.assertEqual(data['player_detail']['divisions']['wins'], 1)
+                self.assertEqual(data['player_detail']['quickmatch']['wins'], 1)
+                self.assertEqual(data['player_detail']['friendly']['draws'], 1)
+                self.assertEqual(data['player_detail']['competition']['goals'], 4)
+                self.assertEqual(data['player_detail']['teamplay']['matches'], 1)
+            finally:
+                http_srv.shutdown()
+                http_srv.server_close()
 
 
 if __name__ == '__main__':

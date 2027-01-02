@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
 
 Route::view('/', 'welcome')->name('home');
+Route::view('statistik', 'pages.public.stats')->name('public.stats');
 Route::view('berita', 'pages.public.news')->name('public.news');
 Route::view('panduan', 'pages.public.guide')->name('public.guide');
 Route::view('cek-billing', 'pages.public.billing')->name('public.billing');

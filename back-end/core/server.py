@@ -3,6 +3,7 @@ import datetime
 import json
 import logging
 import os
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -375,6 +376,485 @@ class PES2018ServerState:
             'subscriptions': items,
         }
 
+    def build_public_summary_payload(
+        self,
+        search_query: str = '',
+        limit: int = 20,
+        target_pid: int = 0,
+    ) -> dict:
+        """Read-only public summary aggregating all 5 online modes with zero IP/billing exposure."""
+        q_raw = str(search_query or '').strip()
+        q_low = q_raw.lower()
+        lim = max(1, min(int(limit or 20), 50))
+        t_pid = max(0, int(target_pid or 0))
+
+        def _safe_all(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> list:
+            try:
+                return [dict(r) for r in conn.execute(sql, params).fetchall()]
+            except sqlite3.OperationalError:
+                return []
+
+        def _safe_scalar(conn: sqlite3.Connection, sql: str, params: tuple = (), default: int = 0) -> int:
+            try:
+                row = conn.execute(sql, params).fetchone()
+                return int(row[0]) if row and row[0] is not None else default
+            except sqlite3.OperationalError:
+                return default
+
+        online_now = 0
+        if self.ncl_dispatcher is not None:
+            with self.ncl_dispatcher.lock:
+                online_now = len(self.ncl_dispatcher.pid_info)
+
+        conn = sqlite3.connect(self.profiles.db_path, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute('PRAGMA journal_mode=WAL;')
+        try:
+            # Build unified pid -> display name map (no IPs)
+            name_map: dict[int, str] = {}
+            for r in _safe_all(conn, 'SELECT pid, psn_id FROM psn_pid_bindings'):
+                if int(r['pid']) > 0 and r['psn_id']:
+                    name_map[int(r['pid'])] = str(r['psn_id'])
+            for r in _safe_all(conn, 'SELECT pid, player_name FROM division_seasons'):
+                p_id = int(r['pid'])
+                if p_id > 0 and p_id not in name_map and r['player_name']:
+                    name_map[p_id] = str(r['player_name'])
+            for r in _safe_all(conn, 'SELECT pid, player_name FROM tp_match_history'):
+                p_id = int(r['pid'])
+                if p_id > 0 and p_id not in name_map and r['player_name']:
+                    name_map[p_id] = str(r['player_name'])
+            for r in _safe_all(conn, 'SELECT account_name, display_name FROM player_profiles'):
+                acct = str(r.get('account_name') or '')
+                if acct.startswith('ps3_'):
+                    try:
+                        p_id = int(acct[4:])
+                        if p_id > 0 and p_id not in name_map and r['display_name']:
+                            name_map[p_id] = str(r['display_name'])
+                    except ValueError:
+                        pass
+
+            # Totals per mode
+            div_matches = _safe_scalar(conn, 'SELECT COUNT(DISTINCT match_id) FROM division_match_history')
+            qm_matches = _safe_scalar(conn, 'SELECT COUNT(*) FROM quickmatch_history')
+            fr_matches = _safe_scalar(conn, 'SELECT COUNT(*) FROM friendly_match_history')
+            comp_matches = _safe_scalar(conn, 'SELECT COUNT(*) FROM complg_matches')
+            tp_matches = _safe_scalar(conn, 'SELECT COUNT(DISTINCT match_id) FROM tp_match_history WHERE match_id > 0')
+            if tp_matches == 0:
+                tp_matches = _safe_scalar(conn, 'SELECT COUNT(*) FROM tp_match_history')
+
+            registered_players = max(
+                len(name_map),
+                _safe_scalar(conn, 'SELECT COUNT(*) FROM player_profiles'),
+                _safe_scalar(conn, 'SELECT COUNT(*) FROM division_seasons'),
+                _safe_scalar(conn, 'SELECT COUNT(*) FROM psn_pid_bindings'),
+            )
+
+            # Online Divisions leaderboard
+            div_rows_all = _safe_all(
+                conn,
+                """
+                SELECT pid, player_name, division, max_division, rating, manner,
+                       total_wins, total_draws, total_losses, total_goals,
+                       total_lost_goals, cont_win_max, season_points
+                FROM division_seasons
+                ORDER BY rating DESC, total_wins DESC, pid ASC
+                """,
+            )
+            div_board = []
+            for idx, r in enumerate(div_rows_all, start=1):
+                p_id = int(r['pid'])
+                pname = str(name_map.get(p_id) or r['player_name'] or f'PS3_{p_id}')
+                if q_low and q_low not in pname.lower():
+                    continue
+                wins = int(r['total_wins'] or 0)
+                draws = int(r['total_draws'] or 0)
+                losses = int(r['total_losses'] or 0)
+                goals = int(r['total_goals'] or 0)
+                lost = int(r['total_lost_goals'] or 0)
+                div_board.append({
+                    'rank': idx,
+                    'pid': p_id,
+                    'name': pname,
+                    'division': str(r['division'] or 'D12'),
+                    'max_division': str(r['max_division'] or 'D12'),
+                    'rating': int(r['rating'] or 400),
+                    'manner': str(r['manner'] or 'A'),
+                    'wins': wins,
+                    'draws': draws,
+                    'losses': losses,
+                    'matches': wins + draws + losses,
+                    'goals': goals,
+                    'lost_goals': lost,
+                    'goal_diff': goals - lost,
+                    'cont_win_max': int(r['cont_win_max'] or 0),
+                    'season_points': int(r['season_points'] or 0),
+                })
+                if len(div_board) >= lim:
+                    break
+
+            # Online Competitions (COMPLG & COMPEV)
+            complg_out = []
+            for c in _safe_all(conn, 'SELECT * FROM complg_competitions ORDER BY compe_id ASC'):
+                cid = int(c['compe_id'])
+                p_cnt = _safe_scalar(conn, 'SELECT COUNT(*) FROM complg_entries WHERE compe_id = ?', (cid,))
+                m_cnt = _safe_scalar(conn, 'SELECT COUNT(*) FROM complg_matches WHERE compe_id = ?', (cid,))
+                standings = []
+                for idx, st in enumerate(
+                    _safe_all(
+                        conn,
+                        """
+                        SELECT pid, player_name, team_name, win_count, draw_count, lose_count,
+                               point, score, loss
+                        FROM complg_standings
+                        WHERE compe_id = ?
+                        ORDER BY point DESC, (score - loss) DESC, score DESC, pid ASC
+                        LIMIT 10
+                        """,
+                        (cid,),
+                    ),
+                    start=1,
+                ):
+                    spid = int(st['pid'])
+                    standings.append({
+                        'rank': idx,
+                        'pid': spid,
+                        'name': str(name_map.get(spid) or st['player_name'] or f'PS3_{spid}'),
+                        'team_name': str(st['team_name'] or ''),
+                        'wins': int(st['win_count'] or 0),
+                        'draws': int(st['draw_count'] or 0),
+                        'losses': int(st['lose_count'] or 0),
+                        'points': int(st['point'] or 0),
+                        'goals': int(st['score'] or 0),
+                        'lost_goals': int(st['loss'] or 0),
+                    })
+                top_scorers = [
+                    {
+                        'pid': int(ps['pid']),
+                        'name': str(name_map.get(int(ps['pid'])) or ps['player_name'] or f"PS3_{ps['pid']}"),
+                        'team_name': str(ps['team_name'] or ''),
+                        'goals': int(ps['goals'] or 0),
+                    }
+                    for ps in _safe_all(
+                        conn,
+                        'SELECT pid, player_name, team_name, goals FROM complg_player_stats WHERE compe_id = ? AND goals > 0 ORDER BY goals DESC, pid ASC LIMIT 5',
+                        (cid,),
+                    )
+                ]
+                top_assists = [
+                    {
+                        'pid': int(ps['pid']),
+                        'name': str(name_map.get(int(ps['pid'])) or ps['player_name'] or f"PS3_{ps['pid']}"),
+                        'team_name': str(ps['team_name'] or ''),
+                        'assists': int(ps['assists'] or 0),
+                    }
+                    for ps in _safe_all(
+                        conn,
+                        'SELECT pid, player_name, team_name, assists FROM complg_player_stats WHERE compe_id = ? AND assists > 0 ORDER BY assists DESC, pid ASC LIMIT 5',
+                        (cid,),
+                    )
+                ]
+                complg_out.append({
+                    'compe_id': cid,
+                    'compe_name': str(c['compe_name']),
+                    'status': str(c['status']),
+                    'is_pre_end': str(c.get('is_pre_end') or 'NO'),
+                    'playoff_round': str(c.get('playoff_round') or 'NONE'),
+                    'champion_name': str(c.get('champion_name') or ''),
+                    'player_count': p_cnt,
+                    'match_count': m_cnt,
+                    'standings': standings,
+                    'top_scorers': top_scorers,
+                    'top_assists': top_assists,
+                })
+
+            compev_out = []
+            for ev in _safe_all(conn, 'SELECT * FROM compev_competitions ORDER BY compe_id ASC'):
+                ecid = int(ev['compe_id'])
+                e_cnt = _safe_scalar(conn, 'SELECT COUNT(*) FROM compev_entries WHERE compe_id = ?', (ecid,))
+                compev_out.append({
+                    'compe_id': ecid,
+                    'compe_name': str(ev['compe_name']),
+                    'compe_mode': str(ev['compe_mode']),
+                    'status': str(ev['status']),
+                    'entry_count': e_cnt,
+                    'clear_match_num': int(ev['clear_match_num'] or 3),
+                    'clear_win_point': int(ev['clear_win_point'] or 4),
+                })
+
+            # Team Play 11v11 Leaderboard
+            pos_by_pid: dict[int, dict] = {}
+            for r in _safe_all(conn, 'SELECT pid, position, rating, game_count FROM tp_position_ratings'):
+                p_id = int(r['pid'])
+                cur = pos_by_pid.setdefault(p_id, {'best_position': '-', 'position_rating': 0, 'position_matches': 0})
+                cur['position_matches'] += int(r['game_count'] or 0)
+                if int(r['rating'] or 0) >= cur['position_rating']:
+                    cur['position_rating'] = int(r['rating'] or 0)
+                    cur['best_position'] = str(r['position'] or '-')
+
+            role_by_pid: dict[int, dict] = {}
+            for r in _safe_all(conn, 'SELECT pid, role, rating, game_count FROM tp_role_ratings'):
+                p_id = int(r['pid'])
+                cur = role_by_pid.setdefault(p_id, {'role_rating': 0, 'role_matches': 0})
+                cur['role_matches'] += int(r['game_count'] or 0)
+                if int(r['rating'] or 0) > cur['role_rating']:
+                    cur['role_rating'] = int(r['rating'] or 0)
+
+            tp_pids = sorted(
+                set(pos_by_pid.keys()) | set(role_by_pid.keys()),
+                key=lambda x: (
+                    -max(pos_by_pid.get(x, {}).get('position_rating', 0), role_by_pid.get(x, {}).get('role_rating', 0)),
+                    x,
+                ),
+            )
+            tp_board = []
+            for idx, p_id in enumerate(tp_pids, start=1):
+                pname = str(name_map.get(p_id) or f'PS3_{p_id}')
+                if q_low and q_low not in pname.lower():
+                    continue
+                pd = pos_by_pid.get(p_id, {'best_position': '-', 'position_rating': 400, 'position_matches': 0})
+                rd = role_by_pid.get(p_id, {'role_rating': 400, 'role_matches': 0})
+                tp_board.append({
+                    'rank': idx,
+                    'pid': p_id,
+                    'name': pname,
+                    'best_position': pd['best_position'],
+                    'position_rating': pd['position_rating'],
+                    'position_matches': pd['position_matches'],
+                    'role_rating': rd['role_rating'],
+                    'role_matches': rd['role_matches'],
+                })
+                if len(tp_board) >= lim:
+                    break
+
+            # Recent matches across all 5 modes
+            merged_matches = []
+            for r in _safe_all(
+                conn,
+                """
+                SELECT match_id, pid, enemy_name, my_side, home_score, away_score, gameend_reason, played_at
+                FROM division_match_history
+                WHERE my_side = 'HOME' OR match_id NOT IN (SELECT match_id FROM division_match_history WHERE my_side = 'HOME')
+                GROUP BY match_id
+                ORDER BY played_at DESC
+                LIMIT ?
+                """,
+                (lim,),
+            ):
+                p_id = int(r['pid'])
+                pname = str(name_map.get(p_id) or f'PS3_{p_id}')
+                ename = str(r['enemy_name'] or 'Lawan')
+                home_n, away_n = (pname, ename) if str(r['my_side']).upper() == 'HOME' else (ename, pname)
+                if q_low and q_low not in home_n.lower() and q_low not in away_n.lower():
+                    continue
+                merged_matches.append({
+                    'mode_key': 'online_divisions',
+                    'mode_label': 'Online Divisions',
+                    'home_name': home_n,
+                    'away_name': away_n,
+                    'home_score': int(r['home_score'] or 0),
+                    'away_score': int(r['away_score'] or 0),
+                    'played_at': int(r['played_at'] or 0),
+                    'reason': str(r['gameend_reason'] or 'NORMAL_END'),
+                })
+
+            for r in _safe_all(
+                conn,
+                'SELECT home_name, away_name, home_score, away_score, gameend_reason, played_at FROM quickmatch_history ORDER BY played_at DESC LIMIT ?',
+                (lim,),
+            ):
+                hn, an = str(r['home_name'] or 'Home'), str(r['away_name'] or 'Away')
+                if q_low and q_low not in hn.lower() and q_low not in an.lower():
+                    continue
+                merged_matches.append({
+                    'mode_key': 'quick_match',
+                    'mode_label': 'Quick Match',
+                    'home_name': hn,
+                    'away_name': an,
+                    'home_score': int(r['home_score'] or 0),
+                    'away_score': int(r['away_score'] or 0),
+                    'played_at': int(r['played_at'] or 0),
+                    'reason': str(r['gameend_reason'] or 'NORMAL_END'),
+                })
+
+            for r in _safe_all(
+                conn,
+                'SELECT home_name, away_name, home_score, away_score, gameend_reason, played_at FROM friendly_match_history ORDER BY played_at DESC LIMIT ?',
+                (lim,),
+            ):
+                hn, an = str(r['home_name'] or 'Home'), str(r['away_name'] or 'Away')
+                if q_low and q_low not in hn.lower() and q_low not in an.lower():
+                    continue
+                merged_matches.append({
+                    'mode_key': 'friendly',
+                    'mode_label': 'Friendly 1v1',
+                    'home_name': hn,
+                    'away_name': an,
+                    'home_score': int(r['home_score'] or 0),
+                    'away_score': int(r['away_score'] or 0),
+                    'played_at': int(r['played_at'] or 0),
+                    'reason': str(r['gameend_reason'] or 'NORMAL_END'),
+                })
+
+            for r in _safe_all(
+                conn,
+                """
+                SELECT home_name, away_name,
+                       (home_score_1st + home_score_2nd + home_score_ex1st + home_score_ex2nd) AS hs,
+                       (away_score_1st + away_score_2nd + away_score_ex1st + away_score_ex2nd) AS aw,
+                       gameend_reason, played_at
+                FROM complg_matches
+                ORDER BY played_at DESC
+                LIMIT ?
+                """,
+                (lim,),
+            ):
+                hn, an = str(r['home_name'] or 'Home'), str(r['away_name'] or 'Away')
+                if q_low and q_low not in hn.lower() and q_low not in an.lower():
+                    continue
+                merged_matches.append({
+                    'mode_key': 'online_competition',
+                    'mode_label': 'Competition',
+                    'home_name': hn,
+                    'away_name': an,
+                    'home_score': int(r['hs'] or 0),
+                    'away_score': int(r['aw'] or 0),
+                    'played_at': int(r['played_at'] or 0),
+                    'reason': str(r['gameend_reason'] or 'NORMAL_END'),
+                })
+
+            for r in _safe_all(
+                conn,
+                """
+                SELECT match_id, room_id, player_name, side, vs_com, home_score, away_score, gameend_reason, played_at
+                FROM tp_match_history
+                GROUP BY CASE WHEN match_id > 0 THEN match_id ELSE id END
+                ORDER BY played_at DESC
+                LIMIT ?
+                """,
+                (lim,),
+            ):
+                pname = str(r['player_name'] or 'Team Play')
+                other = 'COM' if str(r['vs_com']).upper() == 'YES' else f"Room #{int(r['room_id'] or 0)}"
+                hn, an = (pname, other) if str(r['side']).upper() == 'HOME' else (other, pname)
+                if q_low and q_low not in hn.lower() and q_low not in an.lower():
+                    continue
+                merged_matches.append({
+                    'mode_key': 'teamplay',
+                    'mode_label': 'Team Play 11v11',
+                    'home_name': hn,
+                    'away_name': an,
+                    'home_score': int(r['home_score'] or 0),
+                    'away_score': int(r['away_score'] or 0),
+                    'played_at': int(r['played_at'] or 0),
+                    'reason': str(r['gameend_reason'] or 'NORMAL_END'),
+                })
+
+            merged_matches.sort(key=lambda m: -int(m['played_at']))
+            recent_matches = merged_matches[:lim]
+
+            # Unified player detail card (when pid passed or search_query matches)
+            resolved_pid = t_pid
+            if resolved_pid <= 0 and q_low:
+                exact = [p for p, n in name_map.items() if n.lower() == q_low]
+                if exact:
+                    resolved_pid = exact[0]
+                else:
+                    partial = [p for p, n in name_map.items() if q_low in n.lower()]
+                    if partial:
+                        resolved_pid = partial[0]
+
+            player_detail = None
+            if resolved_pid > 0:
+                d_row_list = _safe_all(conn, 'SELECT * FROM division_seasons WHERE pid = ?', (resolved_pid,))
+                d_row = d_row_list[0] if d_row_list else {}
+                gp_val = _safe_scalar(conn, 'SELECT all_gp FROM core_gp_achievements WHERE pid = ?', (resolved_pid,), default=10000)
+
+                def _wdl_pair(rows_in: list, pid_val: int) -> dict:
+                    w = d = l = 0
+                    for mr in rows_in:
+                        hs_m, aw_m = int(mr['home_score'] or 0), int(mr['away_score'] or 0)
+                        my_g, op_g = (hs_m, aw_m) if int(mr['home_pid']) == pid_val else (aw_m, hs_m)
+                        if my_g > op_g:
+                            w += 1
+                        elif my_g < op_g:
+                            l += 1
+                        else:
+                            d += 1
+                    return {'matches': w + d + l, 'wins': w, 'draws': d, 'losses': l}
+
+                qm_pd = _wdl_pair(
+                    _safe_all(conn, 'SELECT home_pid, home_score, away_score FROM quickmatch_history WHERE home_pid = ? OR away_pid = ?', (resolved_pid, resolved_pid)),
+                    resolved_pid,
+                )
+                fr_pd = _wdl_pair(
+                    _safe_all(conn, 'SELECT home_pid, home_score, away_score FROM friendly_match_history WHERE home_pid = ? OR away_pid = ?', (resolved_pid, resolved_pid)),
+                    resolved_pid,
+                )
+                tp_cnt = _safe_scalar(conn, 'SELECT COUNT(*) FROM tp_match_history WHERE pid = ?', (resolved_pid,))
+                comp_ent = _safe_scalar(conn, 'SELECT COUNT(*) FROM complg_entries WHERE pid = ?', (resolved_pid,))
+                comp_w = _safe_scalar(conn, 'SELECT COALESCE(SUM(win_count), 0) FROM complg_standings WHERE pid = ?', (resolved_pid,))
+                comp_g = _safe_scalar(conn, 'SELECT COALESCE(SUM(score), 0) FROM complg_standings WHERE pid = ?', (resolved_pid,))
+
+                dw = int(d_row.get('total_wins') or 0)
+                dd = int(d_row.get('total_draws') or 0)
+                dl = int(d_row.get('total_losses') or 0)
+                player_detail = {
+                    'pid': resolved_pid,
+                    'name': str(name_map.get(resolved_pid) or d_row.get('player_name') or f'PS3_{resolved_pid}'),
+                    'division': str(d_row.get('division') or 'D12'),
+                    'max_division': str(d_row.get('max_division') or 'D12'),
+                    'rating': int(d_row.get('rating') or 400),
+                    'manner': str(d_row.get('manner') or 'A'),
+                    'gp': int(gp_val),
+                    'divisions': {
+                        'matches': dw + dd + dl,
+                        'wins': dw,
+                        'draws': dd,
+                        'losses': dl,
+                        'goals': int(d_row.get('total_goals') or 0),
+                        'lost_goals': int(d_row.get('total_lost_goals') or 0),
+                    },
+                    'quickmatch': qm_pd,
+                    'friendly': fr_pd,
+                    'teamplay': {
+                        'matches': tp_cnt,
+                        'position_rating': int(pos_by_pid.get(resolved_pid, {}).get('position_rating', 400)),
+                        'role_rating': int(role_by_pid.get(resolved_pid, {}).get('role_rating', 400)),
+                    },
+                    'competition': {
+                        'entries': comp_ent,
+                        'wins': comp_w,
+                        'goals': comp_g,
+                    },
+                }
+
+            return {
+                'generated_at': datetime.datetime.now().isoformat(),
+                'server_online': True,
+                'totals': {
+                    'registered_players': registered_players,
+                    'online_now': online_now,
+                    'total_matches': div_matches + qm_matches + fr_matches + comp_matches + tp_matches,
+                    'by_mode': {
+                        'online_divisions': div_matches,
+                        'quick_match': qm_matches,
+                        'friendly': fr_matches,
+                        'online_competition': comp_matches,
+                        'teamplay': tp_matches,
+                    },
+                },
+                'divisions_leaderboard': div_board,
+                'competitions': {
+                    'complg': complg_out,
+                    'compev': compev_out,
+                },
+                'teamplay_leaderboard': tp_board,
+                'recent_matches': recent_matches,
+                'player_detail': player_detail,
+            }
+        finally:
+            conn.close()
+
     def kick_psn_or_ip(self, psn_id: str = '', fallback_ip: str = '') -> bool:
         """Immediately disconnect an active PS3 matching psn_id or fallback IP from Gate TCP 12000."""
         target_ips = set()
@@ -705,6 +1185,20 @@ def make_handler(state: PES2018ServerState):
 
             if path == '/api/admin/competitions':
                 self._send_json(state.competitions.list_admin_competitions())
+                return
+
+            if path == '/api/public/summary':
+                qs = parse_qs(query)
+                q_str = str(qs.get('q', [''])[0] or '').strip()
+                try:
+                    lim = int(qs.get('limit', ['20'])[0])
+                except (TypeError, ValueError):
+                    lim = 20
+                try:
+                    pid_q = int(qs.get('pid', ['0'])[0])
+                except (TypeError, ValueError):
+                    pid_q = 0
+                self._send_json(state.build_public_summary_payload(search_query=q_str, limit=lim, target_pid=pid_q))
                 return
 
             if path == '/api/admin/logs':

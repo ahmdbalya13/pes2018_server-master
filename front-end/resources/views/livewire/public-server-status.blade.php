@@ -19,7 +19,10 @@
                 </h1>
 
                 <div class="flex flex-wrap gap-2 pt-0.5">
-                    <flux:button size="sm" variant="primary" :href="route('public.guide')" icon="book-open" wire:navigate>
+                    <flux:button size="sm" variant="primary" :href="route('public.stats')" icon="trophy" wire:navigate>
+                        Statistik &amp; Klasemen
+                    </flux:button>
+                    <flux:button size="sm" variant="subtle" :href="route('public.guide')" icon="book-open" wire:navigate>
                         Panduan DNS
                     </flux:button>
                     <flux:button size="sm" variant="subtle" :href="route('public.billing')" icon="magnifying-glass" wire:navigate>

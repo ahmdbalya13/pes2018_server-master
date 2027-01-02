@@ -46,6 +46,18 @@ class PlayerProfileStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS psn_pid_bindings (
+                    psn_id_key TEXT PRIMARY KEY,
+                    psn_id TEXT NOT NULL,
+                    pid INTEGER NOT NULL UNIQUE,
+                    last_ip TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
             conn.commit()
 
     def upsert_profile(
@@ -126,3 +138,63 @@ class PlayerProfileStore:
         with open(backup_path, 'w', encoding='utf-8') as f:
             json.dump({'exported_at': datetime.now().isoformat(), 'profiles': data}, f, indent=2)
         return backup_path
+
+    def get_pid_by_psn(self, psn_id: str) -> Optional[int]:
+        key = str(psn_id or '').strip().lower()
+        if not key:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                'SELECT pid FROM psn_pid_bindings WHERE psn_id_key = ?',
+                (key,),
+            ).fetchone()
+            return int(row['pid']) if row else None
+
+    def resolve_or_bind_pid(self, psn_id: str, preferred_pid: int, client_ip: str = '') -> int:
+        raw = str(psn_id or '').strip()
+        key = raw.lower()
+        if not key:
+            return int(preferred_pid)
+        now = datetime.now().isoformat()
+        pref = max(10001, int(preferred_pid))
+        ip_str = str(client_ip or '').strip()
+        with self._connect() as conn:
+            existing = conn.execute(
+                'SELECT pid FROM psn_pid_bindings WHERE psn_id_key = ?',
+                (key,),
+            ).fetchone()
+            if existing is not None:
+                bound_pid = int(existing['pid'])
+                conn.execute(
+                    'UPDATE psn_pid_bindings SET psn_id = ?, last_ip = ?, updated_at = ? WHERE psn_id_key = ?',
+                    (raw, ip_str, now, key),
+                )
+                conn.commit()
+                return bound_pid
+
+            candidate = pref
+            used = {
+                int(r['pid'])
+                for r in conn.execute('SELECT pid FROM psn_pid_bindings').fetchall()
+            }
+            while candidate in used:
+                candidate += 1000
+            if candidate in used:
+                candidate = (max(used) if used else 10000) + 1
+
+            conn.execute(
+                """
+                INSERT INTO psn_pid_bindings (psn_id_key, psn_id, pid, last_ip, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (key, raw, candidate, ip_str, now, now),
+            )
+            conn.commit()
+            return candidate
+
+    def list_pid_bindings(self) -> List[Dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                'SELECT psn_id_key, psn_id, pid, last_ip, created_at, updated_at FROM psn_pid_bindings ORDER BY updated_at DESC'
+            ).fetchall()
+            return [dict(r) for r in rows]
