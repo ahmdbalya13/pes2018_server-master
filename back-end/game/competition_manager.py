@@ -277,6 +277,46 @@ class OnlineCompetitionManager:
                     updated_at INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(compe_id, round_no, match_idx)
                 );
+
+                CREATE TABLE IF NOT EXISTS compev_competitions (
+                    compe_id INTEGER PRIMARY KEY,
+                    compe_mode TEXT NOT NULL DEFAULT 'ONLINE_CHALLENGE',
+                    compe_name TEXT NOT NULL,
+                    compe_kind TEXT NOT NULL DEFAULT 'ONLINE_CHALLENGE',
+                    compe_license TEXT NOT NULL DEFAULT 'NO_LICENSE',
+                    compe_start_time INTEGER NOT NULL DEFAULT 0,
+                    compe_end_time INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'STARTED',
+                    entry_type TEXT NOT NULL DEFAULT 'OPEN',
+                    entry_national_id INTEGER NOT NULL DEFAULT 0,
+                    entry_team_id INTEGER NOT NULL DEFAULT 0,
+                    entry_player_num INTEGER NOT NULL DEFAULT 0,
+                    entry_teamspirit_min INTEGER NOT NULL DEFAULT 0,
+                    entry_teamspirit_max INTEGER NOT NULL DEFAULT 99,
+                    entry_teamstrength_min INTEGER NOT NULL DEFAULT 0,
+                    entry_teamstrength_max INTEGER NOT NULL DEFAULT 9999,
+                    entry_coach_id INTEGER NOT NULL DEFAULT 0,
+                    banner_file_name TEXT NOT NULL DEFAULT '',
+                    ad_file_name TEXT NOT NULL DEFAULT '',
+                    logo_file_name TEXT NOT NULL DEFAULT '',
+                    compe_cpu_level TEXT NOT NULL DEFAULT 'NORMAL',
+                    clear_match_num INTEGER NOT NULL DEFAULT 3,
+                    clear_win_point INTEGER NOT NULL DEFAULT 4,
+                    usable_ball_id INTEGER NOT NULL DEFAULT 19,
+                    updated_at INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS compev_entries (
+                    pid INTEGER NOT NULL,
+                    compe_mode TEXT NOT NULL DEFAULT 'ONLINE_CHALLENGE',
+                    compe_id INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'NOW_PLAY',
+                    cleared_count INTEGER NOT NULL DEFAULT 0,
+                    match_history_json TEXT NOT NULL DEFAULT '[]',
+                    joined_at INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(pid, compe_mode)
+                );
                 """
             )
             # Safe schema migration for DBs created before Fase 4
@@ -319,15 +359,37 @@ class OnlineCompetitionManager:
                     """,
                     seed_rows,
                 )
+            ev_cnt = conn.execute('SELECT COUNT(*) FROM compev_competitions').fetchone()[0]
+            if ev_cnt == 0:
+                ev_start = now - 3600
+                ev_end = now + 30 * 86400
+                conn.executemany(
+                    """
+                    INSERT INTO compev_competitions (
+                        compe_id, compe_mode, compe_name, compe_kind, compe_license,
+                        compe_start_time, compe_end_time, status, clear_match_num,
+                        clear_win_point, usable_ball_id, updated_at
+                    ) VALUES (?, ?, ?, ?, 'NO_LICENSE', ?, ?, 'STARTED', ?, ?, 19, ?)
+                    """,
+                    [
+                        (101, 'ONLINE_CHALLENGE', 'G442 Online Challenge Cup', 'ONLINE_CHALLENGE', ev_start, ev_end, 3, 4, now),
+                        (102, 'VSCOM_CHALLENGE', 'G442 VS COM Challenge Cup', 'VSCOM_CHALLENGE', ev_start, ev_end, 3, 6, now),
+                    ],
+                )
             conn.commit()
 
     def _refresh_active_window_unlocked(self, conn: sqlite3.Connection, row: sqlite3.Row) -> Dict[str, Any]:
-        """Keep seeded active competitions open across long-running LAN servers."""
+        """Keep seeded active competitions open across long-running LAN servers when < 2 entrants."""
         d = dict(row)
         now = int(time.time())
-        if str(d.get('status')) == 'STARTED' and (
-            int(d.get('entry_end_time') or 0) <= now
-            or int(d.get('match_end_time') or 0) <= now
+        if (
+            str(d.get('status')) == 'STARTED'
+            and str(d.get('is_pre_end') or 'NO') == 'NO'
+            and self._count_entries_unlocked(conn, int(d['compe_id'])) < 2
+            and (
+                int(d.get('entry_end_time') or 0) <= now
+                or int(d.get('match_end_time') or 0) <= now
+            )
         ):
             d['entry_start_time'] = now - 3600
             d['entry_end_time'] = now + 30 * 86400
@@ -1560,3 +1622,488 @@ class OnlineCompetitionManager:
             'my_result': my_result,
             'my_pre_rank': my_pre_rank,
         }
+
+    # ------------------------------------------------------------------
+    # COMPLG Auto-Scheduler & Admin API Helpers
+    # ------------------------------------------------------------------
+    def get_due_qualifying_competitions(self, now: Optional[int] = None) -> List[int]:
+        """Return compe_id list whose qualifying window elapsed and have >= 2 entrants/standings."""
+        ts = int(now if now is not None else time.time())
+        due: List[int] = []
+        with self.lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT compe_id FROM complg_competitions
+                WHERE status = 'STARTED'
+                  AND is_pre_end = 'NO'
+                  AND match_end_time > 0
+                  AND match_end_time <= ?
+                ORDER BY compe_id ASC
+                """,
+                (ts,),
+            ).fetchall()
+            for r in rows:
+                cid = int(r['compe_id'])
+                e_cnt = conn.execute(
+                    'SELECT COUNT(*) FROM complg_entries WHERE compe_id = ?',
+                    (cid,),
+                ).fetchone()[0]
+                s_cnt = conn.execute(
+                    'SELECT COUNT(*) FROM complg_standings WHERE compe_id = ?',
+                    (cid,),
+                ).fetchone()[0]
+                if int(e_cnt) >= 2 or int(s_cnt) >= 2:
+                    due.append(cid)
+        return due
+
+    def update_competition_schedule(
+        self,
+        compe_id: int,
+        *,
+        entry_end_time: Optional[int] = None,
+        match_end_time: Optional[int] = None,
+        compe_end_time: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
+        cid = int(compe_id)
+        now = int(time.time())
+        with self.lock, self._connect() as conn:
+            row = conn.execute(
+                'SELECT * FROM complg_competitions WHERE compe_id = ?',
+                (cid,),
+            ).fetchone()
+            if row is None:
+                return None
+            updates: List[str] = ['updated_at = ?']
+            params: List[Any] = [now]
+            if entry_end_time is not None:
+                updates.append('entry_end_time = ?')
+                params.append(int(entry_end_time))
+            if match_end_time is not None:
+                updates.append('match_end_time = ?')
+                params.append(int(match_end_time))
+            if compe_end_time is not None:
+                updates.append('compe_end_time = ?')
+                params.append(int(compe_end_time))
+            params.append(cid)
+            conn.execute(
+                f"UPDATE complg_competitions SET {', '.join(updates)} WHERE compe_id = ?",
+                tuple(params),
+            )
+            conn.commit()
+            updated = conn.execute(
+                'SELECT * FROM complg_competitions WHERE compe_id = ?',
+                (cid,),
+            ).fetchone()
+            return dict(updated) if updated else None
+
+    def reset_competition_to_qualifying(
+        self,
+        compe_id: int,
+        duration_seconds: int = 30 * 86400,
+    ) -> Dict[str, Any]:
+        cid = int(compe_id)
+        now = int(time.time())
+        dur = max(60, int(duration_seconds or (30 * 86400)))
+        with self.lock, self._connect() as conn:
+            row = conn.execute(
+                'SELECT compe_id FROM complg_competitions WHERE compe_id = ?',
+                (cid,),
+            ).fetchone()
+            if row is None:
+                return {'reset': False, 'error': 'not_found', 'compe_id': cid}
+            for tbl in (
+                'complg_playoff_players',
+                'complg_playoff_matches',
+                'complg_standings',
+                'complg_matches',
+                'complg_player_stats',
+                'complg_match_events',
+                'complg_entries',
+            ):
+                conn.execute(f'DELETE FROM {tbl} WHERE compe_id = ?', (cid,))
+            conn.execute(
+                """
+                UPDATE complg_competitions
+                SET status = 'STARTED',
+                    is_pre_end = 'NO',
+                    playoff_round = 'NONE',
+                    champion_pid = 0,
+                    champion_name = '',
+                    champion_team_id = 0,
+                    champion_team_name = '',
+                    entry_start_time = ?,
+                    entry_end_time = ?,
+                    match_start_time = ?,
+                    match_end_time = ?,
+                    compe_end_time = ?,
+                    updated_at = ?
+                WHERE compe_id = ?
+                """,
+                (now - 3600, now + dur, now - 1800, now + dur, now + dur + 86400, now, cid),
+            )
+            conn.commit()
+        return {
+            'reset': True,
+            'compe_id': cid,
+            'status': 'STARTED',
+            'is_pre_end': 'NO',
+            'playoff_round': 'NONE',
+        }
+
+    def list_admin_competitions(self) -> Dict[str, Any]:
+        with self.lock, self._connect() as conn:
+            complg_rows = conn.execute(
+                'SELECT * FROM complg_competitions ORDER BY compe_id ASC'
+            ).fetchall()
+            complg_out: List[Dict[str, Any]] = []
+            for r in complg_rows:
+                cid = int(r['compe_id'])
+                p_cnt = conn.execute('SELECT COUNT(*) FROM complg_entries WHERE compe_id = ?', (cid,)).fetchone()[0]
+                m_cnt = conn.execute('SELECT COUNT(*) FROM complg_matches WHERE compe_id = ?', (cid,)).fetchone()[0]
+                po_cnt = conn.execute('SELECT COUNT(*) FROM complg_playoff_players WHERE compe_id = ?', (cid,)).fetchone()[0]
+                complg_out.append({
+                    'compe_id': cid,
+                    'compe_name': str(r['compe_name']),
+                    'status': str(r['status']),
+                    'is_pre_end': str(r['is_pre_end']),
+                    'playoff_round': str(r['playoff_round']),
+                    'entry_end_time': int(r['entry_end_time'] or 0),
+                    'match_end_time': int(r['match_end_time'] or 0),
+                    'compe_end_time': int(r['compe_end_time'] or 0),
+                    'player_count': int(p_cnt),
+                    'match_count': int(m_cnt),
+                    'playoff_player_count': int(po_cnt),
+                    'champion_name': str(r['champion_name'] or ''),
+                })
+
+            compev_rows = conn.execute(
+                'SELECT * FROM compev_competitions ORDER BY compe_id ASC'
+            ).fetchall()
+            compev_out: List[Dict[str, Any]] = []
+            for r in compev_rows:
+                ecid = int(r['compe_id'])
+                e_cnt = conn.execute(
+                    'SELECT COUNT(*) FROM compev_entries WHERE compe_id = ?',
+                    (ecid,),
+                ).fetchone()[0]
+                compev_out.append({
+                    'compe_id': ecid,
+                    'compe_name': str(r['compe_name']),
+                    'compe_mode': str(r['compe_mode']),
+                    'status': str(r['status']),
+                    'entry_count': int(e_cnt),
+                    'clear_match_num': int(r['clear_match_num']),
+                    'clear_win_point': int(r['clear_win_point']),
+                })
+        return {'complg': complg_out, 'compev': compev_out}
+
+    # ------------------------------------------------------------------
+    # COMPEV (Event / Challenge Cup Competitions)
+    # Verified in /EBOOT.ELF .rodata 0x022f20f8..0x022f28d4
+    # ------------------------------------------------------------------
+    def _build_compev_info_dict(
+        self,
+        row_d: Dict[str, Any],
+        entry_count: int,
+        is_cleared: str = 'NO',
+    ) -> Dict[str, Any]:
+        return {
+            'compe_id': int(row_d['compe_id']),
+            'compe_kind': str(row_d['compe_kind']),
+            'compe_license': str(row_d['compe_license']),
+            'compe_start_time': int(row_d['compe_start_time']),
+            'compe_end_time': int(row_d['compe_end_time']),
+            'compe_name': str(row_d['compe_name']),
+            'status': str(row_d['status']),
+            'entry_type': str(row_d['entry_type']),
+            'entry_national_id': int(row_d['entry_national_id']),
+            'entry_team_id': int(row_d['entry_team_id']),
+            'entry_player_num': int(entry_count),
+            'entry_teamspirit_min': int(row_d['entry_teamspirit_min']),
+            'entry_teamspirit_max': int(row_d['entry_teamspirit_max']),
+            'entry_teamstrength_min': int(row_d['entry_teamstrength_min']),
+            'entry_teamstrength_max': int(row_d['entry_teamstrength_max']),
+            'entry_coach_id': int(row_d['entry_coach_id']),
+            'banner_file_name': str(row_d['banner_file_name']),
+            'compe_cpu_level': str(row_d['compe_cpu_level']),
+            'add_limit_vscom_win_rate': 0,
+            'add_limit_rating_min': 0,
+            'add_limit_rating_max': 99999,
+            'is_squad_bonus': 'NO',
+            'add_limit_match_num_min': 0,
+            'add_limit_match_num_max': 99999,
+            'is_cleared': str(is_cleared or 'NO'),
+            'is_coop_match': 'NO',
+            'entry_base_team_list': [],
+        }
+
+    def _resolve_compev_mode(self, compe_mode: str = '') -> str:
+        m = str(compe_mode or '').strip().upper()
+        return m if m else 'ONLINE_CHALLENGE'
+
+    def list_compev(self, pid: int, compe_mode: str = '', compe_list_kind: str = '') -> List[Dict[str, Any]]:
+        pid_i = int(pid)
+        mode_q = str(compe_mode or '').strip().upper()
+        with self.lock, self._connect() as conn:
+            rows = []
+            if mode_q:
+                rows = conn.execute(
+                    'SELECT * FROM compev_competitions WHERE UPPER(compe_mode) = ? ORDER BY compe_id ASC',
+                    (mode_q,),
+                ).fetchall()
+            if not rows:
+                rows = conn.execute('SELECT * FROM compev_competitions ORDER BY compe_id ASC').fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                ecid = int(d['compe_id'])
+                e_cnt = conn.execute(
+                    'SELECT COUNT(*) FROM compev_entries WHERE compe_id = ?',
+                    (ecid,),
+                ).fetchone()[0]
+                pe = conn.execute(
+                    'SELECT cleared_count FROM compev_entries WHERE pid = ? AND UPPER(compe_mode) = ?',
+                    (pid_i, str(d['compe_mode']).upper()),
+                ).fetchone()
+                is_cleared = 'YES' if (pe and int(pe['cleared_count'] or 0) > 0) else 'NO'
+                out.append(self._build_compev_info_dict(d, int(e_cnt), is_cleared=is_cleared))
+            return out
+
+    def get_compev_info(self, pid: int, compe_id: int, compe_mode: str = '') -> Dict[str, Any]:
+        pid_i = int(pid)
+        cid = int(compe_id or 0)
+        with self.lock, self._connect() as conn:
+            row = conn.execute('SELECT * FROM compev_competitions WHERE compe_id = ?', (cid,)).fetchone()
+            if row is None:
+                row = conn.execute('SELECT * FROM compev_competitions ORDER BY compe_id ASC LIMIT 1').fetchone()
+            if row is None:
+                return {}
+            d = dict(row)
+            ecid = int(d['compe_id'])
+            e_cnt = conn.execute(
+                'SELECT COUNT(*) FROM compev_entries WHERE compe_id = ?',
+                (ecid,),
+            ).fetchone()[0]
+            mode_key = self._resolve_compev_mode(compe_mode or d['compe_mode'])
+            pe = conn.execute(
+                'SELECT cleared_count FROM compev_entries WHERE pid = ? AND compe_mode = ?',
+                (pid_i, mode_key),
+            ).fetchone()
+            cleared_count = int(pe['cleared_count']) if pe else 0
+            info = self._build_compev_info_dict(d, int(e_cnt), is_cleared='YES' if cleared_count > 0 else 'NO')
+            return {
+                'compe_info': info,
+                'clear_match_num': int(d['clear_match_num']),
+                'clear_win_point': int(d['clear_win_point']),
+                'ad_file_name': str(d['ad_file_name']),
+                'logo_file_name': str(d['logo_file_name']),
+                'event_compe_reward_list': [],
+                'cleared_count': cleared_count,
+                'event_compe_reward_info': {},
+                'usable_ball_id': int(d['usable_ball_id']),
+            }
+
+    def get_compev_myentry(self, pid: int, compe_mode: str = '') -> int:
+        pid_i = int(pid)
+        mode_q = str(compe_mode or '').strip().upper()
+        with self.lock, self._connect() as conn:
+            if mode_q:
+                row = conn.execute(
+                    'SELECT compe_id FROM compev_entries WHERE pid = ? AND compe_mode = ? AND compe_id > 0',
+                    (pid_i, mode_q),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    'SELECT compe_id FROM compev_entries WHERE pid = ? AND compe_id > 0 ORDER BY updated_at DESC LIMIT 1',
+                    (pid_i,),
+                ).fetchone()
+            return int(row['compe_id']) if row else 0
+
+    def join_compev(self, pid: int, compe_id: int, compe_mode: str = '') -> Dict[str, Any]:
+        pid_i = int(pid)
+        now = int(time.time())
+        with self.lock, self._connect() as conn:
+            row = conn.execute(
+                'SELECT * FROM compev_competitions WHERE compe_id = ?',
+                (int(compe_id or 0),),
+            ).fetchone()
+            if row is None:
+                row = conn.execute('SELECT * FROM compev_competitions ORDER BY compe_id ASC LIMIT 1').fetchone()
+            if row is None:
+                return {'compe_id': 0, 'status': 'NONE'}
+            cid = int(row['compe_id'])
+            mode_key = self._resolve_compev_mode(compe_mode or row['compe_mode'])
+            prev = conn.execute(
+                'SELECT cleared_count FROM compev_entries WHERE pid = ? AND compe_mode = ?',
+                (pid_i, mode_key),
+            ).fetchone()
+            cleared_cnt = int(prev['cleared_count']) if prev else 0
+            conn.execute(
+                """
+                INSERT INTO compev_entries (
+                    pid, compe_mode, compe_id, status, cleared_count,
+                    match_history_json, joined_at, updated_at
+                ) VALUES (?, ?, ?, 'NOW_PLAY', ?, '[]', ?, ?)
+                ON CONFLICT(pid, compe_mode) DO UPDATE SET
+                    compe_id = excluded.compe_id,
+                    status = 'NOW_PLAY',
+                    match_history_json = '[]',
+                    updated_at = excluded.updated_at
+                """,
+                (pid_i, mode_key, cid, cleared_cnt, now, now),
+            )
+            conn.commit()
+            return {'compe_id': cid, 'compe_mode': mode_key, 'status': 'NOW_PLAY', 'cleared_count': cleared_cnt}
+
+    def leave_compev(self, pid: int, compe_mode: str = '') -> None:
+        pid_i = int(pid)
+        now = int(time.time())
+        mode_q = str(compe_mode or '').strip().upper()
+        with self.lock, self._connect() as conn:
+            if mode_q:
+                conn.execute(
+                    """
+                    UPDATE compev_entries
+                    SET compe_id = 0, status = 'NONE', match_history_json = '[]', updated_at = ?
+                    WHERE pid = ? AND compe_mode = ?
+                    """,
+                    (now, pid_i, mode_q),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE compev_entries
+                    SET compe_id = 0, status = 'NONE', match_history_json = '[]', updated_at = ?
+                    WHERE pid = ?
+                    """,
+                    (now, pid_i),
+                )
+            conn.commit()
+
+    def reentry_compev(self, pid: int, compe_id: int = 0, compe_mode: str = '') -> Dict[str, Any]:
+        pid_i = int(pid)
+        now = int(time.time())
+        with self.lock, self._connect() as conn:
+            mode_key = self._resolve_compev_mode(compe_mode)
+            prev = conn.execute(
+                'SELECT * FROM compev_entries WHERE pid = ? AND compe_mode = ?',
+                (pid_i, mode_key),
+            ).fetchone()
+            target_cid = int(compe_id or (prev['compe_id'] if prev else 0))
+            if target_cid <= 0:
+                first_cup = conn.execute('SELECT compe_id FROM compev_competitions ORDER BY compe_id ASC LIMIT 1').fetchone()
+                target_cid = int(first_cup['compe_id']) if first_cup else 101
+            cleared_cnt = int(prev['cleared_count']) if prev else 0
+            conn.execute(
+                """
+                INSERT INTO compev_entries (
+                    pid, compe_mode, compe_id, status, cleared_count,
+                    match_history_json, joined_at, updated_at
+                ) VALUES (?, ?, ?, 'NOW_PLAY', ?, '[]', ?, ?)
+                ON CONFLICT(pid, compe_mode) DO UPDATE SET
+                    compe_id = excluded.compe_id,
+                    status = 'NOW_PLAY',
+                    match_history_json = '[]',
+                    updated_at = excluded.updated_at
+                """,
+                (pid_i, mode_key, target_cid, cleared_cnt, now, now),
+            )
+            conn.commit()
+            return {'compe_id': target_cid, 'compe_mode': mode_key, 'status': 'NOW_PLAY', 'cleared_count': cleared_cnt}
+
+    def get_compev_mainmenu_info(self, pid: int, compe_mode: str = '') -> Dict[str, Any]:
+        pid_i = int(pid)
+        mode_q = str(compe_mode or '').strip().upper()
+        with self.lock, self._connect() as conn:
+            if mode_q:
+                row = conn.execute(
+                    'SELECT * FROM compev_entries WHERE pid = ? AND compe_mode = ?',
+                    (pid_i, mode_q),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    'SELECT * FROM compev_entries WHERE pid = ? ORDER BY updated_at DESC LIMIT 1',
+                    (pid_i,),
+                ).fetchone()
+            if row is None:
+                return {'status': 'NONE', 'match_history': [], 'cleared_count': 0}
+            hist = self._parse_json_list(row['match_history_json'], [])
+            return {
+                'status': str(row['status'] or 'NONE'),
+                'match_history': hist,
+                'cleared_count': int(row['cleared_count'] or 0),
+            }
+
+    def sync_compev_progress(
+        self,
+        pid: int,
+        compe_mode: str = '',
+        match_entry: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        pid_i = int(pid)
+        now = int(time.time())
+        with self.lock, self._connect() as conn:
+            mode_key = self._resolve_compev_mode(compe_mode)
+            entry = conn.execute(
+                'SELECT * FROM compev_entries WHERE pid = ? AND compe_mode = ?',
+                (pid_i, mode_key),
+            ).fetchone()
+            if entry is None:
+                return {'status': 'NONE', 'match_history': [], 'cleared_count': 0}
+            cid = int(entry['compe_id'] or 0)
+            cup = conn.execute(
+                'SELECT clear_match_num, clear_win_point FROM compev_competitions WHERE compe_id = ?',
+                (cid,),
+            ).fetchone()
+            clear_match_num = int(cup['clear_match_num']) if cup else 3
+            clear_win_point = int(cup['clear_win_point']) if cup else 4
+
+            hist = self._parse_json_list(entry['match_history_json'], [])
+            status = str(entry['status'] or 'NOW_PLAY')
+            cleared_cnt = int(entry['cleared_count'] or 0)
+
+            if isinstance(match_entry, dict) and any(
+                k in match_entry for k in ('home_score', 'away_score', 'win_lose')
+            ):
+                hs = _to_int(match_entry.get('home_score'), 0)
+                aw = _to_int(match_entry.get('away_score'), 0)
+                wl = str(match_entry.get('win_lose') or '').strip().upper()
+                if not wl:
+                    wl = 'WIN' if hs > aw else ('LOSE' if aw > hs else 'DRAW')
+                div_pt = _to_int(match_entry.get('division_point'), 3 if wl == 'WIN' else (1 if wl == 'DRAW' else 0))
+                hist.append({
+                    'division_point': div_pt,
+                    'enemy_team_id': _to_int(match_entry.get('enemy_team_id'), 0),
+                    'home_score': hs,
+                    'away_score': aw,
+                    'enemy_side': str(match_entry.get('enemy_side') or 'AWAY'),
+                    'enemy_name': str(match_entry.get('enemy_name') or 'OPPONENT'),
+                    'is_finished_match': str(match_entry.get('is_finished_match') or 'YES'),
+                    'win_lose': wl,
+                    'enemy_cpu_level': str(match_entry.get('enemy_cpu_level') or 'NORMAL'),
+                })
+                pts = sum(
+                    3 if str(it.get('win_lose', '')).upper() == 'WIN'
+                    else (1 if str(it.get('win_lose', '')).upper() == 'DRAW' else 0)
+                    for it in hist
+                )
+                if pts >= clear_win_point and status != 'CLEARED':
+                    status = 'CLEARED'
+                    cleared_cnt += 1
+                elif len(hist) >= clear_match_num and pts < clear_win_point and status == 'NOW_PLAY':
+                    status = 'FAILED'
+
+                conn.execute(
+                    """
+                    UPDATE compev_entries
+                    SET status = ?, cleared_count = ?, match_history_json = ?, updated_at = ?
+                    WHERE pid = ? AND compe_mode = ?
+                    """,
+                    (status, cleared_cnt, json.dumps(hist), now, pid_i, mode_key),
+                )
+                conn.commit()
+            return {
+                'status': status,
+                'match_history': hist,
+                'cleared_count': cleared_cnt,
+            }

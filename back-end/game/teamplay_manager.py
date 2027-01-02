@@ -24,6 +24,9 @@ from config.config import DATABASE_CONFIG
 DEFAULT_TEAMPLAY_RATING = 400
 TEAMLOBBY_GAME_RATING_BORDER_NORMAL = 500
 TEAMLOBBY_GAME_RATING_BORDER_HARD = 700
+GAMERELAY_QUALITY_THRESHOLD_1 = 150
+GAMERELAY_QUALITY_THRESHOLD_2 = 300
+DEFAULT_GAMERELAY_QUALITY = 20
 
 
 class TeamPlayManager:
@@ -86,6 +89,21 @@ class TeamPlayManager:
 
                 CREATE INDEX IF NOT EXISTS idx_tp_match_history_match_pid
                     ON tp_match_history (match_id, pid);
+
+                CREATE TABLE IF NOT EXISTS tp_gamerelay_quality (
+                    pid INTEGER NOT NULL,
+                    gamerelay_index INTEGER NOT NULL DEFAULT 0,
+                    quality INTEGER NOT NULL DEFAULT 20,
+                    last_update INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (pid, gamerelay_index)
+                );
+
+                CREATE TABLE IF NOT EXISTS tp_gamerelay_match_quality (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    pid INTEGER NOT NULL,
+                    match_quality TEXT NOT NULL DEFAULT '',
+                    measured_at INTEGER NOT NULL DEFAULT 0
+                );
                 """
             )
 
@@ -335,5 +353,102 @@ class TeamPlayManager:
                     str(gameend_reason or 'NORMAL_END'),
                     now,
                 ),
+            )
+            conn.commit()
+
+    def set_gamerelay_quality(self, pid: int, quality_list: Any) -> List[Dict[str, int]]:
+        """Persist per-relay quality measurements from CMD_SET_GAMERELAY_QUALITY."""
+        pid_i = int(pid)
+        now = int(time.time())
+        items = quality_list if isinstance(quality_list, list) else []
+        with self.lock, self._connect() as conn:
+            for entry in items:
+                if not isinstance(entry, dict):
+                    continue
+                try:
+                    gr_idx = int(entry.get('gamerelay_index', 0) or 0)
+                except (TypeError, ValueError):
+                    gr_idx = 0
+                try:
+                    quality = int(entry.get('quality', DEFAULT_GAMERELAY_QUALITY) or 0)
+                except (TypeError, ValueError):
+                    quality = DEFAULT_GAMERELAY_QUALITY
+                try:
+                    last_upd = int(entry.get('last_update', 0) or 0)
+                except (TypeError, ValueError):
+                    last_upd = 0
+                if last_upd <= 0:
+                    last_upd = now
+                conn.execute(
+                    """
+                    INSERT INTO tp_gamerelay_quality (pid, gamerelay_index, quality, last_update)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(pid, gamerelay_index) DO UPDATE SET
+                        quality = excluded.quality,
+                        last_update = excluded.last_update
+                    """,
+                    (pid_i, gr_idx, quality, last_upd),
+                )
+            conn.commit()
+            rows = conn.execute(
+                """
+                SELECT gamerelay_index, quality, last_update
+                FROM tp_gamerelay_quality
+                WHERE pid = ?
+                ORDER BY gamerelay_index ASC
+                """,
+                (pid_i,),
+            ).fetchall()
+            return [
+                {
+                    'gamerelay_index': int(r['gamerelay_index']),
+                    'quality': int(r['quality']),
+                    'last_update': int(r['last_update']),
+                }
+                for r in rows
+            ]
+
+    def get_gamerelay_quality_list(self, pid: int) -> List[Dict[str, int]]:
+        with self.lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT gamerelay_index, quality, last_update
+                FROM tp_gamerelay_quality
+                WHERE pid = ?
+                ORDER BY gamerelay_index ASC
+                """,
+                (int(pid),),
+            ).fetchall()
+            return [
+                {
+                    'gamerelay_index': int(r['gamerelay_index']),
+                    'quality': int(r['quality']),
+                    'last_update': int(r['last_update']),
+                }
+                for r in rows
+            ]
+
+    def is_player_quality_bad(
+        self,
+        pid: int,
+        threshold: int = GAMERELAY_QUALITY_THRESHOLD_2,
+    ) -> bool:
+        with self.lock, self._connect() as conn:
+            row = conn.execute(
+                'SELECT MAX(quality) AS max_q FROM tp_gamerelay_quality WHERE pid = ?',
+                (int(pid),),
+            ).fetchone()
+            if row is None or row['max_q'] is None:
+                return False
+            return int(row['max_q']) > int(threshold)
+
+    def record_gamerelay_match_quality(self, pid: int, match_quality: Any) -> None:
+        with self.lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO tp_gamerelay_match_quality (pid, match_quality, measured_at)
+                VALUES (?, ?, ?)
+                """,
+                (int(pid), str(match_quality if match_quality is not None else ''), int(time.time())),
             )
             conn.commit()

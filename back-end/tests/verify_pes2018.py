@@ -3865,6 +3865,962 @@ class TestPES2018Server(unittest.TestCase):
         finally:
             gr22.stop()
 
+    def test_37_core_infra_gp_manner_follow_avatar_persistence(self):
+        import base64
+        import hashlib
+        import json
+        import tempfile
+        import threading
+        import urllib.parse
+        from config.config import NCL_CONFIG
+        from core.gate_server import PES2018GateServer
+        from core.server import PES2018ServerState, create_server
+        from game.core_account_manager import CoreAccountManager
+        from network.ncl_codec import NCLCodec
+
+        codec = NCLCodec(
+            blowfish_key=bytes.fromhex(NCL_CONFIG['blowfish_key_hex']),
+            endian=NCL_CONFIG['blowfish_endian'],
+            md5_mode=NCL_CONFIG['md5_mode'],
+        )
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            db_path = os.path.join(tmpdir, 'core_infra37.db')
+            state = PES2018ServerState(db_path=db_path, log_dir=tmpdir, local_ip='192.168.1.10')
+            gate = PES2018GateServer(port=0, log_dir=tmpdir, state=state)
+            disp = gate.dispatcher
+
+            p1_ip, p2_ip, p3_ip = '192.168.1.41', '192.168.1.42', '192.168.1.43'
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'core_p1', 'npid': {'opt': b'cp1id\x00'}}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'core_p2', 'npid': {'opt': b'cp2id\x00'}}, client_ip=p2_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 3, 'name': 'core_p3', 'npid': {'opt': b'cp3id\x00'}}, client_ip=p3_ip)
+            p1_pid = disp.ip_to_pid[p1_ip]
+            p2_pid = disp.ip_to_pid[p2_ip]
+            p3_pid = disp.ip_to_pid[p3_ip]
+
+            # 1. GP & Achievements persistence + idempotency
+            gp0 = disp.handle_rpc({'msgid': 'CMD_GET_GP_ACHIEVEMENT', 'rqid': 10, 'pid': p1_pid}, client_ip=p1_ip)
+            self.assertEqual(gp0['result'], 'NOERR')
+            self.assertEqual(gp0['all_gp'], 10000)
+            self.assertEqual(gp0['pes_point'], 0)
+            self.assertEqual(gp0['all_achievement_bit_array'], [0] * 16)
+
+            bits = [0b101, 0b10] + [0] * 14
+            gp1 = disp.handle_rpc({
+                'msgid': 'CMD_SET_GP_ACHIEVEMENT', 'rqid': 11,
+                'pid': p1_pid, 'new_achievement_bit_array': bits,
+            }, client_ip=p1_ip)
+            self.assertEqual(gp1['result'], 'NOERR')
+            self.assertEqual(gp1['all_gp'], 11500)  # 3 newly set bits * 500 GP
+            self.assertEqual(gp1['all_achievement_bit_array'], bits)
+
+            # Repeating identical bits must NOT double-award GP
+            gp2 = disp.handle_rpc({
+                'msgid': 'CMD_SET_GP_ACHIEVEMENT', 'rqid': 12,
+                'pid': p1_pid, 'new_achievement_bit_array': bits,
+            }, client_ip=p1_ip)
+            self.assertEqual(gp2['all_gp'], 11500)
+            self.assertEqual(gp2['all_achievement_bit_array'], bits)
+
+            # 2. Dynamic courtesy/manner grade, CMD_GET_MANNER_WARN transitions, and CMD_CHECK_CHEAT
+            pinfo0 = disp.handle_rpc({'msgid': 'CMD_GET_PLAYERINFO', 'rqid': 20, 'pid': p1_pid}, client_ip=p1_ip)
+            self.assertEqual(pinfo0['manner'], 'A')
+            self.assertLess(len(codec.encode_rpc_frame(pinfo0, seq=1)), 512)
+            self.assertEqual(
+                disp.handle_rpc({'msgid': 'CMD_GET_MANNER_WARN', 'rqid': 21, 'pid': p1_pid}, client_ip=p1_ip)['warn_kind'],
+                'NONE',
+            )
+
+            # 2 abnormal ends + 1 normal -> 1/3 completion (< 0.70, >= 0.50? 0.33 < 0.50 -> C).
+            # Use 2 abnormal + 2 normal -> 2/4 = 0.50 -> B (triggers A_TO_B once, then NONE).
+            disp.handle_rpc({'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 22, 'gameend_reason': 'NORMAL_END'}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 23, 'gameend_reason': 'NORMAL_END'}, client_ip=p1_ip)
+            self.assertEqual(
+                disp.handle_rpc({'msgid': 'CMD_SEND_ABNORMALEND', 'rqid': 24, 'reason': 'DISCONN', 'rtt_mean': 45.2}, client_ip=p1_ip)['result'],
+                'NOERR',
+            )
+            self.assertEqual(
+                disp.handle_rpc({'msgid': 'CMD_SEND_ABNORMALEND', 'rqid': 25, 'reason': 'DISCONN', 'rx_packet_loss_rate_mean': 0.12}, client_ip=p1_ip)['result'],
+                'NOERR',
+            )
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_GET_PLAYERINFO', 'rqid': 26, 'pid': p1_pid}, client_ip=p1_ip)['manner'], 'B')
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_GET_MANNER_WARN', 'rqid': 27, 'pid': p1_pid}, client_ip=p1_ip)['warn_kind'], 'A_TO_B')
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_GET_MANNER_WARN', 'rqid': 28, 'pid': p1_pid}, client_ip=p1_ip)['warn_kind'], 'NONE')
+
+            # Cheat abnormal end -> drops to C, emits DOWN_C once, then STILL_C while at C
+            disp.handle_rpc({'msgid': 'CMD_SEND_ABNORMALEND', 'rqid': 29, 'reason': 'DISCONN', 'is_cheat': 'YES'}, client_ip=p1_ip)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_GET_PLAYERINFO', 'rqid': 30, 'pid': p1_pid}, client_ip=p1_ip)['manner'], 'C')
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_GET_MANNER_WARN', 'rqid': 31, 'pid': p1_pid}, client_ip=p1_ip)['warn_kind'], 'DOWN_C')
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_GET_MANNER_WARN', 'rqid': 32, 'pid': p1_pid}, client_ip=p1_ip)['warn_kind'], 'STILL_C')
+
+            # 10 consecutive normal matches push the cheat/abnormal markers out of the 10-match window -> AAA
+            for i in range(10):
+                disp.handle_rpc({'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 40 + i, 'gameend_reason': 'NORMAL_END'}, client_ip=p1_ip)
+            pinfo_aaa = disp.handle_rpc({'msgid': 'CMD_GET_PLAYERINFO', 'rqid': 50, 'pid': p1_pid}, client_ip=p1_ip)
+            self.assertEqual(pinfo_aaa['manner'], 'AAA')
+            self.assertLess(len(codec.encode_rpc_frame(pinfo_aaa, seq=2)), 512)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_GET_MANNER_WARN', 'rqid': 51, 'pid': p1_pid}, client_ip=p1_ip)['warn_kind'], 'NONE')
+
+            # CMD_CHECK_CHEAT: NOERR normally, ERR_CHEAT only when explicitly banned
+            cc_req = {
+                'msgid': 'CMD_CHECK_CHEAT', 'rqid': 52, 'pid': p1_pid,
+                'dlc_version': '4.00', 'dlc_type': 'CPK',
+                'param_check_sum': 'deadbeef', 'entry_check_sum': 'cafebabe',
+            }
+            self.assertEqual(disp.handle_rpc(cc_req, client_ip=p1_ip)['result'], 'NOERR')
+            state.core_accounts.set_player_banned(p1_pid, True)
+            self.assertEqual(disp.handle_rpc(cc_req, client_ip=p1_ip)['result'], 'ERR_CHEAT')
+            state.core_accounts.set_player_banned(p1_pid, False)
+            self.assertEqual(disp.handle_rpc(cc_req, client_ip=p1_ip)['result'], 'NOERR')
+
+            # 3. Custom Avatar upload (CMD_SET_AVATAR) & download (CMD_GET_AVATAR + HTTP CMD_GET_AVATAR_HTTP)
+            raw_avatar = b'\x89PNG\r\n\x1a\nPES2018_AVATAR_TEST'
+            av_b64 = base64.b64encode(raw_avatar).decode('ascii')
+            av_md5 = hashlib.md5(raw_avatar).hexdigest()
+            self.assertEqual(disp.handle_rpc({
+                'msgid': 'CMD_SET_AVATAR', 'rqid': 60, 'pid': p1_pid,
+                'avatar_data_size': len(raw_avatar), 'avatar_data': av_b64, 'avatar_md5': av_md5,
+            }, client_ip=p1_ip)['result'], 'NOERR')
+
+            av_ncl = disp.handle_rpc({'msgid': 'CMD_GET_AVATAR', 'rqid': 61, 'pid': p1_pid}, client_ip=p2_ip)
+            self.assertEqual(av_ncl['result'], 'NOERR')
+            self.assertEqual(av_ncl['avatar_data_size'], len(raw_avatar))
+            self.assertEqual(av_ncl['avatar_data'], av_b64)
+            self.assertEqual(av_ncl['avatar_md5'], av_md5)
+
+            http_srv, _ = create_server(host='127.0.0.1', port=0, state=state)
+            http_thread = threading.Thread(target=http_srv.serve_forever, daemon=True)
+            http_thread.start()
+            try:
+                import http.client
+                port = http_srv.server_address[1]
+                form = urllib.parse.urlencode({
+                    'msgid': 'CMD_GET_AVATAR_HTTP',
+                    'rqid': 99,
+                    'urltype': 'AVATAR',
+                    'client': 'NETCLIENT',
+                    'pid': p1_pid,
+                })
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                try:
+                    conn.request(
+                        'POST',
+                        '/VT088-U1/webapi/',
+                        body=form,
+                        headers={'Content-Type': 'application/x-www-form-urlencoded'},
+                    )
+                    resp = conn.getresponse()
+                    self.assertEqual(resp.status, 200)
+                    av_http = json.loads(resp.read().decode('utf-8'))
+                finally:
+                    conn.close()
+                self.assertEqual(av_http['msgid'], 'CMD_GET_AVATAR_HTTP')
+                self.assertEqual(av_http['rqid'], 99)
+                self.assertEqual(av_http['result'], 'NOERR')
+                self.assertEqual(av_http['avatar_data_size'], len(raw_avatar))
+                self.assertEqual(av_http['avatar_data'], av_b64)
+                self.assertEqual(av_http['avatar_md5'], av_md5)
+            finally:
+                http_srv.shutdown()
+                http_srv.server_close()
+                http_thread.join(timeout=2)
+
+            # 4. Follow / Friend List & ERR_FOLLOW_USER_LOCKED
+            self.assertEqual(disp.handle_rpc({
+                'msgid': 'CMD_FOLLOW_USER', 'rqid': 70, 'follow_pid': p2_pid, 'is_follow': 'YES',
+            }, client_ip=p1_ip)['result'], 'NOERR')
+            fl1 = disp.handle_rpc({'msgid': 'CMD_GET_FOLLOW_LIST', 'rqid': 71}, client_ip=p1_ip)
+            self.assertEqual(fl1['follow_list_num'], 1)
+            self.assertEqual(fl1['follow_list'][0]['pid'], p2_pid)
+            self.assertEqual(fl1['follow_list'][0]['pname'], 'core_p2')
+
+            self.assertEqual(disp.handle_rpc({
+                'msgid': 'CMD_LOCK_FOLLOW_USER', 'rqid': 72, 'is_lock': 'YES',
+            }, client_ip=p2_ip)['result'], 'NOERR')
+            self.assertEqual(disp.handle_rpc({
+                'msgid': 'CMD_FOLLOW_USER', 'rqid': 73, 'follow_pid': p2_pid, 'is_follow': 'YES',
+            }, client_ip=p3_ip)['result'], 'ERR_FOLLOW_USER_LOCKED')
+
+            self.assertEqual(disp.handle_rpc({
+                'msgid': 'CMD_FOLLOW_USER', 'rqid': 74, 'follow_pid': p2_pid, 'is_follow': 'NO',
+            }, client_ip=p1_ip)['result'], 'NOERR')
+            fl2 = disp.handle_rpc({'msgid': 'CMD_GET_FOLLOW_LIST', 'rqid': 75}, client_ip=p1_ip)
+            self.assertEqual(fl2['follow_list_num'], 0)
+            self.assertEqual(fl2['follow_list'], [])
+
+            # Re-add p2 follow from p1 so we verify SQLite persistence across manager reload
+            state.core_accounts.set_follow_lock(p2_pid, False)
+            disp.handle_rpc({'msgid': 'CMD_FOLLOW_USER', 'rqid': 76, 'follow_pid': p2_pid, 'is_follow': 'YES'}, client_ip=p1_ip)
+
+            # 5. Verify full persistence across a fresh CoreAccountManager instance
+            reloaded = CoreAccountManager(db_path=db_path)
+            self.assertEqual(reloaded.get_gp_achievement(p1_pid)['all_gp'], 11500)
+            self.assertEqual(reloaded.get_gp_achievement(p1_pid)['all_achievement_bit_array'], bits)
+            self.assertEqual(reloaded.get_manner_state(p1_pid)['manner_grade'], 'AAA')
+            self.assertEqual(reloaded.get_avatar(p1_pid)['avatar_md5'], av_md5)
+            self.assertEqual(reloaded.get_follow_list(p1_pid)[0]['pid'], p2_pid)
+
+    def test_38_friendly_match_history_block_match_list_guest_and_random_selection(self):
+        import sqlite3
+        import tempfile
+        from config.config import NCL_CONFIG
+        from core.gate_server import PES2018GateServer
+        from core.server import PES2018ServerState
+        from game.friendly_manager import FriendlyMatchManager
+        from network.ncl_codec import NCLCodec
+
+        codec = NCLCodec(
+            blowfish_key=bytes.fromhex(NCL_CONFIG['blowfish_key_hex']),
+            endian=NCL_CONFIG['blowfish_endian'],
+            md5_mode=NCL_CONFIG['md5_mode'],
+        )
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            db_path = os.path.join(tmpdir, 'friendly38.db')
+            state = PES2018ServerState(db_path=db_path, log_dir=tmpdir, local_ip='192.168.1.10')
+            gate = PES2018GateServer(port=0, log_dir=tmpdir, state=state)
+            disp = gate.dispatcher
+
+            h_ip, a_ip, s_ip, tp_ip = '192.168.1.81', '192.168.1.82', '192.168.1.83', '192.168.1.84'
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'fr_home', 'npid': {'opt': b'frh81\x00'}}, client_ip=h_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'fr_away', 'npid': {'opt': b'fra82\x00'}}, client_ip=a_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 3, 'name': 'fr_spec', 'npid': {'opt': b'frs83\x00'}}, client_ip=s_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 4, 'name': 'tp_other', 'npid': {'opt': b'tpo84\x00'}}, client_ip=tp_ip)
+            h_pid = disp.ip_to_pid[h_ip]
+            a_pid = disp.ip_to_pid[a_ip]
+
+            for ip in (h_ip, a_ip, s_ip):
+                disp.handle_rpc({'msgid': 'CMD_JOIN_LOBBY', 'rqid': 5, 'lobby_id': 1}, client_ip=ip)
+                disp.handle_rpc({'msgid': 'CMD_JOIN_BLOCK', 'rqid': 6, 'block_id': 1}, client_ip=ip)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 7, 'online_mode': 'MULTI'}, client_ip=tp_ip)
+
+            rid = disp.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 10, 'name': 'Friendly Room 38', 'max_players': 2,
+            }, client_ip=h_ip)['room_id']
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 11, 'room_id': rid}, client_ip=a_ip)
+            disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 12, 'room_id': rid}, client_ip=h_ip)
+            rpl_no_guest = disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 13, 'room_id': rid}, client_ip=a_ip)
+            self.assertEqual(rpl_no_guest['list_data'][0]['has_guest'], 'NO')
+            self.assertNotIn('guest_info', rpl_no_guest['list_data'][0])
+            self.assertLess(len(codec.encode_rpc_frame(rpl_no_guest, seq=13)), 700)
+
+            for ip in (h_ip, a_ip, s_ip, tp_ip):
+                disp.pop_pending_pushes(ip)
+
+            # 1. Guest controller (CMD_SET_GUEST & CMD_LOST_GUEST)
+            guest_payload = {
+                'name': 'Guest_P2',
+                'is_platform_guest': 'NO',
+                'guest_xuid': 0,
+                'guest_xuid_one': 'NotImplement',
+                'guest_psn_user_id': {'account_id': 0, 'online_id': 'Guest_P2', 'is_valid_cache': 'NO'},
+            }
+            self.assertEqual(disp.handle_rpc({
+                'msgid': 'CMD_SET_GUEST', 'rqid': 20, 'has_guestplayer': 'YES', 'guest_info': guest_payload,
+            }, client_ip=h_ip)['result'], 'NOERR')
+            away_guest_pushes = [m for m in disp.pop_pending_pushes(a_ip) if m['msgid'] == 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL']
+            self.assertTrue(away_guest_pushes)
+            gp_item = away_guest_pushes[-1]['list_data'][0]
+            self.assertEqual(gp_item['has_guest'], 'YES')
+            self.assertEqual(gp_item['guest_info']['name'], 'Guest_P2')
+            self.assertEqual(gp_item['guest_info']['guest_psn_user_id']['online_id'], 'Guest_P2')
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(away_guest_pushes[-1], seq=20))['md5_valid'])
+
+            # 2. Block live match list (CMD_REQWATCHL_BLOCK_MATCH_LIST & isolation from Team Play)
+            bml0 = disp.handle_rpc({'msgid': 'CMD_REQWATCHL_BLOCK_MATCH_LIST', 'rqid': 30}, client_ip=s_ip)
+            self.assertEqual(bml0['result'], 'NOERR')
+            self.assertEqual(bml0['list_key_name'], 'room_id')
+            self.assertEqual(bml0['list_num'], 0)
+
+            disp.handle_rpc({'msgid': 'CMD_SET_GAMETEAM', 'rqid': 31, 'team_id': 109}, client_ip=h_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_GAMETEAM', 'rqid': 32, 'team_id': 108}, client_ip=a_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_GAMEMEMBER', 'rqid': 33}, client_ip=h_ip)
+            spec_adds = [
+                m for m in disp.pop_pending_pushes(s_ip)
+                if m['msgid'] == 'CMD_REQWATCHL_BLOCK_MATCH_LIST' and m['list_type'] == 'ADD'
+            ]
+            self.assertEqual(len(spec_adds), 1)
+            mitem = spec_adds[0]['list_data'][0]
+            self.assertEqual(mitem['room_id'], rid)
+            self.assertEqual(mitem['room_name'], 'Friendly Room 38')
+            self.assertEqual(mitem['home']['pid'], h_pid)
+            self.assertEqual(mitem['home']['team_id'], 109)
+            self.assertEqual(mitem['away']['pid'], a_pid)
+            self.assertEqual(mitem['away']['team_id'], 108)
+            self.assertIn('score_1st', mitem['home']['score'])
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(spec_adds[0], seq=33))['md5_valid'])
+
+            disp.handle_rpc({'msgid': 'CMD_CHANGE_GAMEPHASE', 'rqid': 34, 'phase': 'PLAYING'}, client_ip=h_ip)
+            spec_upd = [
+                m for m in disp.pop_pending_pushes(s_ip)
+                if m['msgid'] == 'CMD_REQWATCHL_BLOCK_MATCH_LIST' and m['list_type'] == 'UPDATE'
+            ]
+            self.assertTrue(spec_upd)
+            self.assertEqual(spec_upd[-1]['list_data'][0]['game_phase'], 'PLAYING')
+
+            # Team Play room starting must NOT leak into Friendly spectator's block match list
+            tp_rid = disp.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 35, 'name': 'TP Secret Room', 'max_players': 22,
+            }, client_ip=tp_ip)['room_id']
+            disp.handle_rpc({'msgid': 'CMD_SET_GAMEMEMBER', 'rqid': 36}, client_ip=tp_ip)
+            self.assertGreater(tp_rid, 0)
+            self.assertEqual(disp.pop_pending_pushes(s_ip), [])
+
+            # 3. Friendly 1v1 match history persisted & deduplicated across both PS3s + block match DEL push
+            disp.handle_rpc({
+                'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 40,
+                'home_score': 3, 'away_score': 1, 'home_score_1st': 2, 'home_score_2nd': 1,
+                'away_score_1st': 0, 'away_score_2nd': 1, 'gameend_reason': 'NORMAL_END',
+            }, client_ip=h_ip)
+            disp.handle_rpc({
+                'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 41,
+                'home_score': 3, 'away_score': 1, 'home_score_1st': 2, 'home_score_2nd': 1,
+                'away_score_1st': 0, 'away_score_2nd': 1, 'gameend_reason': 'NORMAL_END',
+            }, client_ip=a_ip)
+            spec_dels = [
+                m for m in disp.pop_pending_pushes(s_ip)
+                if m['msgid'] == 'CMD_REQWATCHL_BLOCK_MATCH_LIST' and m['list_type'] == 'DEL'
+            ]
+            self.assertEqual(len(spec_dels), 1)
+            self.assertEqual(spec_dels[0]['list_data'][0]['room_id'], rid)
+
+            # Stop watching block match list
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCHEND_LOBBY_MATCH_LIST', 'rqid': 42}, client_ip=s_ip)['result'], 'NOERR')
+            disp.handle_rpc({'msgid': 'CMD_SET_GAMEMEMBER', 'rqid': 43}, client_ip=h_ip)
+            self.assertEqual(disp.pop_pending_pushes(s_ip), [])
+
+            # Verify exactly 1 deduplicated Friendly row in SQLite & persistence across reload
+            conn = sqlite3.connect(db_path)
+            try:
+                cnt = conn.execute('SELECT COUNT(*) FROM friendly_match_history WHERE room_id = ?', (rid,)).fetchone()[0]
+                self.assertEqual(cnt, 1)
+            finally:
+                conn.close()
+
+            reloaded = FriendlyMatchManager(db_path=db_path)
+            hist = reloaded.get_friendly_history(h_pid)
+            self.assertEqual(len(hist), 1)
+            self.assertEqual(hist[0]['home_score'], 3)
+            self.assertEqual(hist[0]['away_score'], 1)
+            self.assertEqual(hist[0]['has_guest_home'], 1)
+
+            gs_h = disp.handle_rpc({'msgid': 'CMD_GET_GAME_SCORE', 'rqid': 44, 'pid': h_pid}, client_ip=h_ip)
+            self.assertEqual(gs_h['team'], 109)
+            self.assertEqual(gs_h['score']['score_1st'], 2)
+            self.assertEqual(gs_h['score']['score_2nd'], 1)
+
+            f_res = disp.handle_rpc({'msgid': 'CMD_GET_GAMERESULTS', 'rqid': 45, 'pid': h_pid, 'game_res_type': 'FRIENDLY'}, client_ip=h_ip)
+            self.assertEqual(f_res['rlist_num'], 1)
+            self.assertEqual(f_res['rlist'][0]['match_category'], 'FRIENDLY')
+            self.assertEqual(f_res['rlist'][0]['team'], [109, 108])
+            self.assertEqual(f_res['rlist'][0]['player'][0]['is_guest'], 'YES')
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(f_res, seq=45))['md5_valid'])
+
+            # Clear guest via CMD_LOST_GUEST
+            disp.pop_pending_pushes(a_ip)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_LOST_GUEST', 'rqid': 46}, client_ip=h_ip)['result'], 'NOERR')
+            away_lost = [m for m in disp.pop_pending_pushes(a_ip) if m['msgid'] == 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL']
+            self.assertTrue(away_lost)
+            self.assertEqual(away_lost[-1]['list_data'][0]['has_guest'], 'NO')
+            self.assertNotIn('guest_info', away_lost[-1]['list_data'][0])
+
+            # 4. Random Selection Match Lottery (CMD_GET_RANDOMSELECTION_LOTTERY_LIST)
+            lot1 = disp.handle_rpc({
+                'msgid': 'CMD_GET_RANDOMSELECTION_LOTTERY_LIST', 'rqid': 50,
+                'pid': h_pid, 'compe_id': 10, 'round_id': 1,
+            }, client_ip=h_ip)
+            self.assertEqual(lot1['result'], 'NOERR')
+            self.assertEqual(lot1['gameplayer_list_num'], 23)
+            self.assertEqual(len(lot1['gameplayer_list']), 23)
+            self.assertEqual(len(set(lot1['gameplayer_list'])), 23)
+            self.assertEqual(lot1['trade_num'], 4)
+            self.assertTrue(all(isinstance(x, int) and x > 0 for x in lot1['gameplayer_list']))
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(lot1, seq=50))['md5_valid'])
+
+            lot2 = reloaded.get_random_selection_lottery(h_pid, compe_id=10, round_id=1)
+            self.assertEqual(lot2['gameplayer_list'], lot1['gameplayer_list'])
+            self.assertEqual(lot2['trade_num'], 4)
+
+    def test_39_teamplay_guest_ch09_extra_flag_and_gamerelay_quality_check(self):
+        import sqlite3
+        import tempfile
+        from config.config import NCL_CONFIG
+        from core.gate_server import PES2018GateServer
+        from core.server import PES2018ServerState
+        from game.teamplay_manager import TeamPlayManager
+        from network.gamerelay_server import parse_channel_chunks_ex
+        from network.ncl_codec import NCLCodec
+
+        codec = NCLCodec(
+            blowfish_key=bytes.fromhex(NCL_CONFIG['blowfish_key_hex']),
+            endian=NCL_CONFIG['blowfish_endian'],
+            md5_mode=NCL_CONFIG['md5_mode'],
+        )
+
+        # 1. GameRelay Ch 0x09 Guest (extra_flag > 0) vs standard 1P (extra_flag == 0)
+        room_map = {'10.39.0.1': 3900, '10.39.0.2': 3900}
+        guest_map = {'10.39.0.1': True, '10.39.0.2': False}
+        gr = GameRelayHandler(
+            teamplay_room_lookup=room_map.get,
+            guest_lookup=guest_map.get,
+            enable_tick_thread=False,
+        )
+        try:
+            sent = {}
+            send_cb = lambda b, a: sent.setdefault(a, []).append(b)
+            a1 = ('10.39.0.1', 46001)
+            a2 = ('10.39.0.2', 46002)
+
+            def hs(addr):
+                gr.handle_packet(b'\x01\x02\x03\x04\x05\x06\x07', addr, send_cb)
+                return decode_key_exchange_259b(sent.pop(addr)[0])
+
+            def c2s(addr, key, pseq, chunk_bytes):
+                gr.handle_packet(encode_state4_packet(encode_transport_body(pseq, chunk_bytes), key), addr, send_cb)
+
+            def drain(addr, key):
+                out = []
+                for pkt in sent.pop(addr, []):
+                    dec = decode_state4_packet(pkt, key)
+                    self.assertIsNotNone(dec)
+                    tp = parse_transport_body(dec[1])
+                    self.assertIsNotNone(tp)
+                    chunks, consumed = parse_channel_chunks_ex(tp[3])
+                    self.assertEqual(consumed, len(tp[3]))
+                    out.extend(chunks)
+                return out
+
+            k1, k2 = hs(a1), hs(a2)
+            open_ch = encode_channel_chunk(0x01, 0, reliable_segments=[(0, [b'\x80\x05', b'\x80\x09'])])
+            c2s(a1, k1, 0, open_ch)
+            c2s(a2, k2, 0, open_ch)
+            drain(a1, k1)
+            drain(a2, k2)
+
+            n1 = gr._sessions[a1].node_id
+            n2 = gr._sessions[a2].node_id
+
+            # Guest-enabled PS3 sends pre-prefixed byte0=(n1<<3)|1 (2nd controller slot 1) + 0xFB
+            guest_pkt_slot1 = bytes([((n1 & 0x1F) << 3) | 1]) + b'\xfb'
+            c2s(a1, k1, 1, encode_channel_chunk(0x09, 0, reliable_segments=[(0, [guest_pkt_slot1])]))
+            for addr, key in ((a1, k1), (a2, k2)):
+                got = [m for c in drain(addr, key) if c['ch'] == 0x09 for _, m in c['reliable']]
+                self.assertEqual(got, [guest_pkt_slot1])
+
+            # Guest-enabled PS3 sends slot 0: byte0=(n1<<3)|0 + 0xDF
+            guest_pkt_slot0 = bytes([((n1 & 0x1F) << 3) | 0]) + b'\xdf'
+            c2s(a1, k1, 2, encode_channel_chunk(0x09, 0, reliable_segments=[(1, [guest_pkt_slot0])]))
+            for addr, key in ((a1, k1), (a2, k2)):
+                got = [m for c in drain(addr, key) if c['ch'] == 0x09 for _, m in c['reliable']]
+                self.assertEqual(got, [guest_pkt_slot0])
+
+            # Standard 1-player PS3 sends raw 1-byte 0xFB -> server prepends (n2<<3)
+            expected_1p = bytes([(n2 & 0x1F) << 3]) + b'\xfb'
+            c2s(a2, k2, 1, encode_channel_chunk(0x09, 0, reliable_segments=[(0, [b'\xfb'])]))
+            for addr, key in ((a1, k1), (a2, k2)):
+                got = [m for c in drain(addr, key) if c['ch'] == 0x09 for _, m in c['reliable']]
+                self.assertEqual(got, [expected_1p])
+        finally:
+            gr.stop()
+
+        # 2. Dynamic GameRelay Quality Check + is_quality_bad + guest_lookup toggle
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            db_path = os.path.join(tmpdir, 'tp39.db')
+            state = PES2018ServerState(db_path=db_path, log_dir=tmpdir, local_ip='192.168.1.10')
+            gate = PES2018GateServer(port=0, log_dir=tmpdir, state=state)
+            disp = gate.dispatcher
+
+            p1_ip, p2_ip = '192.168.1.73', '192.168.1.74'
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'tp_q1', 'npid': {'opt': b'tq1id\x00'}}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'tp_q2', 'npid': {'opt': b'tq2id\x00'}}, client_ip=p2_ip)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 3, 'online_mode': 'MULTI'}, client_ip=p1_ip)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ONLINE_MODE', 'rqid': 4, 'online_mode': 'MULTI'}, client_ip=p2_ip)
+            p1_pid = disp.ip_to_pid[p1_ip]
+
+            # Guest lookup toggles False -> True -> False
+            self.assertFalse(disp.has_guest_for_ip(p1_ip))
+            disp.handle_rpc({'msgid': 'CMD_SET_GUEST', 'rqid': 5, 'has_guestplayer': 'YES', 'guest_info': {'name': 'G2'}}, client_ip=p1_ip)
+            self.assertTrue(disp.has_guest_for_ip(p1_ip))
+            disp.handle_rpc({'msgid': 'CMD_LOST_GUEST', 'rqid': 6}, client_ip=p1_ip)
+            self.assertFalse(disp.has_guest_for_ip(p1_ip))
+
+            # Safe live-PS3 default keeps quality_check_data_list=[] (no unverified UDP 3479 probe)
+            qc_safe = disp.handle_rpc({'msgid': 'CMD_GET_GAMERELAY_QUALITYCHECKLIST', 'rqid': 9}, client_ip=p1_ip)
+            self.assertEqual(qc_safe['result'], 'NOERR')
+            self.assertEqual(qc_safe['quality_check_data_num'], 0)
+            self.assertEqual(qc_safe['quality_list_num'], 0)
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(qc_safe, seq=9))['md5_valid'])
+
+            # Opt-in probe mode advertises local GameRelay UDP 3479 with default cached entry
+            disp.enable_gamerelay_quality_probe = True
+            qc0 = disp.handle_rpc({'msgid': 'CMD_GET_GAMERELAY_QUALITYCHECKLIST', 'rqid': 10}, client_ip=p1_ip)
+            self.assertEqual(qc0['result'], 'NOERR')
+            self.assertEqual(qc0['quality_check_data_num'], 1)
+            self.assertEqual(qc0['quality_check_data_list'][0]['port'], 3479)
+            self.assertEqual(qc0['quality_check_data_list'][0]['grid'], 1)
+            self.assertEqual(qc0['quality_threshold_1'], 150)
+            self.assertEqual(qc0['quality_threshold_2'], 300)
+            self.assertEqual(qc0['quality_list_num'], 1)
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(qc0, seq=10))['md5_valid'])
+
+            rid = disp.handle_rpc({
+                'msgid': 'CMD_CREATEJOIN_ROOM', 'rqid': 11, 'name': 'TP Quality Room', 'max_players': 22,
+            }, client_ip=p1_ip)['room_id']
+            disp.handle_rpc({'msgid': 'CMD_JOIN_ROOM_NTL', 'rqid': 12, 'room_id': rid}, client_ip=p2_ip)
+
+            # High latency (>300) persists and flips is_quality_bad='YES'
+            self.assertEqual(disp.handle_rpc({
+                'msgid': 'CMD_SET_GAMERELAY_QUALITY', 'rqid': 13,
+                'quality_list': [{'gamerelay_index': 0, 'quality': 380, 'last_update': 1700000000}],
+            }, client_ip=p1_ip)['result'], 'NOERR')
+
+            qc1 = disp.handle_rpc({'msgid': 'CMD_GET_GAMERELAY_QUALITYCHECKLIST', 'rqid': 14}, client_ip=p1_ip)
+            self.assertEqual(qc1['quality_list'][0]['quality'], 380)
+            self.assertEqual(qc1['quality_list'][0]['last_update'], 1700000000)
+
+            rpl_bad = disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 15, 'room_id': rid}, client_ip=p2_ip)
+            by_pid = {p['pid']: p for p in rpl_bad['list_data']}
+            self.assertEqual(by_pid[p1_pid]['is_quality_bad'], 'YES')
+
+            # Low latency (<=300) restores is_quality_bad='NO'
+            disp.handle_rpc({
+                'msgid': 'CMD_SET_GAMERELAY_QUALITY', 'rqid': 16,
+                'quality_list': [{'gamerelay_index': 0, 'quality': 35, 'last_update': 1700000100}],
+            }, client_ip=p1_ip)
+            rpl_ok = disp.handle_rpc({'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL', 'rqid': 17, 'room_id': rid}, client_ip=p2_ip)
+            self.assertEqual({p['pid']: p for p in rpl_ok['list_data']}[p1_pid]['is_quality_bad'], 'NO')
+
+            # CMD_SET_GAMERELAY_MATCH_QUALITY persists audit row
+            self.assertEqual(disp.handle_rpc({
+                'msgid': 'CMD_SET_GAMERELAY_MATCH_QUALITY', 'rqid': 18, 'match_quality': 42,
+            }, client_ip=p1_ip)['result'], 'NOERR')
+
+            reloaded = TeamPlayManager(db_path=db_path)
+            self.assertEqual(reloaded.get_gamerelay_quality_list(p1_pid)[0]['quality'], 35)
+            conn = sqlite3.connect(db_path)
+            try:
+                cnt = conn.execute(
+                    'SELECT COUNT(*) FROM tp_gamerelay_match_quality WHERE pid = ? AND match_quality = ?',
+                    (p1_pid, '42'),
+                ).fetchone()[0]
+                self.assertEqual(cnt, 1)
+            finally:
+                conn.close()
+
+    def test_40_quickmatch_filters_condition_history_and_beginner_rating(self):
+        import sqlite3
+        import tempfile
+        from core.gate_server import PES2018GateServer
+        from core.server import PES2018ServerState
+        from game.quickmatch_manager import QuickMatchManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            db_path = os.path.join(tmpdir, 'qm_full.db')
+            state = PES2018ServerState(db_path=db_path, log_dir=tmpdir)
+            gate = PES2018GateServer(port=0, log_dir=tmpdir, state=state)
+            disp = gate.dispatcher
+            codec = gate.ncl
+
+            ip1, ip2, ip3 = '192.168.1.81', '192.168.1.82', '192.168.1.83'
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'qm_p1', 'npid': {'opt': b'q1id\x00'}}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'qm_p2', 'npid': {'opt': b'q2id\x00'}}, client_ip=ip2)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 3, 'name': 'qm_p3', 'npid': {'opt': b'q3id\x00'}}, client_ip=ip3)
+            p1_pid, p2_pid, p3_pid = disp.ip_to_pid[ip1], disp.ip_to_pid[ip2], disp.ip_to_pid[ip3]
+
+            # 1. Persistent CMD_SET_QUICKMATCHOPTION / CMD_GET_QUICKMATCHOPTION
+            r_set = disp.handle_rpc({
+                'msgid': 'CMD_SET_QUICKMATCHOPTION',
+                'rqid': 10,
+                'is_pass_level': 'YES',
+                'rating_level': 'SIMILAR',
+                'team_class': 'YES',
+                'ping_level': 'PING_LEVEL_4',
+                'is_team_power_lv': 'YES',
+                'is_league': 'YES',
+            }, client_ip=ip1)
+            self.assertEqual(r_set['result'], 'NOERR')
+            reloaded_qm = QuickMatchManager(db_path=db_path)
+            opts_db = reloaded_qm.get_options(p1_pid)
+            self.assertEqual(opts_db['is_pass_level'], 'YES')
+            self.assertEqual(opts_db['rating_level'], 'SIMILAR')
+            self.assertEqual(opts_db['ping_level'], 'PING_LEVEL_4')
+            r_get = disp.handle_rpc({'msgid': 'CMD_GET_QUICKMATCHOPTION', 'rqid': 11}, client_ip=ip1)
+            self.assertEqual(r_get['team_class'], 'YES')
+            self.assertEqual(r_get['is_team_power_lv'], 'YES')
+            self.assertEqual(r_get['is_league'], 'YES')
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(r_get, seq=11))['md5_valid'])
+
+            # Reset persisted options to NO so per-request filter tests stay isolated
+            disp.handle_rpc({
+                'msgid': 'CMD_SET_QUICKMATCHOPTION',
+                'rqid': 12,
+                'is_pass_level': 'NO',
+                'rating_level': 'NO',
+                'team_class': 'NO',
+                'ping_level': 'NO',
+                'is_team_power_lv': 'NO',
+                'is_league': 'NO',
+            }, client_ip=ip1)
+
+            # 2. Pass level filter (strict on retry_num=0)
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 20, 'matching_type': 'OC_QUICK', 'is_pass_level': 'YES', 'pass_level': 'LV1', 'retry_num': 0}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 21, 'matching_type': 'OC_QUICK', 'is_pass_level': 'YES', 'pass_level': 'LV3', 'retry_num': 0}, client_ip=ip2)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 22}, client_ip=ip1)['matching_state'], 'SEARCHING')
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 23, 'matching_type': 'OC_QUICK', 'is_pass_level': 'YES', 'pass_level': 'LV1', 'retry_num': 0}, client_ip=ip3)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 24}, client_ip=ip1)['matching_state'], 'FINISH')
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 25}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 26}, client_ip=ip2)
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 27}, client_ip=ip3)
+            disp.pop_all_pending_pushes()
+
+            # 3. Dynamic CMD_WATCH_MATCHING_CONDITION & rating_level progressive relaxation
+            state.divisions.get_player_stats(p1_pid, 'qm_p1')
+            state.divisions.get_player_stats(p2_pid, 'qm_p2')
+            with state.divisions._connect() as conn:
+                conn.execute('UPDATE division_seasons SET rating = 400 WHERE pid = ?', (p1_pid,))
+                conn.execute('UPDATE division_seasons SET rating = 900 WHERE pid = ?', (p2_pid,))
+                conn.commit()
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 30, 'matching_type': 'OC_QUICK', 'rating_level': 'SIMILAR', 'retry_num': 0}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 31, 'matching_type': 'OC_QUICK', 'rating_level': 'NO', 'retry_num': 0}, client_ip=ip2)
+            cond0 = disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING_CONDITION', 'rqid': 32}, client_ip=ip1)
+            self.assertEqual((cond0['rating_min'], cond0['rating_max']), (250, 550))
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 33}, client_ip=ip1)['matching_state'], 'SEARCHING')
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(cond0, seq=32))['md5_valid'])
+
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 34, 'matching_type': 'OC_QUICK', 'rating_level': 'SIMILAR', 'retry_num': 1}, client_ip=ip1)
+            cond1 = disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING_CONDITION', 'rqid': 35}, client_ip=ip1)
+            self.assertEqual((cond1['rating_min'], cond1['rating_max']), (150, 650))
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 36}, client_ip=ip1)['matching_state'], 'SEARCHING')
+
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 37, 'matching_type': 'OC_QUICK', 'rating_level': 'SIMILAR', 'retry_num': 3}, client_ip=ip1)
+            cond3 = disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING_CONDITION', 'rqid': 38}, client_ip=ip1)
+            self.assertEqual((cond3['rating_min'], cond3['rating_max']), (0, 9999))
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 39}, client_ip=ip1)['matching_state'], 'FINISH')
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 40}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 41}, client_ip=ip2)
+            disp.pop_all_pending_pushes()
+
+            # 3b. Real /EBOOT.ELF no-restriction default enums must match immediately on retry_num=0 (400 vs 900)
+            disp.handle_rpc({
+                'msgid': 'CMD_START_MATCHING', 'rqid': 390, 'matching_type': 'OC_QUICK',
+                'rating_level': 'RATING_LEVEL_NONE', 'is_pass_level': 'PASS_LEVEL_NONE',
+                'pass_level': 'PASS_LEVEL_ANY', 'ping_level': 'PING_LEVEL_NONE',
+                'is_team_power_lv': 'TEAM_POWER_NONE', 'retry_num': 0,
+            }, client_ip=ip1)
+            cond_none = disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING_CONDITION', 'rqid': 391}, client_ip=ip1)
+            self.assertEqual((cond_none['rating_min'], cond_none['rating_max']), (0, 9999))
+            disp.handle_rpc({
+                'msgid': 'CMD_START_MATCHING', 'rqid': 392, 'matching_type': 'OC_QUICK',
+                'rating_level': 'RATING_LEVEL_NONE', 'is_pass_level': 'PASS_LEVEL_NONE',
+                'pass_level': 'PASS_LEVEL_ANY', 'ping_level': 'PING_LEVEL_NONE',
+                'is_team_power_lv': 'TEAM_POWER_NONE', 'retry_num': 0,
+            }, client_ip=ip2)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 393}, client_ip=ip1)['matching_state'], 'FINISH')
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 394}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 395}, client_ip=ip2)
+            disp.pop_all_pending_pushes()
+
+            # 4. Good reputation filter
+            state.divisions.set_player_manner(p2_pid, 'C', name='qm_p2')
+            state.divisions.set_player_manner(p3_pid, 'AAA', name='qm_p3')
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 42, 'matching_type': 'OC_QUICK', 'is_good_reputation': 'YES', 'retry_num': 0}, client_ip=ip1)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING_CONDITION', 'rqid': 43}, client_ip=ip1)['manner_min'], 'A')
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 44, 'matching_type': 'OC_QUICK', 'retry_num': 0}, client_ip=ip2)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 45}, client_ip=ip1)['matching_state'], 'SEARCHING')
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 46, 'matching_type': 'OC_QUICK', 'retry_num': 0}, client_ip=ip3)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 47}, client_ip=ip1)['matching_state'], 'FINISH')
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 48}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 49}, client_ip=ip2)
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 50}, client_ip=ip3)
+            disp.pop_all_pending_pushes()
+
+            # 5. Team power level & team class filters
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 51, 'matching_type': 'OC_QUICK', 'is_team_power_lv': 'YES', 'team_power_lv': 'TEAM_POWER_LV5', 'retry_num': 0}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 52, 'matching_type': 'OC_QUICK', 'is_team_power_lv': 'YES', 'team_power_lv': 'TEAM_POWER_LV1', 'retry_num': 0}, client_ip=ip2)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 53}, client_ip=ip1)['matching_state'], 'SEARCHING')
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 54, 'matching_type': 'OC_QUICK', 'is_team_power_lv': 'YES', 'team_power_lv': 'TEAM_POWER_LV5', 'retry_num': 3}, client_ip=ip1)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 55}, client_ip=ip1)['matching_state'], 'SEARCHING')
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 56, 'matching_type': 'OC_QUICK', 'is_team_power_lv': 'YES', 'team_power_lv': 'TEAM_POWER_LV1', 'retry_num': 3}, client_ip=ip2)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 57}, client_ip=ip1)['matching_state'], 'FINISH')
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 58}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 59}, client_ip=ip2)
+            disp.pop_all_pending_pushes()
+
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 58, 'matching_type': 'OC_QUICK', 'use_team_class_type': 'YES', 'class_type': 'CLUB', 'retry_num': 0}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 59, 'matching_type': 'OC_QUICK', 'use_team_class_type': 'YES', 'class_type': 'NATIONAL', 'retry_num': 0}, client_ip=ip2)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 60}, client_ip=ip1)['matching_state'], 'SEARCHING')
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 61}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_CANCEL_MATCHING', 'rqid': 62}, client_ip=ip2)
+            disp.pop_all_pending_pushes()
+
+            # 6. Ping level filter backed by measured GameRelay quality
+            state.teamplay.set_gamerelay_quality(p2_pid, [{'gamerelay_index': 0, 'quality': 380, 'last_update': 1700000000}])
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 63, 'matching_type': 'OC_QUICK', 'ping_level': 'PING_LEVEL_5', 'retry_num': 0}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 64, 'matching_type': 'OC_QUICK', 'ping_level': 'NO', 'retry_num': 0}, client_ip=ip2)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 65}, client_ip=ip1)['matching_state'], 'SEARCHING')
+            state.teamplay.set_gamerelay_quality(p2_pid, [{'gamerelay_index': 0, 'quality': 25, 'last_update': 1700000100}])
+            disp.handle_rpc({'msgid': 'CMD_START_MATCHING', 'rqid': 66, 'matching_type': 'OC_QUICK', 'ping_level': 'PING_LEVEL_5', 'retry_num': 0}, client_ip=ip1)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_WATCH_MATCHING', 'rqid': 67}, client_ip=ip1)['matching_state'], 'FINISH')
+            disp.pop_all_pending_pushes()
+
+            # 7. OC_QUICK CMD_SEND_GAME_RESULT deduplication & isolation from division_match_history
+            r_res1 = disp.handle_rpc({
+                'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 70,
+                'home_score': 3, 'away_score': 1,
+                'home_team_id': 108, 'away_team_id': 101,
+                'score': {'score_1st': [2, 0], 'score_2nd': [1, 1], 'score_ex1st': [0, 0], 'score_ex2nd': [0, 0], 'score_pk': [0, 0]},
+                'gameend_reason': 'NORMAL_END',
+            }, client_ip=ip1)
+            r_res2 = disp.handle_rpc({
+                'msgid': 'CMD_SEND_GAME_RESULT', 'rqid': 71,
+                'home_score': 3, 'away_score': 1,
+                'home_team_id': 108, 'away_team_id': 101,
+                'gameend_reason': 'NORMAL_END',
+            }, client_ip=ip2)
+            self.assertEqual(r_res1['result'], 'NOERR')
+            self.assertEqual(r_res2['result'], 'NOERR')
+
+            hist_reloaded = reloaded_qm.get_quickmatch_history(p1_pid)
+            self.assertEqual(len(hist_reloaded), 1)
+            self.assertEqual(hist_reloaded[0]['home_score'], 3)
+            self.assertEqual(hist_reloaded[0]['away_score'], 1)
+            self.assertEqual(hist_reloaded[0]['home_score_1st'], 2)
+            self.assertEqual(hist_reloaded[0]['home_score_2nd'], 1)
+
+            r_gr = disp.handle_rpc({'msgid': 'CMD_GET_GAMERESULTS', 'rqid': 72, 'game_res_type': 'QUICKMATCH'}, client_ip=ip1)
+            self.assertEqual(r_gr['rlist_num'], 1)
+            self.assertEqual(r_gr['rlist'][0]['match_category'], 'QUICKMATCH')
+            self.assertEqual(r_gr['rlist'][0]['score']['score_1st'], [2, 0])
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(r_gr, seq=72))['md5_valid'])
+
+            conn = sqlite3.connect(db_path)
+            try:
+                div_cnt = conn.execute('SELECT COUNT(*) FROM division_match_history WHERE pid IN (?, ?)', (p1_pid, p2_pid)).fetchone()[0]
+                self.assertEqual(div_cnt, 0)
+            finally:
+                conn.close()
+
+            # 8. CMD_GET_BEGINNERRATING forward-compatible handler
+            r_br = disp.handle_rpc({'msgid': 'CMD_GET_BEGINNERRATING', 'rqid': 80}, client_ip=ip1)
+            self.assertEqual(r_br['result'], 'NOERR')
+            self.assertIsInstance(r_br['rating'], int)
+            self.assertEqual(r_br['rating'], 400)
+            self.assertEqual(r_br['is_beginner'], 'YES')
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(r_br, seq=80))['md5_valid'])
+
+    def test_41_online_divisions_often_used_herostats_and_trackrecord(self):
+        import tempfile
+        from core.gate_server import PES2018GateServer
+        from core.server import PES2018ServerState
+        from game.division_manager import OnlineDivisionManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            db_path = os.path.join(tmpdir, 'div_ext.db')
+            state = PES2018ServerState(db_path=db_path, log_dir=tmpdir)
+            gate = PES2018GateServer(port=0, log_dir=tmpdir, state=state)
+            disp = gate.dispatcher
+            codec = gate.ncl
+
+            ip1, ip2 = '192.168.1.91', '192.168.1.92'
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'div_p1', 'npid': {'opt': b'd1id\x00'}}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'div_p2', 'npid': {'opt': b'd2id\x00'}}, client_ip=ip2)
+            p1_pid, p2_pid = disp.ip_to_pid[ip1], disp.ip_to_pid[ip2]
+
+            # 3 Online Division matches: team 108 x2, team 109 x1 (last match 109 WIN)
+            state.divisions.record_match_result(
+                pid=p1_pid, player_name='div_p1', match_id=9001, opponent_pid=p2_pid, opponent_name='div_p2',
+                my_side='HOME', home_score=1, away_score=2, my_team_id=108, enemy_team_id=101,
+            )
+            state.divisions.record_match_result(
+                pid=p1_pid, player_name='div_p1', match_id=9002, opponent_pid=p2_pid, opponent_name='div_p2',
+                my_side='HOME', home_score=1, away_score=1, my_team_id=108, enemy_team_id=101,
+            )
+            state.divisions.record_match_result(
+                pid=p1_pid, player_name='div_p1', match_id=9003, opponent_pid=p2_pid, opponent_name='div_p2',
+                my_side='HOME', home_score=3, away_score=0, my_team_id=109, enemy_team_id=101,
+            )
+
+            # 1 Quick Match WIN 2-0 (totals reflected in CMD_GET_HEROSTATS, isolated from often-used division teams)
+            state.quickmatch.record_quickmatch_result(
+                match_id=9101, matching_type='OC_QUICK',
+                home_pid=p1_pid, home_name='div_p1', home_team_id=114,
+                away_pid=p2_pid, away_name='div_p2', away_team_id=102,
+                home_score=2, away_score=0,
+            )
+
+            # 1. CMD_GET_OFTEN_USED_TEAM_LIST
+            r_often = disp.handle_rpc({'msgid': 'CMD_GET_OFTEN_USED_TEAM_LIST', 'rqid': 10}, client_ip=ip1)
+            self.assertEqual(r_often['result'], 'NOERR')
+            self.assertEqual(r_often['used_team_id_list'], [108, 109])
+            self.assertEqual(r_often['used_team_id_list_num'], 2)
+            self.assertEqual(r_often['last_used_team_id'], 109)
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(r_often, seq=10))['md5_valid'])
+
+            # 2. CMD_GET_HEROSTATS (exact 13 /EBOOT.ELF fields)
+            r_hero = disp.handle_rpc({'msgid': 'CMD_GET_HEROSTATS', 'rqid': 11}, client_ip=ip1)
+            self.assertEqual(r_hero['result'], 'NOERR')
+            expected_keys = {
+                'total_match_num', 'is_current_match_win', 'is_current_match_lose',
+                'division_match_num', 'division_win_num',
+                'myclub_division_match_num', 'myclub_division_win_num',
+                'myclub_division_sim_match_num', 'myclub_division_sim_win_num',
+                'total_win_num', 'total_lose_num', 'total_goal_num', 'total_lostgoal_num',
+            }
+            self.assertTrue(expected_keys.issubset(set(r_hero.keys())))
+            self.assertEqual(r_hero['division_match_num'], 3)
+            self.assertEqual(r_hero['division_win_num'], 1)
+            self.assertEqual(r_hero['total_match_num'], 4)
+            self.assertEqual(r_hero['total_win_num'], 2)
+            self.assertEqual(r_hero['total_lose_num'], 1)
+            self.assertEqual(r_hero['total_goal_num'], 7)
+            self.assertEqual(r_hero['total_lostgoal_num'], 3)
+            self.assertEqual(r_hero['is_current_match_win'], 'YES')
+            self.assertEqual(r_hero['is_current_match_lose'], 'NO')
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(r_hero, seq=11))['md5_valid'])
+
+            # 3. CMD_SET_TRACKRECORD persistence across reload
+            r_tr = disp.handle_rpc({'msgid': 'CMD_SET_TRACKRECORD', 'rqid': 12, 'best_streak': 7, 'tag': 'pro'}, client_ip=ip1)
+            self.assertEqual(r_tr['result'], 'NOERR')
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frame(r_tr, seq=12))['md5_valid'])
+            reloaded_div = OnlineDivisionManager(db_path=db_path)
+            tr_saved = reloaded_div.get_track_record(p1_pid)
+            self.assertEqual(tr_saved['best_streak'], 7)
+            self.assertEqual(tr_saved['tag'], 'pro')
+
+    def test_42_online_competition_autoscheduler_admin_api_and_compev(self):
+        import http.client
+        import json
+        import tempfile
+        import threading
+        import time
+        from core.gate_server import PES2018GateServer
+        from core.server import PES2018ServerState, create_server
+        from game.competition_manager import OnlineCompetitionManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            db_path = os.path.join(tmpdir, 'comp_ext.db')
+            state = PES2018ServerState(db_path=db_path, log_dir=tmpdir)
+            gate = PES2018GateServer(port=0, log_dir=tmpdir, state=state)
+            disp = gate.dispatcher
+            codec = gate.ncl
+
+            ip1, ip2 = '192.168.1.93', '192.168.1.94'
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 1, 'name': 'cp_p1', 'npid': {'opt': b'c1id\x00'}}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_SET_CURRENTPLAYER', 'rqid': 2, 'name': 'cp_p2', 'npid': {'opt': b'c2id\x00'}}, client_ip=ip2)
+            p1_pid, p2_pid = disp.ip_to_pid[ip1], disp.ip_to_pid[ip2]
+
+            # Join COMPLG compe_id=1 and record 1 Qualifying match
+            disp.handle_rpc({'msgid': 'CMD_JOIN_COMPLG_MODE', 'rqid': 3}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_COMPLG_MODE', 'rqid': 4}, client_ip=ip2)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_COMPLG', 'rqid': 5, 'compe_id': 1}, client_ip=ip1)
+            disp.handle_rpc({'msgid': 'CMD_JOIN_COMPLG', 'rqid': 6, 'compe_id': 1}, client_ip=ip2)
+            state.competitions.record_match_result(
+                compe_id=1, match_id=9501,
+                home_pid=p1_pid, home_name='cp_p1', home_team_id=108, home_team_name='BARCELONA', home_rating=450,
+                away_pid=p2_pid, away_name='cp_p2', away_team_id=109, away_team_name='REAL MADRID', away_rating=430,
+                home_score=2, away_score=1,
+            )
+            disp.pop_all_pending_pushes()
+
+            # Start Admin HTTP server on ephemeral port
+            http_srv, _ = create_server(host='127.0.0.1', port=0, state=state)
+            port = http_srv.server_address[1]
+            t = threading.Thread(target=http_srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                def _http_json(method, path, body=None):
+                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                    try:
+                        payload = json.dumps(body).encode('utf-8') if body is not None else None
+                        headers = {'Content-Type': 'application/json'} if body is not None else {}
+                        conn.request(method, path, body=payload, headers=headers)
+                        resp = conn.getresponse()
+                        raw = resp.read().decode('utf-8')
+                        return resp.status, json.loads(raw)
+                    finally:
+                        conn.close()
+
+                # 1. GET /api/admin/competitions lists both complg & compev
+                st_g, data_g = _http_json('GET', '/api/admin/competitions')
+                self.assertEqual(st_g, 200)
+                self.assertGreaterEqual(len(data_g['complg']), 1)
+                self.assertGreaterEqual(len(data_g['compev']), 2)
+                c1 = next(x for x in data_g['complg'] if x['compe_id'] == 1)
+                self.assertEqual(c1['player_count'], 2)
+                self.assertEqual(c1['match_count'], 1)
+
+                # 2. update_schedule -> past match_end_time -> tick_scheduler auto-advances to Playoff
+                past_ts = int(time.time()) - 10
+                st_u, data_u = _http_json('POST', '/api/admin/competitions', {
+                    'action': 'update_schedule', 'compe_id': 1, 'match_end_time': past_ts,
+                })
+                self.assertEqual(st_u, 200)
+                self.assertEqual(data_u['competition']['match_end_time'], past_ts)
+
+                st_t, data_t = _http_json('POST', '/api/admin/competitions', {
+                    'action': 'tick_scheduler', 'max_qualifiers': 16,
+                })
+                self.assertEqual(st_t, 200)
+                self.assertEqual(len(data_t['advanced']), 1)
+                self.assertTrue(data_t['advanced'][0]['started'])
+                pushes = disp.pop_all_pending_pushes()
+                self.assertEqual(pushes[ip1][0]['msgid'], 'CMD_WATCH_COMPLG_END_PRE')
+                self.assertEqual(pushes[ip1][0]['is_pre_end'], 'YES')
+                self.assertEqual(pushes[ip2][0]['msgid'], 'CMD_WATCH_COMPLG_END_PRE')
+
+                # 3. reset back to Qualifying, re-seed 2 players, and test direct advance_playoff
+                st_r, data_r = _http_json('POST', '/api/admin/competitions', {'action': 'reset', 'compe_id': 1})
+                self.assertEqual(st_r, 200)
+                self.assertTrue(data_r['result']['reset'])
+                self.assertEqual(state.competitions.get_is_pre_end(1), 'NO')
+
+                disp.handle_rpc({'msgid': 'CMD_JOIN_COMPLG', 'rqid': 7, 'compe_id': 1}, client_ip=ip1)
+                disp.handle_rpc({'msgid': 'CMD_JOIN_COMPLG', 'rqid': 8, 'compe_id': 1}, client_ip=ip2)
+                st_a, data_a = _http_json('POST', '/api/admin/competitions', {'action': 'advance_playoff', 'compe_id': 1})
+                self.assertEqual(st_a, 200)
+                self.assertTrue(data_a['result']['started'])
+            finally:
+                http_srv.shutdown()
+                http_srv.server_close()
+
+            # 4. COMPEV (Event / Challenge Cup — all 10 RPCs + SQLite reload)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_JOIN_COMPEV_MODE', 'rqid': 20, 'compe_mode': 'ONLINE_CHALLENGE'}, client_ip=ip1)['result'], 'NOERR')
+            r_list = disp.handle_rpc({'msgid': 'CMD_GET_COMPEV_LIST', 'rqid': 21, 'compe_mode': 'ONLINE_CHALLENGE'}, client_ip=ip1)
+            self.assertEqual(r_list['result'], 'NOERR')
+            self.assertGreaterEqual(r_list['compe_num'], 1)
+            self.assertEqual(r_list['compe_list'][0]['compe_id'], 101)
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frames(r_list, seq=21)[0])['md5_valid'])
+
+            r_info = disp.handle_rpc({'msgid': 'CMD_GET_COMPEV_INFO', 'rqid': 22, 'compe_id': 101, 'compe_mode': 'ONLINE_CHALLENGE'}, client_ip=ip1)
+            self.assertEqual(r_info['compe_data']['compe_info']['compe_id'], 101)
+            self.assertEqual(r_info['compe_data']['clear_win_point'], 4)
+            self.assertTrue(codec.decode_frame(codec.encode_rpc_frames(r_info, seq=22)[0])['md5_valid'])
+
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_JOIN_COMPEV', 'rqid': 23, 'compe_id': 101, 'compe_mode': 'ONLINE_CHALLENGE'}, client_ip=ip1)['result'], 'NOERR')
+            r_my = disp.handle_rpc({'msgid': 'CMD_GET_COMPEV_MYENTRY_COMPEID', 'rqid': 24, 'compe_mode': 'ONLINE_CHALLENGE'}, client_ip=ip1)
+            self.assertEqual(r_my['compe_id'], 101)
+
+            disp.handle_rpc({'msgid': 'CMD_SYNC_COMPEV_PROGRESS', 'rqid': 25, 'compe_mode': 'ONLINE_CHALLENGE', 'home_score': 2, 'away_score': 0, 'enemy_name': 'CPU1'}, client_ip=ip1)
+            r_sync2 = disp.handle_rpc({'msgid': 'CMD_SYNC_COMPEV_PROGRESS', 'rqid': 26, 'compe_mode': 'ONLINE_CHALLENGE', 'home_score': 1, 'away_score': 0, 'enemy_name': 'CPU2'}, client_ip=ip1)
+            self.assertEqual(r_sync2['compe_log']['status'], 'CLEARED')
+            self.assertEqual(r_sync2['compe_log']['cleared_count'], 1)
+            self.assertEqual(len(r_sync2['compe_log']['match_history']), 2)
+
+            reloaded_comp = OnlineCompetitionManager(db_path=db_path)
+            r_mm = disp.handle_rpc({'msgid': 'CMD_GET_COMPEV_MAINMENU_INFO', 'rqid': 27, 'compe_mode': 'ONLINE_CHALLENGE'}, client_ip=ip1)
+            self.assertEqual(r_mm['compe_log']['status'], 'CLEARED')
+            self.assertEqual(reloaded_comp.get_compev_mainmenu_info(p1_pid, 'ONLINE_CHALLENGE')['cleared_count'], 1)
+
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_REENTRY_COMPEV', 'rqid': 28, 'compe_id': 101, 'compe_mode': 'ONLINE_CHALLENGE'}, client_ip=ip1)['result'], 'NOERR')
+            r_mm2 = disp.handle_rpc({'msgid': 'CMD_GET_COMPEV_MAINMENU_INFO', 'rqid': 29, 'compe_mode': 'ONLINE_CHALLENGE'}, client_ip=ip1)
+            self.assertEqual(r_mm2['compe_log']['status'], 'NOW_PLAY')
+            self.assertEqual(r_mm2['compe_log']['match_history'], [])
+            self.assertEqual(r_mm2['compe_log']['cleared_count'], 1)
+
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_LEAVE_COMPEV', 'rqid': 30, 'compe_mode': 'ONLINE_CHALLENGE'}, client_ip=ip1)['result'], 'NOERR')
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_GET_COMPEV_MYENTRY_COMPEID', 'rqid': 31, 'compe_mode': 'ONLINE_CHALLENGE'}, client_ip=ip1)['compe_id'], 0)
+            self.assertEqual(disp.handle_rpc({'msgid': 'CMD_LEAVE_COMPEV_MODE', 'rqid': 32}, client_ip=ip1)['result'], 'NOERR')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

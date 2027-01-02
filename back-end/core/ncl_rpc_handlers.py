@@ -19,12 +19,18 @@ from typing import Any, Dict, List, Optional
 
 from config.config import select_advertise_ip
 from game.competition_manager import OnlineCompetitionManager
+from game.core_account_manager import CoreAccountManager
 from game.division_manager import OnlineDivisionManager, division_to_int
+from game.friendly_manager import FriendlyMatchManager
 from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
+from game.quickmatch_manager import QuickMatchManager
 from game.subscription_store import SubscriptionStore
 from game.teamplay_manager import (
+    DEFAULT_GAMERELAY_QUALITY,
+    GAMERELAY_QUALITY_THRESHOLD_1,
+    GAMERELAY_QUALITY_THRESHOLD_2,
     TEAMLOBBY_GAME_RATING_BORDER_HARD,
     TEAMLOBBY_GAME_RATING_BORDER_NORMAL,
     TeamPlayManager,
@@ -179,12 +185,17 @@ class PES2018NCLDispatcher:
         divisions: Optional[OnlineDivisionManager] = None,
         competitions: Optional[OnlineCompetitionManager] = None,
         teamplay: Optional[TeamPlayManager] = None,
+        core_accounts: Optional[CoreAccountManager] = None,
+        friendly: Optional[FriendlyMatchManager] = None,
+        quickmatch: Optional[QuickMatchManager] = None,
         public_ip: Optional[str] = None,
         local_ip: Optional[str] = None,
+        enable_gamerelay_quality_probe: bool = False,
     ):
         self.lan_ip = lan_ip
         self.public_ip = (public_ip or '').strip() or None
         self.local_ip = (local_ip or '').strip() or None
+        self.enable_gamerelay_quality_probe = bool(enable_gamerelay_quality_probe)
         self.gate_port = int(gate_port)
         self.http_port = int(http_port)
         self.profiles = profiles or PlayerProfileStore()
@@ -194,6 +205,9 @@ class PES2018NCLDispatcher:
         self.divisions = divisions or OnlineDivisionManager(db_path=self.profiles.db_path)
         self.competitions = competitions or OnlineCompetitionManager(db_path=self.profiles.db_path)
         self.teamplay = teamplay or TeamPlayManager(db_path=self.profiles.db_path)
+        self.core_accounts = core_accounts or CoreAccountManager(db_path=self.profiles.db_path)
+        self.friendly = friendly or FriendlyMatchManager(db_path=self.profiles.db_path)
+        self.quickmatch = quickmatch or QuickMatchManager(db_path=self.profiles.db_path)
         self.lock = threading.Lock()
 
         # Pre-seed Friendly Match lobbies for PES PS3 INDONESIA if none exist yet
@@ -284,6 +298,155 @@ class PES2018NCLDispatcher:
                 return None
             return room_id
 
+    def has_guest_for_ip(self, client_ip: str) -> bool:
+        """Return True if the connected client currently has a 2nd-controller local guest enabled."""
+        with self.lock:
+            pid = self.ip_to_pid.get(client_ip)
+            player = self.pid_info.get(pid) if pid is not None else None
+            if not player:
+                return False
+            return str(player.get('has_guest', 'NO')).strip().upper() in ('YES', 'TRUE', '1')
+
+    @staticmethod
+    def _is_qm_filter_active(val: Any) -> bool:
+        norm = str(val or '').strip().upper()
+        return norm not in (
+            '', 'NO', 'NONE', 'ANY', 'FALSE', '0', 'OFF', 'NO_LIMIT', 'NOTIMPLEMENT',
+            'PING_LEVEL_NONE', 'RATING_LEVEL_NONE',
+            'PASS_LEVEL_NONE', 'PASS_LEVEL_ANY',
+            'TEAM_POWER_NONE', 'TEAM_POWER_ANY',
+        )
+
+    @staticmethod
+    def _parse_level_1_to_5(val: Any) -> Optional[int]:
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val if 1 <= val <= 5 else None
+        s = str(val or '').strip().upper()
+        if not s:
+            return None
+        m = re.search(r'([1-5])$', s)
+        if not m:
+            return None
+        if s in ('1', '2', '3', '4', '5') or 'LV' in s or 'PING_LEVEL_' in s:
+            return int(m.group(1))
+        return None
+
+    def _compute_matching_condition_unlocked(self, player: Dict[str, Any]) -> Dict[str, Any]:
+        f = player.get('qm_filters') or {}
+        opts = player.get('qm_options') or {}
+        retry_num = max(0, _to_int(f.get('retry_num'), 0))
+        rl_raw = f.get('rating_level') if f.get('rating_level') not in (None, '') else opts.get('rating_level')
+        rating_level = str(rl_raw or 'NO').strip().upper()
+        is_good_rep = str(f.get('is_good_reputation') or 'NO').strip().upper()
+
+        if self._is_qm_filter_active(rating_level) and retry_num < 3:
+            my_rating = int(self.divisions.get_player_stats(int(player['pid']), str(player['name']))['rating'])
+            if rating_level in ('RATING_LEVEL_1', 'STRICT', 'SAME', 'NARROW', 'LV1', '1'):
+                base = 100
+            elif rating_level == 'RATING_LEVEL_3':
+                base = 250
+            elif rating_level == 'RATING_LEVEL_4':
+                base = 400
+            else:
+                base = 150
+            delta = base + (100 * retry_num)
+            rating_min = max(0, my_rating - delta)
+            rating_max = min(9999, my_rating + delta)
+        else:
+            rating_min = 0
+            rating_max = 9999
+
+        manner_min = 'A' if (self._is_qm_filter_active(is_good_rep) and retry_num < 3) else 'C'
+        return {
+            'rating_min': rating_min,
+            'rating_max': rating_max,
+            'manner_min': manner_min,
+            'manner_max': 'AAA',
+        }
+
+    def _one_way_qm_compatible_unlocked(self, seeker: Dict[str, Any], cand: Dict[str, Any]) -> bool:
+        f = seeker.get('qm_filters') or {}
+        opts = seeker.get('qm_options') or {}
+        retry_num = max(0, _to_int(f.get('retry_num'), 0))
+        if retry_num >= 3:
+            return True
+
+        cand_f = cand.get('qm_filters') or {}
+        s_prof = seeker.get('qm_profile') or {}
+        c_prof = cand.get('qm_profile') or {}
+
+        # 1. Pass assistance level
+        is_pl = f.get('is_pass_level') if f.get('is_pass_level') not in (None, '') else opts.get('is_pass_level')
+        if self._is_qm_filter_active(is_pl):
+            pl_s = str(f.get('pass_level') or '').strip().upper()
+            pl_c = str(cand_f.get('pass_level') or '').strip().upper()
+            if pl_s and pl_c and pl_s != pl_c:
+                return False
+
+        # 2. Rating level (progressive widening via retry_num)
+        rl = f.get('rating_level') if f.get('rating_level') not in (None, '') else opts.get('rating_level')
+        if self._is_qm_filter_active(rl):
+            cond = self._compute_matching_condition_unlocked(seeker)
+            cand_rating = int(self.divisions.get_player_stats(int(cand['pid']), str(cand['name']))['rating'])
+            if cand_rating < int(cond['rating_min']) or cand_rating > int(cond['rating_max']):
+                return False
+
+        # 3. Team class type
+        tc = f.get('use_team_class_type') if f.get('use_team_class_type') not in (None, '') else opts.get('team_class')
+        if self._is_qm_filter_active(tc):
+            ct_s = str(f.get('class_type') or '').strip().upper()
+            ct_c = str(cand_f.get('class_type') or '').strip().upper()
+            if ct_s and ct_c and ct_s != ct_c:
+                return False
+
+        # 4. Team power level (TEAM_POWER_LV1..5 / 1..5)
+        tp = f.get('is_team_power_lv') if f.get('is_team_power_lv') not in (None, '') else opts.get('is_team_power_lv')
+        if self._is_qm_filter_active(tp):
+            lv_s = self._parse_level_1_to_5(s_prof.get('team_power_lv'))
+            lv_c = self._parse_level_1_to_5(c_prof.get('team_power_lv'))
+            if lv_s is not None and lv_c is not None and abs(lv_s - lv_c) > retry_num:
+                return False
+
+        # 5. Good reputation (courtesy rating A/AA/AAA)
+        if self._is_qm_filter_active(f.get('is_good_reputation')):
+            cand_manner = str(
+                self.divisions.get_player_stats(int(cand['pid']), str(cand['name'])).get('manner', 'AAA')
+            ).strip().upper()
+            if cand_manner not in ('AAA', 'AA', 'A'):
+                return False
+
+        # 6. League filter
+        lg_opt = f.get('is_league') if f.get('is_league') not in (None, '') else opts.get('is_league')
+        if self._is_qm_filter_active(lg_opt):
+            lg_s = str(s_prof.get('league') or '').strip().upper()
+            lg_c = str(c_prof.get('league') or '').strip().upper()
+            if lg_s and lg_c and lg_s != lg_c:
+                return False
+
+        # 7. Ping / GameRelay quality level (only reject when candidate has a measured entry)
+        pl_opt = f.get('ping_level') if f.get('ping_level') not in (None, '') else opts.get('ping_level')
+        if self._is_qm_filter_active(pl_opt):
+            ping_lv = self._parse_level_1_to_5(pl_opt)
+            if ping_lv is not None:
+                max_ms = {5: 50, 4: 100, 3: 150, 2: 250, 1: 400}[ping_lv] + (100 * retry_num)
+                q_rows = self.teamplay.get_gamerelay_quality_list(int(cand['pid']))
+                if q_rows and any(int(r.get('quality', 0)) > max_ms for r in q_rows):
+                    return False
+
+        return True
+
+    def _candidates_compatible_unlocked(self, p1_pid: int, p2_pid: int) -> bool:
+        p1 = self.pid_info.get(p1_pid)
+        p2 = self.pid_info.get(p2_pid)
+        if not p1 or not p2:
+            return False
+        if self.divisions.is_rejected_pair(p1_pid, p2_pid):
+            return False
+        return (
+            self._one_way_qm_compatible_unlocked(p1, p2)
+            and self._one_way_qm_compatible_unlocked(p2, p1)
+        )
+
     def _queue_push(self, client_ip: str, msg: Dict[str, Any]) -> None:
         with self.lock:
             self.pending_pushes.setdefault(client_ip, []).append(msg)
@@ -333,10 +496,14 @@ class PES2018NCLDispatcher:
                 rm.get('entry_map', {}).pop(pid, None)
                 rm.get('pending_entry_notify_pids', set()).discard(pid)
                 if not rm['players']:
+                    was_active = rm.get('status') in ('SETENV', 'PLAYING', 'DATASYNC')
                     del_item = self._build_roomlist_item(rm)
                     del self.rooms[rid]
                     self._push_roomlist_watch_unlocked('DEL', del_item, exclude_ips=(client_ip,), room=rm)
+                    if was_active:
+                        self._push_block_match_list_unlocked('DEL', rm, exclude_ips=(client_ip,))
                 else:
+                    was_active = rm.get('status') in ('SETENV', 'PLAYING', 'DATASYNC')
                     owner_changed = False
                     new_owner = self.pid_info.get(rm['owner_pid'], pinfo)
                     if rm['owner_pid'] == pid:
@@ -347,6 +514,8 @@ class PES2018NCLDispatcher:
                         owner_changed = True
                     rm['status'] = 'WAITING'
                     rm['game_phase'] = 'WAIT'
+                    if was_active:
+                        self._push_block_match_list_unlocked('DEL', rm, exclude_ips=(client_ip,))
                     entries = self._build_room_entries(rm, rm['players'][0])
                     new_owner_pitem = None
                     if owner_changed:
@@ -485,6 +654,19 @@ class PES2018NCLDispatcher:
                             'my_last_result': disq_map[int(p_id)],
                         })
             return res
+
+    def tick_complg_scheduler(
+        self,
+        now: Optional[int] = None,
+        max_qualifiers: int = 16,
+    ) -> List[Dict[str, Any]]:
+        """Automatically advance any Online Competition whose qualifying window has elapsed."""
+        due_ids = self.competitions.get_due_qualifying_competitions(now=now)
+        results: List[Dict[str, Any]] = []
+        for cid in due_ids:
+            res = self.advance_complg_to_playoff(cid, max_qualifiers=max_qualifiers)
+            results.append({'compe_id': cid, **res})
+        return results
 
     def _record_complg_match_result_unlocked(
         self,
@@ -693,7 +875,9 @@ class PES2018NCLDispatcher:
             qmp = mp.get('qm_profile', {})
             div_stats = self.divisions.get_player_stats(int(mp['pid']), str(mp['name']))
             recent_wdl = self.divisions.get_recent_wdl(int(mp['pid']), limit=5)
-            members.append({
+            has_guest_val = str(mp.get('has_guest') or qmp.get('has_guestplayer') or 'NO').strip().upper()
+            has_guest_flag = 'YES' if has_guest_val in ('YES', 'TRUE', '1') else 'NO'
+            member_item: Dict[str, Any] = {
                 'matching_order': idx + 1,
                 'is_owner': 'YES' if idx == 0 else 'NO',
                 'pid': int(mp['pid']),
@@ -702,7 +886,7 @@ class PES2018NCLDispatcher:
                 'reflexive_addr': mp['reflexive_addr'],
                 'relayed_addr': mp['relayed_addr'],
                 'ntl_nat_type': int(mp.get('ntl_nat_type', 1)),
-                'has_guestplayer': str(qmp.get('has_guestplayer', 'NO')),
+                'has_guestplayer': has_guest_flag,
                 'xsession_info': make_default_xsession_info(),
                 'xuid': 0,
                 'xuid_one': '0',
@@ -718,13 +902,6 @@ class PES2018NCLDispatcher:
                 'team_power': _to_int(qmp.get('team_power'), 1500),
                 'xnaddr': make_default_xnaddr(),
                 'division': str(qmp.get('division') or div_stats['division'] or 'D12'),
-                'guest_info': {
-                    'name': '',
-                    'is_platform_guest': 'NO',
-                    'guest_xuid': 0,
-                    'guest_xuid_one': '0',
-                    'guest_psn_user_id': make_default_psn_user_id(0, ''),
-                },
                 'side': 'HOME' if idx == 0 else 'AWAY',
                 'retry_num': 0,
                 'base_team_id': _to_int(qmp.get('base_team_id'), 101),
@@ -732,7 +909,18 @@ class PES2018NCLDispatcher:
                 'hometown_info': {'nation_id': 0, 'label': '', 'name': ''},
                 'game_result_wdl': recent_wdl,
                 'is_pes_league_mode': str(qmp.get('is_pes_league_mode', 'NO')),
-            })
+            }
+            if has_guest_flag == 'YES':
+                member_item['guest_info'] = self._normalize_guest_info(mp.get('guest_info'), str(mp['name']))
+            else:
+                member_item['guest_info'] = {
+                    'name': '',
+                    'is_platform_guest': 'NO',
+                    'guest_xuid': 0,
+                    'guest_xuid_one': '0',
+                    'guest_psn_user_id': make_default_psn_user_id(0, ''),
+                }
+            members.append(member_item)
         return {
             'msgid': 'CMD_WATCH_MATCHING',
             'rqid': rqid,
@@ -869,8 +1057,115 @@ class PES2018NCLDispatcher:
             }
         return item
 
-    def _build_roomplayer_item(self, mp: Dict[str, Any], idx: int, owner_pid: int, side: str = 'HOME') -> Dict[str, Any]:
+    @staticmethod
+    def _normalize_guest_info(raw_guest: Any, fallback_name: str = '') -> Dict[str, Any]:
+        """Normalize incoming guest_info per /EBOOT.ELF CMD_SET_GUEST (0x015e1d58..0x015e21f8)."""
+        g = raw_guest if isinstance(raw_guest, dict) else {}
+        g_name = str(g.get('name') or (f'{fallback_name} (Guest)' if fallback_name else 'Guest')).strip()
+        raw_psn = g.get('guest_psn_user_id') if isinstance(g.get('guest_psn_user_id'), dict) else {}
+        g_psn = {
+            'account_id': _to_int(raw_psn.get('account_id'), 0),
+            'online_id': str(raw_psn.get('online_id') or g_name),
+            'is_valid_cache': str(raw_psn.get('is_valid_cache') or 'NO'),
+        }
+        is_plat = str(g.get('is_platform_guest') or 'NO').strip().upper()
         return {
+            'name': g_name,
+            'is_platform_guest': 'YES' if is_plat in ('YES', 'TRUE', '1') else 'NO',
+            'guest_xuid': _to_int(g.get('guest_xuid'), 0),
+            'guest_xuid_one': str(g.get('guest_xuid_one') or 'NotImplement'),
+            'guest_psn_user_id': g_psn,
+        }
+
+    def _build_block_match_item(self, rm: Dict[str, Any]) -> Dict[str, Any]:
+        """Build CMD_REQWATCHL_BLOCK_MATCH_LIST entry verified at /EBOOT.ELF 0x015b93ec..0x015ba2b8."""
+        entry_map = rm.get('entry_map') or {}
+        teams_map = rm.get('teams') or {}
+        players = list(rm.get('players') or [])
+        home_pid = 0
+        away_pid = 0
+        for mpid in players:
+            side = str((entry_map.get(mpid) or {}).get('side') or '').upper()
+            if side == 'HOME' and home_pid == 0:
+                home_pid = int(mpid)
+            elif side == 'AWAY' and away_pid == 0:
+                away_pid = int(mpid)
+        if home_pid == 0 and players:
+            home_pid = int(players[0])
+        if away_pid == 0:
+            for mpid in players:
+                if int(mpid) != home_pid:
+                    away_pid = int(mpid)
+                    break
+
+        def _side_entry(spid: int, score_key: str) -> Dict[str, Any]:
+            pinfo = self.pid_info.get(int(spid)) or {} if spid else {}
+            sname = str(pinfo.get('name') or '')
+            tid = _to_int(teams_map.get(int(spid)), 101) if spid else 0
+            s_obj = (rm.get('live_score') or {}).get(score_key)
+            if isinstance(s_obj, dict):
+                score_map = {
+                    'score_1st': _to_int(s_obj.get('score_1st'), 0),
+                    'score_2nd': _to_int(s_obj.get('score_2nd'), 0),
+                    'score_ex1st': _to_int(s_obj.get('score_ex1st'), 0),
+                    'score_ex2nd': _to_int(s_obj.get('score_ex2nd'), 0),
+                    'score_pk': _to_int(s_obj.get('score_pk'), 0),
+                }
+            else:
+                score_map = {
+                    'score_1st': _to_int(s_obj, 0),
+                    'score_2nd': 0,
+                    'score_ex1st': 0,
+                    'score_ex2nd': 0,
+                    'score_pk': 0,
+                }
+            return {
+                'name': sname,
+                'pid': int(spid),
+                'xuid': 0,
+                'xuid_one': 'NotImplement',
+                'psn_user_id': make_default_psn_user_id(int(spid), sname),
+                'npid': (pinfo.get('npid') if pinfo else None) or make_default_npid(sname),
+                'team_id': tid,
+                'score': score_map,
+            }
+
+        return {
+            'room_id': int(rm.get('room_id') or 0),
+            'room_number': int(rm.get('room_number') or 0),
+            'room_name': str(rm.get('name') or ''),
+            'match_id': int(rm.get('match_id') or 0),
+            'game_phase': str(rm.get('game_phase') or rm.get('status') or 'SETENV'),
+            'home': _side_entry(home_pid, 'home'),
+            'away': _side_entry(away_pid, 'away'),
+        }
+
+    def _push_block_match_list_unlocked(
+        self,
+        list_type: str,
+        rm: Dict[str, Any],
+        exclude_ips=(),
+    ) -> None:
+        item = self._build_block_match_item(rm)
+        for p in self.pid_info.values():
+            if not (p.get('watching_block_match_list') and p.get('ip') and p['ip'] not in exclude_ips):
+                continue
+            if not self._room_visible_to_player(rm, p):
+                continue
+            self.pending_pushes.setdefault(p['ip'], []).append({
+                'msgid': 'CMD_REQWATCHL_BLOCK_MATCH_LIST',
+                'rqid': int(p.get('block_match_watch_rqid', 1)),
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'list_type': str(list_type),
+                'list_num': 1,
+                'list_key_name': 'room_id',
+                'list_data': [item],
+            })
+
+    def _build_roomplayer_item(self, mp: Dict[str, Any], idx: int, owner_pid: int, side: str = 'HOME') -> Dict[str, Any]:
+        has_guest_str = 'YES' if str(mp.get('has_guest', 'NO')).strip().upper() in ('YES', 'TRUE', '1') else 'NO'
+        item: Dict[str, Any] = {
             'host_addr': mp['host_addr'],
             'reflexive_addr': mp['reflexive_addr'],
             'relayed_addr': mp['relayed_addr'],
@@ -885,12 +1180,16 @@ class PES2018NCLDispatcher:
             'side': str(side or ('HOME' if idx == 0 else 'AWAY')),
             'xuid': 0,
             'xuid_one': 'NotImplement',
-            'is_quality_bad': 'NO',
-            'has_guest': 'NO',
+            'is_quality_bad': 'YES' if self.teamplay.is_player_quality_bad(int(mp['pid'])) else 'NO',
+            'has_guest': has_guest_str,
             'psn_user_id': make_default_psn_user_id(mp['pid'], mp['name']),
             'xnaddr': make_default_xnaddr(),
             'npid': mp.get('npid') or make_default_npid(mp['name']),
         }
+        # Only attach guest_info when a 2nd-controller guest is active so 2-player frames stay < 700B
+        if has_guest_str == 'YES':
+            item['guest_info'] = self._normalize_guest_info(mp.get('guest_info'), str(mp['name']))
+        return item
 
     def _build_room_entries(self, rm: Optional[Dict[str, Any]], fallback_pid: int) -> List[Dict[str, Any]]:
         if not rm:
@@ -994,21 +1293,19 @@ class PES2018NCLDispatcher:
                 'lobby_id': 1,
                 'room_id': 0,
                 'watching_roomlist': False,
+                'watching_block_match_list': False,
+                'block_match_watch_rqid': 1,
+                'has_guest': 'NO',
+                'guest_info': None,
                 'roomlist_watch_rqid': 1,
                 'roomplayerlist_watch_rqid': 1,
                 'watch_matching_rqid': None,
                 'qm_profile': {},
+                'qm_filters': {},
                 'achievements': [0] * 16,
                 'gameplan_data': '',
                 'gameplan_data_size': 0,
-                'qm_options': {
-                    'is_pass_level': 'NO',
-                    'rating_level': 'NO',
-                    'team_class': 'NO',
-                    'ping_level': 'NO',
-                    'is_team_power_lv': 'NO',
-                    'is_league': 'NO',
-                },
+                'qm_options': self.quickmatch.get_options(pid),
             })
             if hint_name:
                 pinfo['name'] = hint_name
@@ -1258,6 +1555,7 @@ class PES2018NCLDispatcher:
 
         if msgid == 'CMD_DISCONNECT':
             with self.lock:
+                player['watching_block_match_list'] = False
                 self._cleanup_quickmatch_unlocked(player['pid'], unpair_opponent=True)
             return {
                 'msgid': 'CMD_DISCONNECT',
@@ -1443,11 +1741,128 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_GET_MANNER_WARN':
+            # Verified in /EBOOT.ELF 0x015485b8 & OnRecv 0x00b724fc..0x00b728c0:
+            # warn_kind enum values: NONE, DOWN_B, A_TO_B, DOWN_C, STILL_C
+            warn_kind = self.core_accounts.consume_manner_warn(int(player['pid']))
             return {
                 'msgid': 'CMD_GET_MANNER_WARN',
                 'rqid': rqid,
+                'client': 'NETCLIENT',
                 'result': 'NOERR',
-                'warn_kind': 'NONE',
+                'warn_kind': warn_kind,
+            }
+
+        if msgid == 'CMD_SEND_ABNORMALEND':
+            # Verified in /EBOOT.ELF req=0x015c243c resp=0x015c2c24 (.rodata 0x022fba04..0x022fbd60)
+            mstate = self.core_accounts.record_abnormal_end(int(player['pid']), rpc)
+            self.divisions.set_player_manner(int(player['pid']), mstate['manner_grade'], name=str(player['name']))
+            return {
+                'msgid': 'CMD_SEND_ABNORMALEND',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_CHECK_CHEAT':
+            # Verified in /EBOOT.ELF req=0x0150c0a0 resp=0x0150c808 (.rodata 0x022f160c..0x022f16c8)
+            res = self.core_accounts.record_cheat_check(
+                int(player['pid']),
+                dlc_version=str(rpc.get('dlc_version') or ''),
+                dlc_type=str(rpc.get('dlc_type') or ''),
+                param_check_sum=str(rpc.get('param_check_sum') or ''),
+                entry_check_sum=str(rpc.get('entry_check_sum') or ''),
+            )
+            return {
+                'msgid': 'CMD_CHECK_CHEAT',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': res,
+            }
+
+        if msgid == 'CMD_SET_AVATAR':
+            # Verified in /EBOOT.ELF req=0x015d4934 resp=0x015d5034 (.rodata 0x022fc85c..0x022fc8b8)
+            self.core_accounts.set_avatar(
+                int(player['pid']),
+                avatar_data_size=_to_int(rpc.get('avatar_data_size'), 0),
+                avatar_data=rpc.get('avatar_data', ''),
+                avatar_md5=str(rpc.get('avatar_md5') or ''),
+            )
+            return {
+                'msgid': 'CMD_SET_AVATAR',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_GET_AVATAR':
+            # Table-only in PS3 /EBOOT.ELF (0x02280f6c); forward-compatible NCL fallback sharing SQLite store
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            av = self.core_accounts.get_avatar(target_pid)
+            return {
+                'msgid': 'CMD_GET_AVATAR',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'avatar_data_size': int(av['avatar_data_size']),
+                'avatar_data': str(av['avatar_data']),
+                'avatar_md5': str(av['avatar_md5']),
+            }
+
+        if msgid == 'CMD_LOCK_FOLLOW_USER':
+            # Forward-compatible SQLite handler (0 callers in PS3 /EBOOT.ELF .text)
+            raw_lock = rpc.get('is_lock', rpc.get('is_locked', 'YES'))
+            is_locked = str(raw_lock).strip().upper() in ('YES', 'TRUE', '1') or raw_lock is True or raw_lock == 1
+            self.core_accounts.set_follow_lock(int(player['pid']), is_locked)
+            return {
+                'msgid': 'CMD_LOCK_FOLLOW_USER',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_FOLLOW_USER':
+            # Forward-compatible SQLite handler (0 callers in PS3 /EBOOT.ELF .text; ERR_FOLLOW_USER_LOCKED @ 0x0227d9c0)
+            target_pid = _to_int(rpc.get('follow_pid') or rpc.get('target_pid') or rpc.get('pid'), 0)
+            raw_follow = rpc.get('is_follow', 'YES')
+            is_follow = str(raw_follow).strip().upper() in ('YES', 'TRUE', '1') or raw_follow is True or raw_follow == 1
+            target_peer = self.pid_info.get(target_pid)
+            target_name = str(target_peer['name']) if target_peer else ''
+            res = self.core_accounts.follow_user(
+                int(player['pid']),
+                target_pid,
+                is_follow=is_follow,
+                target_name=target_name,
+            )
+            return {
+                'msgid': 'CMD_FOLLOW_USER',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': res,
+            }
+
+        if msgid == 'CMD_GET_FOLLOW_LIST':
+            # Forward-compatible SQLite handler (0 callers in PS3 /EBOOT.ELF .text)
+            raw_follows = self.core_accounts.get_follow_list(int(player['pid']))
+            follow_list = []
+            for entry in raw_follows:
+                fpid = int(entry['pid'])
+                peer = self.pid_info.get(fpid)
+                fname = str(peer['name']) if peer else (entry['name'] or f'PS3_{fpid}')
+                follow_list.append({
+                    'pid': fpid,
+                    'npid': (peer.get('npid') if peer else None) or make_default_npid(fname),
+                    'xuid': 0,
+                    'xuid_one': 'NotImplement',
+                    'psn_user_id': make_default_psn_user_id(fpid, fname),
+                    'pname': fname,
+                })
+            return {
+                'msgid': 'CMD_GET_FOLLOW_LIST',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'follow_list': follow_list,
+                'follow_list_num': len(follow_list),
             }
 
         if msgid == 'CMD_GET_ONLINE_AD_FILE':
@@ -1497,37 +1912,94 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_GET_OFTEN_USED_TEAM_LIST':
+            # Verified in /EBOOT.ELF: factory=0x02271270, .rodata=0x022f86b4, .text=0x01581500
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            often = self.divisions.get_often_used_team_list(target_pid, limit=10)
             return {
                 'msgid': 'CMD_GET_OFTEN_USED_TEAM_LIST',
                 'rqid': rqid,
                 'result': 'NOERR',
-                'used_team_id_list': [],
-                'used_team_id_list_num': 0,
-                'last_used_team_id': 0,
+                'used_team_id_list': list(often['used_team_id_list']),
+                'used_team_id_list_num': int(often['used_team_id_list_num']),
+                'last_used_team_id': int(often['last_used_team_id']),
+            }
+
+        if msgid == 'CMD_GET_HEROSTATS':
+            # Verified in /EBOOT.ELF: factory=0x02270ae4, .rodata=0x022f4418..0x022f457f
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            target_name = str(self.pid_info.get(target_pid, player).get('name') or player['name'])
+            qm_hist = self.quickmatch.get_quickmatch_history(target_pid, limit=100)
+            ex_matches = len(qm_hist)
+            ex_wins = 0
+            ex_losses = 0
+            ex_goals = 0
+            ex_lost = 0
+            for qh in qm_hist:
+                hs_q, aw_q = int(qh['home_score']), int(qh['away_score'])
+                if int(qh['home_pid']) == target_pid:
+                    my_g, opp_g = hs_q, aw_q
+                else:
+                    my_g, opp_g = aw_q, hs_q
+                ex_goals += my_g
+                ex_lost += opp_g
+                if my_g > opp_g:
+                    ex_wins += 1
+                elif my_g < opp_g:
+                    ex_losses += 1
+            hs_data = self.divisions.get_herostats(
+                target_pid,
+                name=target_name,
+                extra_matches=ex_matches,
+                extra_wins=ex_wins,
+                extra_losses=ex_losses,
+                extra_goals=ex_goals,
+                extra_lost_goals=ex_lost,
+            )
+            return {
+                'msgid': 'CMD_GET_HEROSTATS',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                **hs_data,
+            }
+
+        if msgid == 'CMD_SET_TRACKRECORD':
+            # Verified in /EBOOT.ELF: cmd-table 0x022829e8 (w2=0xffffffff, uncompiled).
+            # Forward-compatible SQLite persistence.
+            self.divisions.set_track_record(int(player['pid']), rpc)
+            return {
+                'msgid': 'CMD_SET_TRACKRECORD',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
             }
 
         if msgid == 'CMD_GET_GP_ACHIEVEMENT':
+            # Verified in /EBOOT.ELF 0x01542010 (.rodata 0x022f43a0..0x022f43f8, 0x022f1388)
+            gp_data = self.core_accounts.get_gp_achievement(int(player['pid']))
+            player['achievements'] = list(gp_data['all_achievement_bit_array'])
             return {
                 'msgid': 'CMD_GET_GP_ACHIEVEMENT',
                 'rqid': rqid,
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
-                'all_gp': 10000,
-                'all_achievement_bit_array': list(player.get('achievements', [0] * 16)),
-                'pes_point': 0,
+                'all_gp': int(gp_data['all_gp']),
+                'all_achievement_bit_array': list(gp_data['all_achievement_bit_array']),
+                'pes_point': int(gp_data['pes_point']),
             }
 
         if msgid == 'CMD_SET_GP_ACHIEVEMENT':
-            if isinstance(rpc.get('new_achievement_bit_array'), list) and len(rpc['new_achievement_bit_array']) == 16:
-                cur_ach = list(player.get('achievements', [0] * 16))
-                player['achievements'] = [int(a) | int(b) for a, b in zip(cur_ach, rpc['new_achievement_bit_array'])]
+            # Verified in /EBOOT.ELF 0x015e13d8 (.rodata 0x022fd2b8..0x022fd320)
+            new_bits = rpc.get('new_achievement_bit_array')
+            gp_data = self.core_accounts.set_gp_achievement(int(player['pid']), new_bits)
+            player['achievements'] = list(gp_data['all_achievement_bit_array'])
             return {
                 'msgid': 'CMD_SET_GP_ACHIEVEMENT',
                 'rqid': rqid,
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
-                'all_gp': 10000,
-                'all_achievement_bit_array': list(player.get('achievements', [0] * 16)),
+                'all_gp': int(gp_data['all_gp']),
+                'all_achievement_bit_array': list(gp_data['all_achievement_bit_array']),
             }
 
         if msgid == 'CMD_CHECK_STRING':
@@ -1710,7 +2182,94 @@ class PES2018NCLDispatcher:
                 for pid_k, p_v in self.pid_info.items()
                 if p_v.get('npid')
             }
-            rlist = self.divisions.get_game_results(target_pid, game_res_type=game_res_type, npid_lookup=npid_map)
+            if game_res_type.strip().upper() in ('FRIENDLY', 'LOBBY', 'MATCHLOBBY'):
+                rows = self.friendly.get_friendly_history(target_pid, limit=20)
+                rlist = []
+                for h in rows:
+                    h_pid, a_pid = int(h['home_pid']), int(h['away_pid'])
+                    h_name, a_name = str(h['home_name']), str(h['away_name'])
+
+                    def _f_player(fp_id: int, fp_name: str, fp_side: str, fp_guest: int) -> Dict[str, Any]:
+                        return {
+                            'pid': fp_id,
+                            'npid': npid_map.get(fp_id) or make_default_npid(fp_name),
+                            'xuid': 0,
+                            'xuid_one': 'NotImplement',
+                            'psn_user_id': make_default_psn_user_id(fp_id, fp_name),
+                            'name': fp_name,
+                            'side': fp_side,
+                            'is_com': 'NO',
+                            'cpu_level': 'NORMAL',
+                            'is_beginner': 'NO',
+                            'is_follow': 'NO',
+                            'is_guest': 'YES' if fp_guest else 'NO',
+                        }
+
+                    rlist.append({
+                        'date': int(h['played_at']),
+                        'ex_type': 'NONE',
+                        'pk_flag': 'YES' if (int(h['home_score_pk']) or int(h['away_score_pk'])) else 'NO',
+                        'no_match': 'NO',
+                        'player': [
+                            _f_player(h_pid, h_name, 'HOME', int(h['has_guest_home'])),
+                            _f_player(a_pid, a_name, 'AWAY', int(h['has_guest_away'])),
+                        ],
+                        'team': [int(h['home_team_id']), int(h['away_team_id'])],
+                        'score': {
+                            'score_1st': [int(h['home_score_1st']), int(h['away_score_1st'])],
+                            'score_2nd': [int(h['home_score_2nd']), int(h['away_score_2nd'])],
+                            'score_ex1st': [int(h['home_score_ex1st']), int(h['away_score_ex1st'])],
+                            'score_ex2nd': [int(h['home_score_ex2nd']), int(h['away_score_ex2nd'])],
+                            'score_pk': [int(h['home_score_pk']), int(h['away_score_pk'])],
+                        },
+                        'match_category': 'FRIENDLY',
+                        'gameend_reason': str(h['gameend_reason'] or 'NORMAL_END'),
+                    })
+            elif game_res_type.strip().upper() in ('QUICKMATCH', 'OC_QUICK', 'QUICK'):
+                rows = self.quickmatch.get_quickmatch_history(target_pid, limit=20)
+                rlist = []
+                for h in rows:
+                    h_pid, a_pid = int(h['home_pid']), int(h['away_pid'])
+                    h_name, a_name = str(h['home_name']), str(h['away_name'])
+
+                    def _q_player(qp_id: int, qp_name: str, qp_side: str, qp_guest: int) -> Dict[str, Any]:
+                        return {
+                            'pid': qp_id,
+                            'npid': npid_map.get(qp_id) or make_default_npid(qp_name),
+                            'xuid': 0,
+                            'xuid_one': 'NotImplement',
+                            'psn_user_id': make_default_psn_user_id(qp_id, qp_name),
+                            'name': qp_name,
+                            'side': qp_side,
+                            'is_com': 'NO',
+                            'cpu_level': 'NORMAL',
+                            'is_beginner': 'NO',
+                            'is_follow': 'NO',
+                            'is_guest': 'YES' if qp_guest else 'NO',
+                        }
+
+                    rlist.append({
+                        'date': int(h['played_at']),
+                        'ex_type': str(h['ex_type'] or 'NONE'),
+                        'pk_flag': str(h['pk_flag'] or ('YES' if (int(h['home_score_pk']) or int(h['away_score_pk'])) else 'NO')),
+                        'no_match': 'NO',
+                        'player': [
+                            _q_player(h_pid, h_name, 'HOME', int(h['has_guest_home'])),
+                            _q_player(a_pid, a_name, 'AWAY', int(h['has_guest_away'])),
+                        ],
+                        'team': [int(h['home_team_id']), int(h['away_team_id'])],
+                        'score': {
+                            'score_1st': [int(h['home_score_1st']), int(h['away_score_1st'])],
+                            'score_2nd': [int(h['home_score_2nd']), int(h['away_score_2nd'])],
+                            'score_ex1st': [int(h['home_score_ex1st']), int(h['away_score_ex1st'])],
+                            'score_ex2nd': [int(h['home_score_ex2nd']), int(h['away_score_ex2nd'])],
+                            'score_pk': [int(h['home_score_pk']), int(h['away_score_pk'])],
+                        },
+                        'match_category': 'QUICKMATCH',
+                        'gameend_reason': str(h['gameend_reason'] or 'NORMAL_END'),
+                    })
+            else:
+                rlist = self.divisions.get_game_results(target_pid, game_res_type=game_res_type, npid_lookup=npid_map)
             return {
                 'msgid': 'CMD_GET_GAMERESULTS',
                 'rqid': rqid,
@@ -1718,6 +2277,62 @@ class PES2018NCLDispatcher:
                 'result': 'NOERR',
                 'rlist_num': len(rlist),
                 'rlist': rlist,
+            }
+
+        if msgid == 'CMD_GET_GAME_SCORE':
+            # Verified in /EBOOT.ELF req=0x0153acac resp=0x0153b0f4..0x0153b6e0
+            # Returns live match score if player is in an active match with live_score;
+            # otherwise returns persisted latest Friendly Match score breakdown from SQLite.
+            with self.lock:
+                sess = self._get_active_session_unlocked(player)
+                ls = sess.get('live_score') if sess else None
+            if isinstance(ls, dict):
+                hs, aw = _to_int(ls.get('home'), 0), _to_int(ls.get('away'), 0)
+                return {
+                    'msgid': 'CMD_GET_GAME_SCORE',
+                    'rqid': rqid,
+                    'client': 'NETCLIENT',
+                    'result': 'NOERR',
+                    'home_score': hs,
+                    'away_score': aw,
+                    'team': 'HOME',
+                    'score': {
+                        'score_1st': hs,
+                        'score_2nd': 0,
+                        'score_ex1st': 0,
+                        'score_ex2nd': 0,
+                        'score_pk': 0,
+                    },
+                }
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            gs = self.friendly.get_last_score_for_pid(target_pid)
+            return {
+                'msgid': 'CMD_GET_GAME_SCORE',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'team': int(gs['team']),
+                'score': dict(gs['score']),
+            }
+
+        if msgid == 'CMD_GET_RANDOMSELECTION_LOTTERY_LIST':
+            # Verified in /EBOOT.ELF req=0x01597594 resp=0x01597ab4..0x01598150
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            compe_id = _to_int(rpc.get('compe_id'), 0)
+            round_id = _to_int(rpc.get('round_id'), 0)
+            lot = self.friendly.get_random_selection_lottery(
+                target_pid,
+                compe_id=compe_id,
+                round_id=round_id,
+            )
+            return {
+                'msgid': 'CMD_GET_RANDOMSELECTION_LOTTERY_LIST',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'gameplayer_list': list(lot['gameplayer_list']),
+                'gameplayer_list_num': int(lot['gameplayer_list_num']),
+                'trade_num': int(lot['trade_num']),
             }
 
         if msgid in ('CMD_GET_DIVISION_RANKING', 'CMD_GET_DIVISION_RANKING_BYID', 'CMD_GET_DIVISION_RANKING_BYID_CLIENT'):
@@ -1882,6 +2497,134 @@ class PES2018NCLDispatcher:
                 'rqid': rqid,
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
+            }
+
+        # ------------------------------------------------------------------
+        # COMPEV (Event / Challenge Cup Competitions — 10 RPCs)
+        # Verified in /EBOOT.ELF .rodata 0x022f20f8..0x022f28d4, 0x022fa57c..0x022fa8b8
+        # ------------------------------------------------------------------
+        if msgid == 'CMD_JOIN_COMPEV_MODE':
+            player['compev_mode'] = str(rpc.get('compe_mode') or 'ONLINE_CHALLENGE').strip().upper()
+            return {
+                'msgid': 'CMD_JOIN_COMPEV_MODE',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_LEAVE_COMPEV_MODE':
+            player.pop('compev_mode', None)
+            return {
+                'msgid': 'CMD_LEAVE_COMPEV_MODE',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_GET_COMPEV_LIST':
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            compe_mode = str(rpc.get('compe_mode') or player.get('compev_mode') or '')
+            list_kind = str(rpc.get('compe_list_kind') or '')
+            cups = self.competitions.list_compev(target_pid, compe_mode=compe_mode, compe_list_kind=list_kind)
+            return {
+                'msgid': 'CMD_GET_COMPEV_LIST',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'compe_num': len(cups),
+                'compe_list': cups,
+            }
+
+        if msgid == 'CMD_GET_COMPEV_INFO':
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            compe_mode = str(rpc.get('compe_mode') or player.get('compev_mode') or '')
+            compe_id = _to_int(rpc.get('compe_id'), 0)
+            compe_data = self.competitions.get_compev_info(target_pid, compe_id=compe_id, compe_mode=compe_mode)
+            return {
+                'msgid': 'CMD_GET_COMPEV_INFO',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'compe_data': compe_data,
+            }
+
+        if msgid == 'CMD_GET_COMPEV_MAINMENU_INFO':
+            target_pid = _to_int(rpc.get('target_pid'), 0) or _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            compe_mode = str(rpc.get('compe_mode') or player.get('compev_mode') or '')
+            compe_log = self.competitions.get_compev_mainmenu_info(target_pid, compe_mode=compe_mode)
+            return {
+                'msgid': 'CMD_GET_COMPEV_MAINMENU_INFO',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'compe_log': compe_log,
+            }
+
+        if msgid == 'CMD_GET_COMPEV_MYENTRY_COMPEID':
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            compe_mode = str(rpc.get('compe_mode') or player.get('compev_mode') or '')
+            cid = self.competitions.get_compev_myentry(target_pid, compe_mode=compe_mode)
+            return {
+                'msgid': 'CMD_GET_COMPEV_MYENTRY_COMPEID',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'compe_id': int(cid),
+            }
+
+        if msgid == 'CMD_JOIN_COMPEV':
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            compe_mode = str(rpc.get('compe_mode') or player.get('compev_mode') or '')
+            compe_id = _to_int(rpc.get('compe_id'), 0)
+            entry = self.competitions.join_compev(target_pid, compe_id=compe_id, compe_mode=compe_mode)
+            player['compev_entry_id'] = int(entry.get('compe_id') or 0)
+            return {
+                'msgid': 'CMD_JOIN_COMPEV',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_LEAVE_COMPEV':
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            compe_mode = str(rpc.get('compe_mode') or player.get('compev_mode') or '')
+            self.competitions.leave_compev(target_pid, compe_mode=compe_mode)
+            player['compev_entry_id'] = 0
+            return {
+                'msgid': 'CMD_LEAVE_COMPEV',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_REENTRY_COMPEV':
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            compe_mode = str(rpc.get('compe_mode') or player.get('compev_mode') or '')
+            compe_id = _to_int(rpc.get('compe_id'), 0)
+            entry = self.competitions.reentry_compev(target_pid, compe_id=compe_id, compe_mode=compe_mode)
+            player['compev_entry_id'] = int(entry.get('compe_id') or 0)
+            return {
+                'msgid': 'CMD_REENTRY_COMPEV',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_SYNC_COMPEV_PROGRESS':
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            compe_mode = str(rpc.get('compe_mode') or player.get('compev_mode') or '')
+            match_entry = rpc.get('match_result') if isinstance(rpc.get('match_result'), dict) else rpc
+            compe_log = self.competitions.sync_compev_progress(
+                target_pid,
+                compe_mode=compe_mode,
+                match_entry=match_entry,
+            )
+            return {
+                'msgid': 'CMD_SYNC_COMPEV_PROGRESS',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'compe_log': compe_log,
             }
 
         if msgid == 'CMD_GET_COMPLG_MYENTRY_COMPEID':
@@ -2218,28 +2961,6 @@ class PES2018NCLDispatcher:
                 'rqid': rqid,
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
-            }
-
-        if msgid == 'CMD_GET_GAME_SCORE':
-            with self.lock:
-                sess = self._get_active_session_unlocked(player)
-                ls = (sess.get('live_score') if sess else None) or {'home': 0, 'away': 0}
-                hs, aw = int(ls.get('home', 0)), int(ls.get('away', 0))
-            return {
-                'msgid': 'CMD_GET_GAME_SCORE',
-                'rqid': rqid,
-                'client': 'NETCLIENT',
-                'result': 'NOERR',
-                'home_score': hs,
-                'away_score': aw,
-                'team': 'HOME',
-                'score': {
-                    'score_1st': hs,
-                    'score_2nd': 0,
-                    'score_ex1st': 0,
-                    'score_ex2nd': 0,
-                    'score_pk': 0,
-                },
             }
 
         if msgid in ('CMD_GET_COMPLG_GOALRANKING', 'CMD_GET_COMPLG_ASSISTRANKING'):
@@ -2668,6 +3389,7 @@ class PES2018NCLDispatcher:
 
         if msgid == 'CMD_LEAVE_LOBBY':
             with self.lock:
+                player['watching_block_match_list'] = False
                 lid = player.get('lobby_id')
                 lob = self.lobbies.get_lobby(str(lid)) if lid else None
                 if lob:
@@ -2707,9 +3429,112 @@ class PES2018NCLDispatcher:
 
         if msgid == 'CMD_LEAVE_BLOCK':
             player['block_id'] = 0
+            player['watching_block_match_list'] = False
             return {
                 'msgid': 'CMD_LEAVE_BLOCK',
                 'rqid': rqid,
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_REQWATCHL_BLOCK_MATCH_LIST':
+            # Verified in /EBOOT.ELF req=0x015b8c08 resp=0x015b9054..0x015ba3f0
+            with self.lock:
+                player['watching_block_match_list'] = True
+                player['block_match_watch_rqid'] = rqid
+                items = [
+                    self._build_block_match_item(rm)
+                    for rm in self.rooms.values()
+                    if rm.get('status') in ('SETENV', 'PLAYING', 'DATASYNC') and self._room_visible_to_player(rm, player)
+                ]
+            return {
+                'msgid': 'CMD_REQWATCHL_BLOCK_MATCH_LIST',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'list_type': 'ADD',
+                'list_num': len(items),
+                'list_key_name': 'room_id',
+                'list_data': items,
+            }
+
+        if msgid == 'CMD_WATCHEND_LOBBY_MATCH_LIST':
+            # Verified string @ /EBOOT.ELF 0x02280710
+            player['watching_block_match_list'] = False
+            return {
+                'msgid': 'CMD_WATCHEND_LOBBY_MATCH_LIST',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_SET_GUEST':
+            # Verified in /EBOOT.ELF req=0x015e19f8..0x015e21f8 resp=0x015e2354
+            raw_has = rpc.get('has_guestplayer', rpc.get('has_guest', 'NO'))
+            has_guest = 'YES' if str(raw_has).strip().upper() in ('YES', 'TRUE', '1') or raw_has is True or raw_has == 1 else 'NO'
+            with self.lock:
+                player['has_guest'] = has_guest
+                if has_guest == 'YES':
+                    player['guest_info'] = self._normalize_guest_info(rpc.get('guest_info'), str(player['name']))
+                else:
+                    player['guest_info'] = None
+                player.setdefault('qm_profile', {})['has_guestplayer'] = has_guest
+                rm = self._get_player_room(player)
+                if rm:
+                    idx = rm['players'].index(player['pid']) if player['pid'] in rm['players'] else 0
+                    side = str((rm.get('entry_map') or {}).get(player['pid'], {}).get('side') or ('HOME' if idx == 0 else 'AWAY'))
+                    pitem = self._build_roomplayer_item(player, idx, rm['owner_pid'], side=side)
+                    for mpid in rm['players']:
+                        if mpid == player['pid']:
+                            continue
+                        peer = self.pid_info.get(mpid)
+                        if peer and peer.get('ip'):
+                            self.pending_pushes.setdefault(peer['ip'], []).append({
+                                'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL',
+                                'rqid': int(peer.get('roomplayerlist_watch_rqid', 1)),
+                                'client': 'NETCLIENT',
+                                'result': 'NOERR',
+                                'list_type': 'UPDATE',
+                                'list_num': 1,
+                                'list_key_name': 'pid',
+                                'list_data': [pitem],
+                            })
+            return {
+                'msgid': 'CMD_SET_GUEST',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_LOST_GUEST':
+            # Verified string @ /EBOOT.ELF 0x022862d4
+            with self.lock:
+                player['has_guest'] = 'NO'
+                player['guest_info'] = None
+                player.setdefault('qm_profile', {})['has_guestplayer'] = 'NO'
+                rm = self._get_player_room(player)
+                if rm:
+                    idx = rm['players'].index(player['pid']) if player['pid'] in rm['players'] else 0
+                    side = str((rm.get('entry_map') or {}).get(player['pid'], {}).get('side') or ('HOME' if idx == 0 else 'AWAY'))
+                    pitem = self._build_roomplayer_item(player, idx, rm['owner_pid'], side=side)
+                    for mpid in rm['players']:
+                        if mpid == player['pid']:
+                            continue
+                        peer = self.pid_info.get(mpid)
+                        if peer and peer.get('ip'):
+                            self.pending_pushes.setdefault(peer['ip'], []).append({
+                                'msgid': 'CMD_REQWATCHL_ROOMPLAYERLIST_NTL',
+                                'rqid': int(peer.get('roomplayerlist_watch_rqid', 1)),
+                                'client': 'NETCLIENT',
+                                'result': 'NOERR',
+                                'list_type': 'UPDATE',
+                                'list_num': 1,
+                                'list_key_name': 'pid',
+                                'list_data': [pitem],
+                            })
+            return {
+                'msgid': 'CMD_LOST_GUEST',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
                 'result': 'NOERR',
             }
 
@@ -2748,21 +3573,57 @@ class PES2018NCLDispatcher:
             return resp
 
         if msgid == 'CMD_GET_GAMERELAY_QUALITYCHECKLIST':
+            # Verified in /EBOOT.ELF req=0x0153e4a0 resp=0x0153e8ec (.rodata 0x022f4000..0x022f4134).
+            # Default safe mode (enable_gamerelay_quality_probe=False) keeps quality_check_data_list=[]
+            # so live PS3 consoles never stall probing UDP 3479 if RTC differs from server time.
+            qlist = self.teamplay.get_gamerelay_quality_list(int(player['pid']))
+            if self.enable_gamerelay_quality_probe:
+                advertise_ip = self.resolve_ip_for_client(client_ip)
+                qc_data_list = [
+                    {
+                        'gamerelay_index': 0,
+                        'ip_addr': advertise_ip,
+                        'port': 3479,
+                        'sg_identifier': '',
+                        'grid': 1,
+                    }
+                ]
+                if not qlist:
+                    qlist = [
+                        {
+                            'gamerelay_index': 0,
+                            'quality': DEFAULT_GAMERELAY_QUALITY,
+                            'last_update': now,
+                        }
+                    ]
+            else:
+                qc_data_list = []
             return {
                 'msgid': 'CMD_GET_GAMERELAY_QUALITYCHECKLIST',
                 'rqid': rqid,
                 'result': 'NOERR',
-                'quality_check_data_list': [],
-                'quality_check_data_num': 0,
-                'quality_threshold_1': 150,
-                'quality_threshold_2': 300,
-                'quality_list': [],
-                'quality_list_num': 0,
+                'quality_check_data_list': qc_data_list,
+                'quality_check_data_num': len(qc_data_list),
+                'quality_threshold_1': GAMERELAY_QUALITY_THRESHOLD_1,
+                'quality_threshold_2': GAMERELAY_QUALITY_THRESHOLD_2,
+                'quality_list': qlist,
+                'quality_list_num': len(qlist),
             }
 
-        if msgid in ('CMD_SET_GAMERELAY_QUALITY', 'CMD_SET_GAMERELAY_MATCH_QUALITY'):
+        if msgid == 'CMD_SET_GAMERELAY_QUALITY':
+            # Verified in /EBOOT.ELF req=0x015dfde0 resp=0x015e078c (.rodata 0x022fd288..0x022fd2a8)
+            self.teamplay.set_gamerelay_quality(int(player['pid']), rpc.get('quality_list'))
             return {
-                'msgid': msgid,
+                'msgid': 'CMD_SET_GAMERELAY_QUALITY',
+                'rqid': rqid,
+                'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_SET_GAMERELAY_MATCH_QUALITY':
+            # Verified in /EBOOT.ELF req=0x015df494 resp=0x015df94c (.rodata 0x022fd23c)
+            self.teamplay.record_gamerelay_match_quality(int(player['pid']), rpc.get('match_quality', ''))
+            return {
+                'msgid': 'CMD_SET_GAMERELAY_MATCH_QUALITY',
                 'rqid': rqid,
                 'result': 'NOERR',
             }
@@ -2777,6 +3638,7 @@ class PES2018NCLDispatcher:
                 if sess and not sess.get('is_quickmatch') and sess.get('status') != 'WAITING':
                     sess['status'] = 'WAITING'
                     sess['game_phase'] = 'WAIT'
+                    self._push_block_match_list_unlocked('DEL', sess)
                     for mpid in sess.get('players', []):
                         prev_side = sess.get('entry_map', {}).get(mpid, {}).get('side', 'HOME')
                         sess.setdefault('entry_map', {})[mpid] = {'entry': 'FALSE', 'side': prev_side}
@@ -3064,9 +3926,12 @@ class PES2018NCLDispatcher:
                     rm.get('pending_entry_notify_pids', set()).discard(player['pid'])
 
                     if not rm['players']:
+                        was_active = rm.get('status') in ('SETENV', 'PLAYING', 'DATASYNC')
                         del_item = self._build_roomlist_item(rm)
                         del self.rooms[rid]
                         self._push_roomlist_watch_unlocked('DEL', del_item, room=rm)
+                        if was_active:
+                            self._push_block_match_list_unlocked('DEL', rm)
                         if player.get('roomlist_watch_rqid') and not player.get('watching_roomlist'):
                             self.pending_pushes.setdefault(client_ip, []).append({
                                 'msgid': 'CMD_REQWATCHL_ROOMLIST',
@@ -3108,7 +3973,10 @@ class PES2018NCLDispatcher:
                             owner_changed = True
                             new_owner_side = str((rm.get('entry_map') or {}).get(rm['owner_pid'], {}).get('side') or 'HOME')
                             new_owner_pitem = self._build_roomplayer_item(new_owner, 0, rm['owner_pid'], side=new_owner_side)
+                        was_active = rm.get('status') in ('SETENV', 'PLAYING', 'DATASYNC')
                         rm['status'] = 'WAITING'
+                        if was_active:
+                            self._push_block_match_list_unlocked('DEL', rm)
                         entries = self._build_room_entries(rm, rm['players'][0])
                         upd_item = self._build_roomlist_item(rm)
                         for mpid in rm['players']:
@@ -3666,6 +4534,8 @@ class PES2018NCLDispatcher:
                                 })
                     if (status_changed or env_changed) and not sess.get('is_quickmatch'):
                         self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess), room=sess)
+                    if status_changed and not sess.get('is_quickmatch'):
+                        self._push_block_match_list_unlocked('ADD', sess)
             return {
                 'msgid': msgid,
                 'rqid': rqid,
@@ -3696,6 +4566,7 @@ class PES2018NCLDispatcher:
                                     })
                             if not sess.get('is_quickmatch'):
                                 self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess), room=sess)
+                                self._push_block_match_list_unlocked('ADD', sess)
                         elif phase == 'WAIT' and (
                             sess.get('status') != 'WAITING'
                             or any(
@@ -3703,6 +4574,7 @@ class PES2018NCLDispatcher:
                                 for e in sess.get('entry_map', {}).values()
                             )
                         ):
+                            was_active = sess.get('status') in ('SETENV', 'PLAYING', 'DATASYNC')
                             sess['status'] = 'WAITING'
                             sess['game_phase'] = 'WAIT'
                             for mpid in sess.get('players', []):
@@ -3731,6 +4603,10 @@ class PES2018NCLDispatcher:
                                     })
                             if not sess.get('is_quickmatch'):
                                 self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess), room=sess)
+                                if was_active:
+                                    self._push_block_match_list_unlocked('DEL', sess)
+                        elif not sess.get('is_quickmatch') and sess.get('status') in ('SETENV', 'PLAYING', 'DATASYNC'):
+                            self._push_block_match_list_unlocked('UPDATE', sess)
             return {
                 'msgid': 'CMD_CHANGE_GAMEPHASE',
                 'rqid': rqid,
@@ -3746,6 +4622,18 @@ class PES2018NCLDispatcher:
             # - In Team Play, CMD_SEND_GAME_RESULT arrives while players are still in
             #   the Match/Result scene, so defer CMD_WATCH_ROOMSTATE(WAITING) until
             #   each PS3 actually returns to lobby via CMD_LEAVE_GAME.
+            if msgid == 'CMD_SEND_GAME_RESULT':
+                _gr_reason = str(rpc.get('gameend_reason') or 'NORMAL_END').strip().upper()
+                _mstate = None
+                if _gr_reason in ('', 'NORMAL_END'):
+                    _mstate = self.core_accounts.record_normal_match(int(player['pid']))
+                elif _gr_reason in ('DISCONN', 'CHEAT', 'DEGRADE', 'DISCONN_P2P', 'DISCONN_SC'):
+                    _mstate = self.core_accounts.record_abnormal_end(
+                        int(player['pid']),
+                        {'reason': _gr_reason, 'is_cheat': 'YES' if _gr_reason == 'CHEAT' else 'NO'},
+                    )
+                if _mstate is not None:
+                    self.divisions.set_player_manner(int(player['pid']), _mstate['manner_grade'], name=str(player['name']))
             with self.lock:
                 sess = self._get_active_session_unlocked(player)
                 if sess and sess.get('is_quickmatch'):
@@ -3820,6 +4708,41 @@ class PES2018NCLDispatcher:
                             sess['addpoint_payload'] = addpoint_payload
                             home_p['last_addpoint_payload'] = addpoint_payload
                             away_p['last_addpoint_payload'] = addpoint_payload
+                    elif msgid == 'CMD_SEND_GAME_RESULT':
+                        pids = list(sess.get('pids', []))
+                        if len(pids) >= 2:
+                            home_pid, away_pid = int(pids[0]), int(pids[1])
+                            home_p = self.pid_info.get(home_pid, player)
+                            away_p = self.pid_info.get(away_pid, player)
+                            hs = _to_int(rpc.get('home_score'), 0)
+                            aw = _to_int(rpc.get('away_score'), 0)
+                            ht = _to_int(rpc.get('home_team_id'), 0) or _to_int(home_p.get('qm_profile', {}).get('base_team_id'), 101)
+                            at = _to_int(rpc.get('away_team_id'), 0) or _to_int(away_p.get('qm_profile', {}).get('base_team_id'), 101)
+                            reason = str(rpc.get('gameend_reason') or 'NORMAL_END')
+                            ex_type = str(rpc.get('ex_type') or 'NONE')
+                            pk_flag = str(rpc.get('pk_flag') or 'NO')
+                            mid = int(sess.get('match_id') or self.next_match_id)
+                            sb = rpc.get('score') if isinstance(rpc.get('score'), dict) else None
+                            gh = str((home_p.get('qm_profile') or {}).get('has_guestplayer') or home_p.get('has_guest') or 'NO').strip().upper() in ('YES', 'TRUE', '1')
+                            ga = str((away_p.get('qm_profile') or {}).get('has_guestplayer') or away_p.get('has_guest') or 'NO').strip().upper() in ('YES', 'TRUE', '1')
+                            self.quickmatch.record_quickmatch_result(
+                                match_id=mid,
+                                matching_type=mtype or 'OC_QUICK',
+                                home_pid=home_pid,
+                                home_name=str(home_p.get('name') or ''),
+                                home_team_id=ht,
+                                away_pid=away_pid,
+                                away_name=str(away_p.get('name') or ''),
+                                away_team_id=at,
+                                home_score=hs,
+                                away_score=aw,
+                                score_breakdown=sb,
+                                has_guest_home=gh,
+                                has_guest_away=ga,
+                                gameend_reason=reason,
+                                ex_type=ex_type,
+                                pk_flag=pk_flag,
+                            )
                     self._cleanup_quickmatch_unlocked(player['pid'], unpair_opponent=False)
                 elif sess and not sess.get('is_quickmatch'):
                     is_tp = self._is_teamplay_room(sess)
@@ -3903,7 +4826,57 @@ class PES2018NCLDispatcher:
                                 'state': 'WAITING',
                             })
                     else:
+                        if msgid == 'CMD_SEND_GAME_RESULT':
+                            rm_players = list(sess.get('players') or [])
+                            entry_map = sess.get('entry_map') or {}
+                            teams_map = sess.get('teams') or {}
+                            home_pid = int(sess.get('owner_pid') or (rm_players[0] if rm_players else player['pid']))
+                            away_pid = 0
+                            for mpid in rm_players:
+                                mside = str((entry_map.get(mpid) or {}).get('side') or '').upper()
+                                if mside == 'HOME':
+                                    home_pid = int(mpid)
+                                    break
+                            for mpid in rm_players:
+                                if int(mpid) != home_pid:
+                                    away_pid = int(mpid)
+                                    break
+                            home_p = self.pid_info.get(home_pid, player)
+                            away_p = self.pid_info.get(away_pid, {}) if away_pid else {}
+                            h_team = _to_int(rpc.get('home_team_id'), 0) or _to_int(teams_map.get(home_pid), 101)
+                            a_team = _to_int(rpc.get('away_team_id'), 0) or _to_int(teams_map.get(away_pid), 101)
+                            hs = _to_int(rpc.get('home_score'), 0)
+                            aw = _to_int(rpc.get('away_score'), 0)
+                            self.friendly.record_friendly_match(
+                                match_id=int(sess.get('match_id') or 0),
+                                room_id=int(sess.get('room_id') or 0),
+                                room_name=str(sess.get('name') or ''),
+                                lobby_id=_to_int(sess.get('lobby_id'), 1),
+                                block_id=_to_int(sess.get('block_id'), 1),
+                                home_pid=home_pid,
+                                home_name=str(home_p.get('name') or ''),
+                                home_team_id=h_team,
+                                away_pid=away_pid,
+                                away_name=str(away_p.get('name') or ''),
+                                away_team_id=a_team,
+                                home_score=hs,
+                                away_score=aw,
+                                home_score_1st=_to_int(rpc['home_score_1st'], hs) if 'home_score_1st' in rpc else None,
+                                home_score_2nd=_to_int(rpc.get('home_score_2nd'), 0),
+                                home_score_ex1st=_to_int(rpc.get('home_score_ex1st'), 0),
+                                home_score_ex2nd=_to_int(rpc.get('home_score_ex2nd'), 0),
+                                home_score_pk=_to_int(rpc.get('home_score_pk'), 0),
+                                away_score_1st=_to_int(rpc['away_score_1st'], aw) if 'away_score_1st' in rpc else None,
+                                away_score_2nd=_to_int(rpc.get('away_score_2nd'), 0),
+                                away_score_ex1st=_to_int(rpc.get('away_score_ex1st'), 0),
+                                away_score_ex2nd=_to_int(rpc.get('away_score_ex2nd'), 0),
+                                away_score_pk=_to_int(rpc.get('away_score_pk'), 0),
+                                gameend_reason=str(rpc.get('gameend_reason') or 'NORMAL_END'),
+                                has_guest_home=str(home_p.get('has_guest', 'NO')).upper() == 'YES',
+                                has_guest_away=str(away_p.get('has_guest', 'NO')).upper() == 'YES',
+                            )
                         if sess.get('status') != 'WAITING':
+                            was_active = sess.get('status') in ('SETENV', 'PLAYING', 'DATASYNC')
                             sess['status'] = 'WAITING'
                             sess['game_phase'] = 'WAIT'
                             for mpid in sess.get('players', []):
@@ -3931,6 +4904,8 @@ class PES2018NCLDispatcher:
                                         'state': 'WAITING',
                                     })
                             self._push_roomlist_watch_unlocked('UPDATE', self._build_roomlist_item(sess), room=sess)
+                            if was_active:
+                                self._push_block_match_list_unlocked('DEL', sess)
                         else:
                             own_entry = sess.get('entry_map', {}).get(player['pid'], {})
                             if str(own_entry.get('entry', 'FALSE')).upper() == 'TRUE':
@@ -4018,7 +4993,8 @@ class PES2018NCLDispatcher:
         # ------------------------------------------------------------------
         if msgid == 'CMD_GET_QUICKMATCHOPTION':
             # Verified @ va=0x01596c5c: all 6 option fields are STR
-            opts = player['qm_options']
+            opts = self.quickmatch.get_options(int(player['pid']))
+            player['qm_options'] = dict(opts)
             return {
                 'msgid': 'CMD_GET_QUICKMATCHOPTION',
                 'rqid': rqid,
@@ -4032,13 +5008,28 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_SET_QUICKMATCHOPTION':
-            for k in ('is_pass_level', 'rating_level', 'team_class', 'ping_level', 'is_team_power_lv', 'is_league'):
-                if isinstance(rpc.get(k), str):
-                    player['qm_options'][k] = rpc[k]
+            updated = self.quickmatch.set_options(int(player['pid']), rpc)
+            player['qm_options'] = dict(updated)
             return {
                 'msgid': 'CMD_SET_QUICKMATCHOPTION',
                 'rqid': rqid,
                 'result': 'NOERR',
+            }
+
+        if msgid == 'CMD_GET_BEGINNERRATING':
+            # Verified in /EBOOT.ELF: string @ 0x0227da18 (cmd-table 0x02280f9c idx 135),
+            # 0 .text references in 0x00010000..0x02000000. Forward-compatible handler.
+            target_pid = _to_int(rpc.get('pid'), 0) or int(player['pid'])
+            target_name = str(self.pid_info.get(target_pid, player).get('name') or player['name'])
+            stats = self.divisions.get_player_stats(target_pid, target_name)
+            total_matches = int(stats.get('match_num', 0)) + self.quickmatch.count_quickmatch_matches(target_pid)
+            return {
+                'msgid': 'CMD_GET_BEGINNERRATING',
+                'rqid': rqid,
+                'client': 'NETCLIENT',
+                'result': 'NOERR',
+                'rating': int(stats['rating']),
+                'is_beginner': 'YES' if total_matches < 5 else 'NO',
             }
 
         if msgid == 'CMD_START_MATCHING':
@@ -4051,10 +5042,21 @@ class PES2018NCLDispatcher:
                 for k in (
                     'base_team_id', 'team_name', 'team_power', 'team_power_lv',
                     'ml_team_name', 'ml_base_team_id', 'league', 'is_pes_league_mode',
-                    'has_guestplayer', 'division', 'rating', 'manner', 'region',
+                    'has_guestplayer', 'guest_info', 'division', 'rating', 'manner', 'region',
                 ):
                     if k in rpc and rpc[k] is not None:
                         qmp[k] = rpc[k]
+
+                qmf = {}
+                for k in (
+                    'pass_level', 'is_pass_level', 'is_coach_mode',
+                    'rating_level', 'ping_level', 'class_type',
+                    'use_team_class_type', 'is_team_power_lv',
+                    'retry_num', 'is_good_reputation', 'is_league',
+                ):
+                    if k in rpc and rpc[k] is not None:
+                        qmf[k] = rpc[k]
+                player['qm_filters'] = qmf
 
                 matching_type = str(rpc.get('matching_type', 'OC_QUICK'))
                 compe_id = (
@@ -4077,7 +5079,7 @@ class PES2018NCLDispatcher:
                 for i in range(len(same_mode)):
                     for j in range(i + 1, len(same_mode)):
                         cand1, cand2 = same_mode[i], same_mode[j]
-                        if not self.divisions.is_rejected_pair(cand1, cand2):
+                        if self._candidates_compatible_unlocked(cand1, cand2):
                             paired_pair = (cand1, cand2)
                             break
                     if paired_pair is not None:
@@ -4206,15 +5208,17 @@ class PES2018NCLDispatcher:
             }
 
         if msgid == 'CMD_WATCH_MATCHING_CONDITION':
+            with self.lock:
+                cond = self._compute_matching_condition_unlocked(player)
             return {
                 'msgid': 'CMD_WATCH_MATCHING_CONDITION',
                 'rqid': rqid,
                 'client': 'NETCLIENT',
                 'result': 'NOERR',
-                'rating_min': 0,
-                'rating_max': 9999,
-                'manner_min': 'C',
-                'manner_max': 'AAA',
+                'rating_min': int(cond['rating_min']),
+                'rating_max': int(cond['rating_max']),
+                'manner_min': str(cond['manner_min']),
+                'manner_max': str(cond['manner_max']),
             }
 
         if msgid == 'CMD_WATCH_MATCHING':
@@ -4352,6 +5356,21 @@ class PES2018NCLDispatcher:
                     'result': 'NOERR',
                     'game_env': dict(sess['gameenv']) if sess else {'gametime': 10, 'pkOnOff': 'ON'},
                 }
+
+        if msgid == 'CMD_SET_GAMETEAM':
+            team_id = _to_int(rpc.get('team_id'), 0)
+            with self.lock:
+                sess = self._get_active_session_unlocked(player)
+                if sess and team_id > 0:
+                    sess.setdefault('teams', {})[int(player['pid'])] = team_id
+                    if not sess.get('is_quickmatch') and sess.get('status') in ('SETENV', 'PLAYING', 'DATASYNC'):
+                        self._push_block_match_list_unlocked('UPDATE', sess)
+            return {
+                'msgid': 'CMD_SET_GAMETEAM',
+                'rqid': rqid,
+                'client': str(rpc.get('client') or 'NETCLIENT'),
+                'result': 'NOERR',
+            }
 
         if msgid == 'CMD_SET_LANGUAGE':
             if isinstance(rpc.get('lang'), str) and rpc['lang'].strip():

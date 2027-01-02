@@ -39,6 +39,8 @@ Dokumen ini merangkum hasil audit `/EBOOT.ELF` (Patch 1.05.02) via Ghidra MCP se
 1. `tp_position_ratings (pid, position, rating, game_count, updated_at)` — `PRIMARY KEY (pid, position)`.
 2. `tp_role_ratings (pid, role, rating, game_count, updated_at)` — `PRIMARY KEY (pid, role)`.
 3. `tp_match_history (id, room_id, match_id, pid, player_name, vs_com, side, home_score, away_score, gameend_reason, played_at)` — index `(match_id, pid)` untuk pencegahan duplikasi hasil.
+4. `tp_gamerelay_quality (pid, gamerelay_index, quality, last_update)` — `PRIMARY KEY (pid, gamerelay_index)`, menyimpan hasil pengukuran kualitas GameRelay (`CMD_SET_GAMERELAY_QUALITY`) untuk `CMD_GET_GAMERELAY_QUALITYCHECKLIST` dan flag `is_quality_bad`.
+5. `tp_gamerelay_match_quality (id, pid, match_quality, measured_at)` — log audit kualitas pertandingan (`CMD_SET_GAMERELAY_MATCH_QUALITY`).
 
 ---
 
@@ -48,6 +50,7 @@ Dokumen ini merangkum hasil audit `/EBOOT.ELF` (Patch 1.05.02) via Ghidra MCP se
   - Diset `False` saat `OPEN ch=0x05` dan `True` saat `CLOSE ch=0x05`.
   - Saat handshake `7B`/`18B` baru tiba, sesi lama dari IP yang sama **dan** port berbeda **hanya** dibersihkan bila `ch05_closed == True`. Ini aman untuk 2+ PS3 di belakang shared NAT karena sesi aktif (`ch05_closed == False`) tidak pernah disentuh.
 - Skalabilitas **22 pemain** diverifikasi lewat simulasi unit test penuh: 22 `node_id` unik dalam `2..31`, payload topologi `Ch 0x05` tepat 23 byte, broadcast self-echo `Ch 0x09` 1-byte (`0xFB`) diterima semua 22 node, dan unicast `Ch 0x0e` hanya diterima tujuan.
+- Dukungan **Guest lokal (`extra_flag > 0`)** pada `Ch 0x09`: saat `guest_lookup(ip)` bernilai `True` (tersambung ke `PES2018NCLDispatcher.has_guest_for_ip` via `CMD_SET_GUEST` / `CMD_LOST_GUEST`) dan klien mengirim paket `>= 2B` yang sudah berheader `(node_id << 3) | extra_slot`, server mempertahankan 3 bit `extra_slot` tanpa *double-prepend*; jalur 1-pemain (`extra_flag == 0`) tetap identik.
 
 ---
 
@@ -57,10 +60,13 @@ Dokumen ini merangkum hasil audit `/EBOOT.ELF` (Patch 1.05.02) via Ghidra MCP se
 - **Dugaan (perlu dikonfirmasi saat tes live PS3 berikutnya):**
   1. Skala pasti nilai default `teamlobby_game_rating_border_normal` (`500`) dan `teamlobby_game_rating_border_hard` (`700`) perlu dicocokkan dengan payload live `CMD_SET_POSITION_RATING` setelah match 11v11 selesai.
   2. Nama field target pada request `CMD_SEND_KICK_REQUEST` (saat ini server menerima `target_pid` / `kick_pid` / `pid` secara defensif).
-  3. Dukungan guest lokal (`enable_guest='YES'` / `extra_flag > 0` pada header 1B `Ch 0x09`) belum diimplementasikan karena fokus saat ini 1 pemain per PS3 (`extra_flag=0`).
 
 ---
 
 ## 6. Hasil Verifikasi
 
-- `python -m tests.verify_pes2018` (cwd: `back-end`) — seluruh **42/42** test lulus (`OK`), termasuk `test_35_teamplay_fase1_schema_isolation_and_fase2_persistence` dan `test_36_teamplay_fase3_kick_host_migration_and_fase4_gamerelay_22p`.
+- `python -m tests.verify_pes2018` (cwd: `back-end`) — seluruh **45/45** test lulus (`OK`), termasuk `test_35_teamplay_fase1_schema_isolation_and_fase2_persistence`, `test_36_teamplay_fase3_kick_host_migration_and_fase4_gamerelay_22p`, dan `test_39_teamplay_guest_ch09_extra_flag_and_gamerelay_quality_check`.
+
+## Pembaruan Pengamanan `CMD_GET_GAMERELAY_QUALITYCHECKLIST` (2027-01-02)
+- Default live-PS3 aman (`enable_gamerelay_quality_probe=False` pada `PES2018NCLDispatcher`) mengembalikan `quality_check_data_list=[]` agar PS3 tidak mengirim probe UDP kualitas yang format balasannya belum diverifikasi ke port `3479` (terutama bila jam RTC PS3 berbeda dari server).
+- Persistensi `CMD_SET_GAMERELAY_QUALITY`, `CMD_SET_GAMERELAY_MATCH_QUALITY`, dan flag `is_quality_bad` tetap aktif penuh; iklan probe `advertise_ip:3479` dapat diaktifkan secara opt-in via `enable_gamerelay_quality_probe=True`.

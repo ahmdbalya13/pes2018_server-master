@@ -75,3 +75,31 @@ Result  : Ran 40 tests in 5.785s — OK (exit code 0)
 - [ ] Catat log live `CMD_ADD_SCORE` / `CMD_ADD_FOUL` (jika dikirim PS3) untuk mencocokkan nama key persis di payload live.
 - [ ] Picu `advance_complg_to_playoff(1, max_qualifiers=...)` setelah minimal 2 peserta punya hasil Qualifying, lalu uji `END_PRE`, `PLAYOFF_MATCH_NTL`, `TOURNAMENT`, pertandingan hingga `FINAL`, `END_PLAYOFF`, dan `COMMENDATION_DATA`.
 - [ ] Uji regresi singkat Friendly 1v1, Quick Match, dan Online Divisions.
+
+
+---
+
+## Pembaruan Rekonstruksi Penuh: Auto-Scheduler, Admin API, & `COMPEV` (2027-01-02)
+
+### Fakta Terverifikasi `/EBOOT.ELF` (Ghidra MCP)
+10 RPC `COMPEV` (Event / Challenge Cup):
+- `CMD_GET_COMPEV_INFO` (`0x0227db58`, factory `0x02271708` @ `0x00b5ccb4`, `.rodata 0x022f20f8`)
+- `CMD_GET_COMPEV_LIST` (`0x0227db70`, factory `0x022716fc` @ `0x00b5afdc`, `.rodata 0x022f24f4`, xref `0x01520eb0`)
+- `CMD_GET_COMPEV_MAINMENU_INFO` (`0x0227db88`, factory `0x02271714` @ `0x00b82ec8`, `.rodata 0x022f2774`)
+- `CMD_GET_COMPEV_MYENTRY_COMPEID` (`0x0227dba8`, factory `0x022716f0` @ `0x00b5bddc`, `.rodata 0x022f2894`)
+- `CMD_JOIN_COMPEV` (`0x0227f078`, factory `0x022716e4` @ `0x00b5d8b0`, `.rodata 0x022fa57c`)
+- `CMD_JOIN_COMPEV_MODE` (`0x0227f120`, factory `0x022716d8` @ `0x00b7f830`, `.rodata 0x022fa5c4`)
+- `CMD_LEAVE_COMPEV` (`0x0227f450`, factory `0x0227172c` @ `0x00b75770`, `.rodata 0x022fa884`)
+- `CMD_LEAVE_COMPEV_MODE` (`0x0227f480`, factory `0x02271720` @ `0x00b82b58`, `.rodata 0x022fa8b8`)
+- `CMD_REENTRY_COMPEV` (`0x0227f6e0`, cmd-table `0x02282040`) — **Fakta:** tanpa factory entry; didukung untuk kompatibilitas maju.
+- `CMD_SYNC_COMPEV_PROGRESS` (`0x02280458`, cmd-table `0x02282acc`) — **Fakta:** tanpa factory entry; didukung untuk sinkronisasi progres cup.
+
+### Implementasi & Verifikasi
+- **COMPLG Auto-Scheduler & Admin HTTP API:**
+  - Ditambahkan di [`competition_manager.py`](file:///d:/KerjoanLer/pes2018_server-master/back-end/game/competition_manager.py): `get_due_qualifying_competitions()`, `update_competition_schedule()`, `reset_competition_to_qualifying()`, `list_admin_competitions()`, serta auto-refresh window dibatasi hanya saat peserta `< 2` agar jadwal Qualifying -> Playoff berjalan otomatis.
+  - Ditambahkan di [`ncl_rpc_handlers.py`](file:///d:/KerjoanLer/pes2018_server-master/back-end/core/ncl_rpc_handlers.py): `tick_complg_scheduler()`.
+  - Ditambahkan di [`server.py`](file:///d:/KerjoanLer/pes2018_server-master/back-end/core/server.py): `GET /api/admin/competitions`, `POST /api/admin/competitions` (`advance_playoff`, `tick_scheduler`, `update_schedule`, `reset`), dan thread daemon `_run_complg_scheduler` (interval 15 detik).
+- **`COMPEV` (10 RPC + SQLite WAL):**
+  - Tabel baru `compev_competitions` (seeded `101`: `G442 Online Challenge Cup`, `102`: `G442 VS COM Challenge Cup`) dan `compev_entries`.
+  - Seluruh 10 handler terpasang di [`ncl_rpc_handlers.py`](file:///d:/KerjoanLer/pes2018_server-master/back-end/core/ncl_rpc_handlers.py).
+- Unit test baru: `test_42_online_competition_autoscheduler_admin_api_and_compev` di [`verify_pes2018.py`](file:///d:/KerjoanLer/pes2018_server-master/back-end/tests/verify_pes2018.py).

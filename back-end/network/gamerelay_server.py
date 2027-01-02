@@ -492,11 +492,13 @@ class GameRelayHandler:
         log_dir: Optional[str] = None,
         session_key: bytes = OUTER_KX_KEY,
         teamplay_room_lookup: Optional[Callable[[str], Optional[int]]] = None,
+        guest_lookup: Optional[Callable[[str], bool]] = None,
         enable_tick_thread: bool = True,
     ):
         self.log_dir = log_dir
         self.session_key = session_key
         self.teamplay_room_lookup = teamplay_room_lookup
+        self.guest_lookup = guest_lookup
         self._enable_tick_thread = enable_tick_thread
         self._lock = threading.Lock()
         self._peers: Dict[Tuple[str, int], Dict[str, Any]] = {}
@@ -595,6 +597,15 @@ class GameRelayHandler:
         except Exception as exc:
             logging.debug('[GameRelay:3479] Team Play room lookup failed: %s', exc)
             return None
+
+    def _has_local_guest(self, ip: str) -> bool:
+        if self.guest_lookup is None:
+            return False
+        try:
+            return bool(self.guest_lookup(ip))
+        except Exception as exc:
+            logging.debug('[GameRelay:3479] Guest lookup failed: %s', exc)
+            return False
 
     def _allocate_node_id_unlocked(
         self,
@@ -1138,7 +1149,18 @@ class GameRelayHandler:
         if ch in BROADCAST_RAW_CHANNELS:
             if not item:
                 return
-            out_item = bytes([(sess.node_id & 0x1F) << 3]) + item
+            # For >1 local player (guest active, extra_flag > 0 per 0x00d14348..0x00d14374),
+            # C->S already prepends 1B header: (self_node_id << 3) | (extra_slot & 0x07).
+            # Preserve extra_slot instead of double-prepending.
+            if (
+                self._has_local_guest(sess.addr[0])
+                and len(item) >= 2
+                and ((item[0] >> 3) & 0x1F) == (sess.node_id & 0x1F)
+            ):
+                extra_slot = item[0] & 0x07
+                out_item = bytes([((sess.node_id & 0x1F) << 3) | extra_slot]) + item[1:]
+            else:
+                out_item = bytes([(sess.node_id & 0x1F) << 3]) + item
             for target in self._sessions.values():
                 if target.room_id == sess.room_id:
                     if ch in target.opened_channels:

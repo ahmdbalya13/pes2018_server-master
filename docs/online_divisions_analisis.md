@@ -108,3 +108,22 @@ Result  : Ran 37 tests in 4.418s — OK (exit code 0)
 - [ ] Uji blokir lawan (`CMD_SET_MATCHREJECTPID`) lalu unblock.
 - [ ] Uji akhir musim (`CMD_FINISH_SEASON`) setelah 10 laga, dan rekam log `CMD_SEND_GAME_RESULT` untuk kasus abnormal (DC/forfeit/extra-time/PK) guna menutup `unk_280bb9af...`.
 - [ ] Uji regresi singkat Friendly Match 1v1 & Quick Match.
+
+
+---
+
+## Pembaruan Rekonstruksi Penuh (2027-01-02)
+
+### Fakta Terverifikasi `/EBOOT.ELF` (Ghidra MCP)
+- **`CMD_GET_OFTEN_USED_TEAM_LIST`** (`0x0227eb68`, factory `0x02271270` `CommandObjectCmdGetOftenUsedTeamList::CreateObject` @ `0x00b985c8`, `.rodata 0x022f86b4`, `.text 0x01581500`):
+  - Resp: `used_team_id_list` (array `uint32` — loop `0x015815dc`), `used_team_id_list_num` (int), `last_used_team_id` (int).
+- **`CMD_GET_HEROSTATS`** (`0x0227e1b8`, factory `0x02270ae4` `CommandObjectCmdGetHerostats::CreateObject` @ `0x00b7e0c4`, `.rodata 0x022f4418..0x022f457f`):
+  - Resp (13 field): `total_match_num`, `is_current_match_win`, `is_current_match_lose`, `division_match_num`, `division_win_num`, `myclub_division_match_num`, `myclub_division_win_num`, `myclub_division_sim_match_num`, `myclub_division_sim_win_num`, `total_win_num`, `total_lose_num`, `total_goal_num`, `total_lostgoal_num`.
+- **`CMD_SET_TRACKRECORD`** (`0x02280360`, cmd-table `0x022829e8` dengan `w2=0xffffffff`):
+  - **Fakta:** Tidak memiliki factory entry dan tidak memiliki pool serializer `.rodata`.
+  - **Dugaan:** Tidak dikompilasi aktif pada klien PS3 `1.05.02`. Handler forward-compatible tetap disediakan di SQLite (`division_track_records`).
+
+### Implementasi & Verifikasi
+- Ditambahkan pada [`division_manager.py`](file:///d:/KerjoanLer/pes2018_server-master/back-end/game/division_manager.py): tabel `division_track_records`, `get_often_used_team_list()`, `get_herostats()`, `set_track_record()`, `get_track_record()`.
+- Ditambahkan pada [`ncl_rpc_handlers.py`](file:///d:/KerjoanLer/pes2018_server-master/back-end/core/ncl_rpc_handlers.py): wiring riil `CMD_GET_OFTEN_USED_TEAM_LIST`, `CMD_GET_HEROSTATS` (gabungan Divisions + Quick Match), dan `CMD_SET_TRACKRECORD`.
+- Unit test baru: `test_41_online_divisions_often_used_herostats_and_trackrecord` di [`verify_pes2018.py`](file:///d:/KerjoanLer/pes2018_server-master/back-end/tests/verify_pes2018.py).

@@ -285,6 +285,12 @@ class OnlineDivisionManager:
                     created_at INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(pid, reject_pid)
                 );
+
+                CREATE TABLE IF NOT EXISTS division_track_records (
+                    pid INTEGER PRIMARY KEY,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at INTEGER NOT NULL DEFAULT 0
+                );
                 """
             )
             conn.commit()
@@ -344,6 +350,19 @@ class OnlineDivisionManager:
             )
             conn.commit()
             return dict(self._ensure_player_unlocked(conn, pid, name))
+
+    def set_player_manner(self, pid: int, manner: str, name: str = '') -> None:
+        """Sync dynamic courtesy/manner grade into division_seasons.manner."""
+        grade = str(manner or 'A').strip().upper()
+        if grade not in ('AAA', 'AA', 'A', 'B', 'C'):
+            grade = 'A'
+        with self.lock, self._connect() as conn:
+            self._ensure_player_unlocked(conn, pid, name)
+            conn.execute(
+                'UPDATE division_seasons SET manner = ?, updated_at = ? WHERE pid = ?',
+                (grade, int(time.time()), int(pid)),
+            )
+            conn.commit()
 
     def get_player_stats(self, pid: int, name: str = '') -> Dict[str, Any]:
         with self.lock, self._connect() as conn:
@@ -991,3 +1010,131 @@ class OnlineDivisionManager:
                 (a, b, b, a),
             ).fetchone()
         return row is not None
+
+    def get_often_used_team_list(self, pid: int, limit: int = 10) -> Dict[str, Any]:
+        """Return frequency-ranked team IDs & last used team ID from division_match_history."""
+        pid_i = int(pid)
+        lim = max(1, min(int(limit or 10), 50))
+        with self.lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT my_team_id, COUNT(*) AS cnt, MAX(played_at) AS last_ts
+                FROM division_match_history
+                WHERE pid = ? AND my_team_id > 0
+                GROUP BY my_team_id
+                ORDER BY cnt DESC, last_ts DESC, my_team_id ASC
+                LIMIT ?
+                """,
+                (pid_i, lim),
+            ).fetchall()
+            last_row = conn.execute(
+                """
+                SELECT my_team_id FROM division_match_history
+                WHERE pid = ? AND my_team_id > 0
+                ORDER BY played_at DESC, id DESC
+                LIMIT 1
+                """,
+                (pid_i,),
+            ).fetchone()
+        team_ids = [int(r['my_team_id']) for r in rows]
+        last_tid = int(last_row['my_team_id']) if last_row else 0
+        return {
+            'used_team_id_list': team_ids,
+            'used_team_id_list_num': len(team_ids),
+            'last_used_team_id': last_tid,
+        }
+
+    def get_herostats(
+        self,
+        pid: int,
+        name: str = '',
+        extra_matches: int = 0,
+        extra_wins: int = 0,
+        extra_losses: int = 0,
+        extra_goals: int = 0,
+        extra_lost_goals: int = 0,
+    ) -> Dict[str, Any]:
+        """Return the 13 exact CMD_GET_HEROSTATS fields verified at /EBOOT.ELF 0x022f4418."""
+        pid_i = int(pid)
+        with self.lock, self._connect() as conn:
+            row = self._ensure_player_unlocked(conn, pid_i, name)
+            last_row = conn.execute(
+                """
+                SELECT win_lose FROM division_match_history
+                WHERE pid = ?
+                ORDER BY played_at DESC, id DESC
+                LIMIT 1
+                """,
+                (pid_i,),
+            ).fetchone()
+        div_wins = int(row['total_wins'])
+        div_losses = int(row['total_losses'])
+        div_draws = int(row['total_draws'])
+        div_matches = div_wins + div_losses + div_draws
+        last_wl = str(last_row['win_lose']).upper() if last_row else ''
+        return {
+            'total_match_num': div_matches + int(extra_matches),
+            'is_current_match_win': 'YES' if last_wl == 'WIN' else 'NO',
+            'is_current_match_lose': 'YES' if last_wl == 'LOSE' else 'NO',
+            'division_match_num': div_matches,
+            'division_win_num': div_wins,
+            'myclub_division_match_num': 0,
+            'myclub_division_win_num': 0,
+            'myclub_division_sim_match_num': 0,
+            'myclub_division_sim_win_num': 0,
+            'total_win_num': div_wins + int(extra_wins),
+            'total_lose_num': div_losses + int(extra_losses),
+            'total_goal_num': int(row['total_goals']) + int(extra_goals),
+            'total_lostgoal_num': int(row['total_lost_goals']) + int(extra_lost_goals),
+        }
+
+    def set_track_record(self, pid: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Persist forward-compatible CMD_SET_TRACKRECORD payload (merged JSON per pid)."""
+        pid_i = int(pid)
+        now = int(time.time())
+        filtered = {
+            str(k): v
+            for k, v in (payload or {}).items()
+            if str(k) not in ('msgid', 'rqid', 'client')
+        }
+        with self.lock, self._connect() as conn:
+            cur = conn.execute(
+                'SELECT payload_json FROM division_track_records WHERE pid = ?',
+                (pid_i,),
+            ).fetchone()
+            merged: Dict[str, Any] = {}
+            if cur and cur['payload_json']:
+                try:
+                    loaded = json.loads(cur['payload_json'])
+                    if isinstance(loaded, dict):
+                        merged.update(loaded)
+                except Exception:
+                    pass
+            merged.update(filtered)
+            conn.execute(
+                """
+                INSERT INTO division_track_records (pid, payload_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(pid) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    updated_at = excluded.updated_at
+                """,
+                (pid_i, json.dumps(merged, default=str), now),
+            )
+            conn.commit()
+            return merged
+
+    def get_track_record(self, pid: int) -> Dict[str, Any]:
+        with self.lock, self._connect() as conn:
+            cur = conn.execute(
+                'SELECT payload_json FROM division_track_records WHERE pid = ?',
+                (int(pid),),
+            ).fetchone()
+            if cur and cur['payload_json']:
+                try:
+                    loaded = json.loads(cur['payload_json'])
+                    if isinstance(loaded, dict):
+                        return loaded
+                except Exception:
+                    pass
+        return {}

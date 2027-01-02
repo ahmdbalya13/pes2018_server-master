@@ -21,10 +21,13 @@ from config.config import DNS_CONFIG, GAME_CONFIG, SERVER_CONFIG, get_local_lan_
 from core.error_tracker import ErrorTracker
 from core.gate_server import PES2018GateServer
 from game.competition_manager import OnlineCompetitionManager
+from game.core_account_manager import CoreAccountManager
 from game.division_manager import OnlineDivisionManager
+from game.friendly_manager import FriendlyMatchManager
 from game.lobby_manager import LobbyManager
 from game.match_manager import MatchManager
 from game.profile_store import PlayerProfileStore
+from game.quickmatch_manager import QuickMatchManager
 from game.subscription_store import SubscriptionStore
 from game.teamplay_manager import TeamPlayManager
 from network.dns_server import LocalDNS, SimpleDNSServer
@@ -50,6 +53,9 @@ class PES2018ServerState:
         self.divisions = OnlineDivisionManager(db_path=self.profiles.db_path)
         self.competitions = OnlineCompetitionManager(db_path=self.profiles.db_path)
         self.teamplay = TeamPlayManager(db_path=self.profiles.db_path)
+        self.core_accounts = CoreAccountManager(db_path=self.profiles.db_path)
+        self.friendly = FriendlyMatchManager(db_path=self.profiles.db_path)
+        self.quickmatch = QuickMatchManager(db_path=self.profiles.db_path)
         self.lobbies = LobbyManager()
         self.matches = MatchManager()
         self.local_ip = (local_ip or DNS_CONFIG.get('local_ip') or '').strip() or get_local_lan_ip()
@@ -536,13 +542,23 @@ def make_handler(state: PES2018ServerState):
                 return
 
             if msgid == 'CMD_GET_AVATAR_HTTP':
+                try:
+                    target_pid = int(str(params.get('pid', 0) or 0).strip())
+                except (TypeError, ValueError):
+                    target_pid = 0
+                if target_pid <= 0:
+                    dispatcher = getattr(state, 'ncl_dispatcher', None)
+                    if dispatcher is not None:
+                        p = dispatcher._get_or_assign_player(client_ip)
+                        target_pid = int(p['pid'])
+                av = state.core_accounts.get_avatar(target_pid)
                 self._send_json({
                     'msgid': 'CMD_GET_AVATAR_HTTP',
                     'rqid': rqid,
                     'result': 'NOERR',
-                    'avatar_data_size': 0,
-                    'avatar_data': '',
-                    'avatar_md5': '',
+                    'avatar_data_size': int(av['avatar_data_size']),
+                    'avatar_data': str(av['avatar_data']),
+                    'avatar_md5': str(av['avatar_md5']),
                 }, status=200)
                 return
 
@@ -685,6 +701,10 @@ def make_handler(state: PES2018ServerState):
 
             if path == '/api/admin/subscriptions':
                 self._send_json(state.build_admin_subscriptions_payload())
+                return
+
+            if path == '/api/admin/competitions':
+                self._send_json(state.competitions.list_admin_competitions())
                 return
 
             if path == '/api/admin/logs':
@@ -874,6 +894,53 @@ def make_handler(state: PES2018ServerState):
                 if action == 'delete':
                     deleted = state.subscriptions.delete_subscription(psn_id)
                     self._send_json({'status': 'deleted', 'deleted': deleted})
+                    return
+
+                self._send_json({'error': f"Unsupported action '{action}'"}, status=400)
+                return
+
+            if path == '/api/admin/competitions':
+                action = str(data.get('action') or '').strip().lower()
+                compe_id = int(data.get('compe_id') or 1)
+                max_q = int(data.get('max_qualifiers') or 16)
+                disp = getattr(state, 'ncl_dispatcher', None)
+                if action == 'advance_playoff':
+                    if disp is not None:
+                        res = disp.advance_complg_to_playoff(compe_id, max_qualifiers=max_q)
+                    else:
+                        res = state.competitions.start_playoff(compe_id, max_qualifiers=max_q)
+                    self._send_json({'status': 'advanced', 'result': res})
+                    return
+
+                if action == 'tick_scheduler':
+                    now_opt = int(data['now']) if 'now' in data and data['now'] is not None else None
+                    if disp is not None:
+                        advanced = disp.tick_complg_scheduler(now=now_opt, max_qualifiers=max_q)
+                    else:
+                        advanced = []
+                        for due_cid in state.competitions.get_due_qualifying_competitions(now=now_opt):
+                            r = state.competitions.start_playoff(due_cid, max_qualifiers=max_q)
+                            advanced.append({'compe_id': due_cid, **r})
+                    self._send_json({'status': 'ok', 'advanced': advanced})
+                    return
+
+                if action == 'update_schedule':
+                    updated = state.competitions.update_competition_schedule(
+                        compe_id,
+                        entry_end_time=int(data['entry_end_time']) if 'entry_end_time' in data and data['entry_end_time'] is not None else None,
+                        match_end_time=int(data['match_end_time']) if 'match_end_time' in data and data['match_end_time'] is not None else None,
+                        compe_end_time=int(data['compe_end_time']) if 'compe_end_time' in data and data['compe_end_time'] is not None else None,
+                    )
+                    if updated is None:
+                        self._send_json({'error': f'Competition {compe_id} not found'}, status=404)
+                        return
+                    self._send_json({'status': 'updated', 'competition': updated})
+                    return
+
+                if action == 'reset':
+                    dur = int(data.get('duration_seconds') or (30 * 86400))
+                    res = state.competitions.reset_competition_to_qualifying(compe_id, duration_seconds=dur)
+                    self._send_json({'status': 'reset', 'result': res})
                     return
 
                 self._send_json({'error': f"Unsupported action '{action}'"}, status=400)
@@ -1091,6 +1158,11 @@ if __name__ == '__main__':
                 'get_teamplay_room_id_for_ip',
                 None,
             ),
+            guest_lookup=getattr(
+                getattr(shared_state, 'ncl_dispatcher', None),
+                'has_guest_for_ip',
+                None,
+            ),
         )
         for sp in stun_ports:
             non_stun = gamerelay_handler.handle_packet if sp == 3479 else None
@@ -1147,6 +1219,24 @@ if __name__ == '__main__':
         pass
 
     shutdown_once = threading.Event()
+
+    def _run_complg_scheduler():
+        while not shutdown_once.wait(15.0):
+            try:
+                disp = getattr(shared_state, 'ncl_dispatcher', None)
+                if disp is not None:
+                    adv = disp.tick_complg_scheduler()
+                    for item in adv:
+                        if item.get('started'):
+                            logger.info(
+                                '[COMPLG_SCHEDULER] Auto-advanced compe_id=%s to Playoff (%s players)',
+                                item.get('compe_id'),
+                                len(item.get('qualified') or []),
+                            )
+            except Exception as exc:
+                logger.warning('[COMPLG_SCHEDULER] Tick failed: %s', exc)
+
+    threading.Thread(target=_run_complg_scheduler, daemon=True).start()
 
     def _graceful_shutdown():
         if shutdown_once.is_set():
