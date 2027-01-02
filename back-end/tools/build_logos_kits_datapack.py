@@ -139,25 +139,35 @@ CLUB_NAME_OVERRIDES: Dict[int, Tuple[str, str]] = {
     2540: ("AL AHLI SAUDI FC", "AHL"),
     2729: ("CA PATRONATO", "PAT"),
     1013: ("INDONESIA", "IDN"),
-    # BRI Super League Indonesia (18 clubs replacing 18 of 20 Brazilian League CID 21 slots)
-    1247: ("PERSIB BANDUNG", "PSB"),
-    1931: ("PERSIJA JAKARTA", "JKT"),
-    1936: ("BALI UNITED FC", "BLU"),
-    1254: ("PERSEBAYA SURABAYA", "SRB"),
-    1250: ("AREMA FC", "AFC"),
-    1246: ("BORNEO FC SAMARINDA", "BRN"),
-    1249: ("DEWA UNITED BANTEN FC", "DWU"),
-    274: ("PSM MAKASSAR", "PSM"),
-    136: ("MADURA UNITED", "MDR"),
-    1245: ("PERSIK KEDIRI", "KDR"),
-    1255: ("PERSITA TANGERANG", "TAN"),
-    1930: ("PSS SLEMAN", "PSS"),
-    1937: ("PSIM YOGYAKARTA", "PSY"),
-    2453: ("PERSIJAP JEPARA", "PSJ"),
-    2451: ("BHAYANGKARA LAMPUNG FC", "BPL"),
-    2452: ("GARUDAYAKSA FC", "GFC"),
-    2465: ("ISENMULANG KALTENG FC", "IFC"),
-    4108: ("JAVA UNITED FC", "JFC"),
+    # BRI Super League Indonesia (18 clubs on native Asian PAS League CID 41 slots)
+    2689: ("PERSIB BANDUNG", "PSB"),
+    2690: ("PERSIJA JAKARTA", "JKT"),
+    2398: ("BALI UNITED FC", "BLU"),
+    2399: ("PERSEBAYA SURABAYA", "SRB"),
+    2400: ("AREMA FC", "AFC"),
+    2401: ("BORNEO FC SAMARINDA", "BRN"),
+    2402: ("DEWA UNITED BANTEN FC", "DWU"),
+    2403: ("PSM MAKASSAR", "PSM"),
+    2404: ("MADURA UNITED", "MDR"),
+    2405: ("PERSIK KEDIRI", "KDR"),
+    2406: ("PERSITA TANGERANG", "TAN"),
+    2407: ("PSS SLEMAN", "PSS"),
+    2408: ("PSIM YOGYAKARTA", "PSY"),
+    2409: ("PERSIJAP JEPARA", "PSJ"),
+    2691: ("BHAYANGKARA LAMPUNG FC", "BPL"),
+    2692: ("GARUDAYAKSA FC", "GFC"),
+    2693: ("ISENMULANG KALTENG FC", "IFC"),
+    2697: ("JAVA UNITED FC", "JFC"),
+}
+
+# 9-bit Country.bin ID overrides at Team.bin +20 ((u16 >> 7) & 0x1FF):
+# 10 = INDONESIA, 31 = SAUDI ARABIA
+TEAM_COUNTRY_OVERRIDES: Dict[int, int] = {
+    2689: 10, 2690: 10, 2398: 10, 2399: 10, 2400: 10, 2401: 10,
+    2402: 10, 2403: 10, 2404: 10, 2405: 10, 2406: 10, 2407: 10,
+    2408: 10, 2409: 10, 2691: 10, 2692: 10, 2693: 10, 2697: 10,
+    1013: 10,
+    1921: 31, 4910: 31, 1923: 31, 2540: 31,
 }
 
 SKIP_INTERNAL_PREFIXES = ("FAKE", "MASTERLEAGUE", "PES_UNITED", "WE_UNITED", "CLASSIC", "WORLD", "EUROPE")
@@ -208,7 +218,16 @@ def build_licensed_team_bin(dt10_path: str, real_uni_tids: Set[int]) -> Tuple[by
                 aenc = new_abbr.encode("ascii", "ignore")[:3]
                 raw[base + 1248 : base + 1252] = aenc + b"\x00" * (4 - len(aenc))
 
-        if not is_lic and not is_nt and tid in real_uni_tids:
+        if tid in TEAM_COUNTRY_OVERRIDES:
+            u20 = struct.unpack_from(">H", raw, base + 20)[0]
+            u20 = ((TEAM_COUNTRY_OVERRIDES[tid] & 0x1FF) << 7) | (u20 & 0x7F)
+            struct.pack_into(">H", raw, base + 20, u20)
+
+        if tid in real_uni_tids and (raw[base + 22] & 0x01) != 0:
+            # Clear fake/editable bit 0x0100 so EBOOT.ELF 0x016785b8 allows LIVE00000000 updates
+            raw[base + 22] &= ~0x01
+
+        if not is_lic and tid in real_uni_tids:
             raw[base + 23] |= 0x40
             licensed += 1
 
@@ -216,7 +235,9 @@ def build_licensed_team_bin(dt10_path: str, real_uni_tids: Set[int]) -> Tuple[by
 
 
 LICENSED_COMP_IDS: Set[int] = {
-    1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 39, 41, 66, 67, 68, 69
+    1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+    21, 22, 23, 24, 27, 33, 34, 35, 36, 39, 40, 41, 42, 43, 44, 49, 56,
+    66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 84,
 }
 
 
@@ -233,6 +254,49 @@ def build_licensed_competition_bin(dt10_path: str) -> Tuple[bytes, int]:
             raw[base + 3] |= 0x80
             licensed += 1
     return wesys_compress_ps3_asset(bytes(raw)), licensed
+
+
+def build_bri_competition_regulation_bin(dt10_path: str) -> bytes:
+    """Patch CompetitionRegulation.bin so CID 41 (PAS League) & CID 44 (PAS Cup) use 18 teams (0x49)."""
+    dt10_files = read_cpk_files(dt10_path)
+    raw = bytearray(unzlib_any_wesys(dt10_files["common/etc/pesdb/CompetitionRegulation.bin"]))
+    patched = 0
+    for off in range(0, len(raw), 148):
+        tag = raw[off + 16 : off + 48].split(b"\x00", 1)[0].decode("latin1")
+        if tag in ("FAKE_PES_LEAGUE_ASIA", "FAKE_PES_CUP_ASIA_KNOCKOUT"):
+            assert raw[off + 8] == 0x51, f"Unexpected team count byte {hex(raw[off + 8])} for {tag}"
+            raw[off + 8] = 0x49  # (18 << 2) | 1 = 0x49 (identical to Eredivisie & FAKE_PES_CUP_EUROPE)
+            patched += 1
+    assert patched == 2, f"Expected 2 patched regulation records, got {patched}"
+    return wesys_compress_ps3_asset(bytes(raw))
+
+
+def build_bri_competition_entry_bin(dt10_path: str) -> bytes:
+    """Patch CompetitionEntry.bin: trim CID 41 & CID 44 to 18 BRI clubs (drop 200 & 2698) and set CID 84 to Persib vs Persija."""
+    dt10_files = read_cpk_files(dt10_path)
+    raw = unzlib_any_wesys(dt10_files["common/etc/pesdb/CompetitionEntry.bin"])
+    rows = [list(struct.unpack_from(">6H", raw, off)) for off in range(0, len(raw), 12)]
+
+    # Drop 200 (WE UNITED) and 2698 (MOUQABARAM) from CID 41 (PAS League) and CID 44 (PAS Cup)
+    kept = [r for r in rows if not ((r[5] >> 9) in (41, 44) and r[1] in (200, 2698))]
+
+    # Renumber slots cleanly 1..18 within CID 41 and CID 44 (preserving relative order & ascending entry_id)
+    for target_cid in (41, 44):
+        c_rows = [r for r in kept if (r[5] >> 9) == target_cid]
+        assert len(c_rows) == 18, f"Expected 18 entries for CID {target_cid}, got {len(c_rows)}"
+        for new_slot, r in enumerate(sorted(c_rows, key=lambda x: x[4]), 1):
+            r[4] = new_slot
+
+    # Set CID 84 (Asian Super Cup) to Persib (2689) vs Persija (2690)
+    c84_rows = sorted([r for r in kept if (r[5] >> 9) == 84], key=lambda x: x[4])
+    assert len(c84_rows) == 2, f"Expected 2 entries for CID 84, got {len(c84_rows)}"
+    c84_rows[0][1] = 2689
+    c84_rows[1][1] = 2690
+
+    out = bytearray(len(kept) * 12)
+    for idx, r in enumerate(kept):
+        struct.pack_into(">6H", out, idx * 12, *r)
+    return wesys_compress_ps3_asset(bytes(out))
 
 
 def _worker_opt_dds(args: Tuple[str, bytes, int, str]) -> Tuple[str, bytes, bool]:

@@ -1,9 +1,10 @@
 """
 Parser for Unmasked PES 2020/2021 .ted Team Export files -> PES 2018 PS3 BRI Super League Indonesia.
 
-Maps the 18 BRI Super League clubs onto 18 of the 20 Brazilian League (CID 21) team_ids
-(preserving 1248 C.R. Flamengo & 137 Palmeiras in the remaining 2 slots so the 20-team
-league/cup bracket in CompetitionRegulation.bin stays 100% crash-free).
+Maps the 18 BRI Super League clubs onto 18 of the 20 Asian PAS League (CID 41) team_ids
+(dropping 200 WE UNITED & 2698 MOUQABARAM from CID 41/44 and adjusting CompetitionRegulation.bin
+to 18 teams so BRI Super League stands as a pure 18-club Indonesian league in Asia/Oceania,
+while restoring all 20 Brazilian League clubs in CID 21).
 """
 import csv
 import os
@@ -13,28 +14,28 @@ from typing import Dict, List, Tuple
 
 POS_NAMES = ["GK", "CB", "LB", "RB", "DMF", "CMF", "LMF", "RMF", "AMF", "LWF", "RWF", "SS", "CF"]
 
-# (p18_brazil_tid, ted_filename, club_name, abbr)
-# Note: 1247, 1931, 1936 are the ONLY replaced Brazilian slots with 3rd_realUni.bin in dt80_1300E,
-# and are intentionally assigned to Persib, Persija, and Bali United (all 3 have 3rd kits).
+# (p18_pas_tid, ted_filename, club_name, abbr)
+# Placed onto the 18 Asian PAS League (CID 41) slots; 2689 (Persib) & 2690 (Persija)
+# also headline CID 84 (Asian Super Cup).
 BRI_SLOT_MAP: List[Tuple[int, str, str, str]] = [
-    (1247, "step2_ind_persib_jackliee_unmasked.ted", "PERSIB BANDUNG", "PSB"),
-    (1931, "step2_ind_persija_jackliee_unmasked.ted", "PERSIJA JAKARTA", "JKT"),
-    (1936, "step2_ind_bali_jackliee_unmasked.ted", "BALI UNITED FC", "BLU"),
-    (1254, "step2_ind_persebaya_jackliee_unmasked.ted", "PERSEBAYA SURABAYA", "SRB"),
-    (1250, "step2_ind_arema_jackliee_unmasked.ted", "AREMA FC", "AFC"),
-    (1246, "step2_ind_borneo_jackliee_unmasked.ted", "BORNEO FC SAMARINDA", "BRN"),
-    (1249, "step2_ind_dewa_jackliee_unmasked.ted", "DEWA UNITED BANTEN FC", "DWU"),
-    (274, "step2_ind_psm_jackliee_unmasked.ted", "PSM MAKASSAR", "PSM"),
-    (136, "step2_ind_madura_jackliee_unmasked.ted", "MADURA UNITED", "MDR"),
-    (1245, "step2_ind_persik_jackliee_unmasked.ted", "PERSIK KEDIRI", "KDR"),
-    (1255, "step2_ind_persita_jackliee_unmasked.ted", "PERSITA TANGERANG", "TAN"),
-    (1930, "step2_ind_pss_jackliee_unmasked.ted", "PSS SLEMAN", "PSS"),
-    (1937, "step2_ind_psim_jackliee_unmasked.ted", "PSIM YOGYAKARTA", "PSY"),
-    (2453, "step2_ind_persijap_jackliee_unmasked.ted", "PERSIJAP JEPARA", "PSJ"),
-    (2451, "step2_ind_bhayangkara_jackliee_unmasked.ted", "BHAYANGKARA LAMPUNG FC", "BPL"),
-    (2452, "step2_ind_garudayaksa_jackliee_unmasked.ted", "GARUDAYAKSA FC", "GFC"),
-    (2465, "step2_ind_isenmulang_jackliee_unmasked.ted", "ISENMULANG KALTENG FC", "IFC"),
-    (4108, "step2_ind_java_jackliee_unmasked.ted", "JAVA UNITED FC", "JFC"),
+    (2689, "step2_ind_persib_jackliee_unmasked.ted", "PERSIB BANDUNG", "PSB"),
+    (2690, "step2_ind_persija_jackliee_unmasked.ted", "PERSIJA JAKARTA", "JKT"),
+    (2398, "step2_ind_bali_jackliee_unmasked.ted", "BALI UNITED FC", "BLU"),
+    (2399, "step2_ind_persebaya_jackliee_unmasked.ted", "PERSEBAYA SURABAYA", "SRB"),
+    (2400, "step2_ind_arema_jackliee_unmasked.ted", "AREMA FC", "AFC"),
+    (2401, "step2_ind_borneo_jackliee_unmasked.ted", "BORNEO FC SAMARINDA", "BRN"),
+    (2402, "step2_ind_dewa_jackliee_unmasked.ted", "DEWA UNITED BANTEN FC", "DWU"),
+    (2403, "step2_ind_psm_jackliee_unmasked.ted", "PSM MAKASSAR", "PSM"),
+    (2404, "step2_ind_madura_jackliee_unmasked.ted", "MADURA UNITED", "MDR"),
+    (2405, "step2_ind_persik_jackliee_unmasked.ted", "PERSIK KEDIRI", "KDR"),
+    (2406, "step2_ind_persita_jackliee_unmasked.ted", "PERSITA TANGERANG", "TAN"),
+    (2407, "step2_ind_pss_jackliee_unmasked.ted", "PSS SLEMAN", "PSS"),
+    (2408, "step2_ind_psim_jackliee_unmasked.ted", "PSIM YOGYAKARTA", "PSY"),
+    (2409, "step2_ind_persijap_jackliee_unmasked.ted", "PERSIJAP JEPARA", "PSJ"),
+    (2691, "step2_ind_bhayangkara_jackliee_unmasked.ted", "BHAYANGKARA LAMPUNG FC", "BPL"),
+    (2692, "step2_ind_garudayaksa_jackliee_unmasked.ted", "GARUDAYAKSA FC", "GFC"),
+    (2693, "step2_ind_isenmulang_jackliee_unmasked.ted", "ISENMULANG KALTENG FC", "IFC"),
+    (2697, "step2_ind_java_jackliee_unmasked.ted", "JAVA UNITED FC", "JFC"),
 ]
 
 BRI_TARGET_TIDS = {tid for tid, _, _, _ in BRI_SLOT_MAP}
