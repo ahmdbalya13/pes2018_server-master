@@ -733,6 +733,13 @@ class TestPES2018Server(unittest.TestCase):
             self.assertTrue(dc['md5_valid'])
             self.assertLessEqual(dc['payload_len'], NCL_MAX_FRAME_PAYLOAD_LEN)
         self.assertEqual(decoded_chunks[0]['flags_hex'], '0x0070')
+        start_pt = bytes.fromhex(decoded_chunks[0]['decrypted_hex'])
+        c_total_len, c_chunk_len, c_uncomp_len, c_comp_flag = struct.unpack_from('>IIIB', start_pt, 0)
+        self.assertGreater(c_total_len, c_chunk_len)
+        self.assertEqual(c_chunk_len, len(decoded_chunks[0]['compound']['chunk']))
+        self.assertEqual(c_total_len, decoded_chunks[0]['compound']['total_body_len'])
+        self.assertEqual(c_uncomp_len, decoded_chunks[0]['compound']['uncompressed_len'])
+        self.assertEqual(c_comp_flag, 0)
         for mid in decoded_chunks[1:-1]:
             self.assertEqual(mid['flags_hex'], '0x0071')
         self.assertEqual(decoded_chunks[-1]['flags_hex'], '0x0072')

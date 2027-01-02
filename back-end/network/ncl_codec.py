@@ -624,7 +624,7 @@ class NCLCodec:
             pt = self.cipher.decrypt_ecb(ciphertext)
             result['decrypted_hex'] = pt.hex()
             if flags in NCL_COMPOUND_START_FLAGS and len(pt) >= 13:
-                chunk_len, total_body_len, uncomp_len, comp_flag = struct.unpack_from('>IIIB', pt, 0)
+                total_body_len, chunk_len, uncomp_len, comp_flag = struct.unpack_from('>IIIB', pt, 0)
                 if 13 + chunk_len <= len(pt):
                     result['compound'] = {
                         'role': 'start',
@@ -697,7 +697,7 @@ class NCLCodec:
         frames: List[bytes] = []
         for idx, ch in enumerate(chunks):
             if idx == 0:
-                hdr = struct.pack('>IIIB', len(ch), len(body), uncomp_len, comp_flag)
+                hdr = struct.pack('>IIIB', len(body), len(ch), uncomp_len, comp_flag)
                 frames.append(self.encode_frame(hdr + ch, seq=seq, flags=f_start))
             elif idx + 1 < len(chunks):
                 hdr = struct.pack('>I', len(ch))
